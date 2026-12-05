@@ -1,0 +1,14 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod platform;
+mod tabs;
+mod ui_bridge;
+mod url_util;
+
+fn main() {
+    if let Err(err) = app::run() {
+        eprintln!("Lumen fatal error: {err}");
+        std::process::exit(1);
+    }
+}
