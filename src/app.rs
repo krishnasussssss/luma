@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::window::{Fullscreen, Theme, Window, WindowBuilder};
+use tao::window::{Fullscreen, Icon, Theme, Window, WindowBuilder};
 use url::Url;
 use wry::http::{HeaderValue, Method, Request, Response, header::CONTENT_TYPE};
 use wry::{PageLoadEvent, Rect, Theme as WryTheme, WebContext, WebView, WebViewBuilder};
@@ -43,6 +43,9 @@ const NEWTAB_HTML: &str = include_str!("assets/newtab.html");
 const ADBLOCK_TEST_HTML: &str = include_str!("assets/adblock_test.html");
 const SETTINGS_HTML: &str = include_str!("assets/settings.html");
 const HISTORY_HTML: &str = include_str!("assets/history.html");
+const LUMEN_ICON_RGBA: &[u8] = include_bytes!("assets/lumen-icon-64.rgba");
+const LUMEN_ICON_PNG: &[u8] = include_bytes!("assets/lumen-icon.png");
+const LUMEN_ICON_ICO: &[u8] = include_bytes!("assets/lumen.ico");
 
 const TOOLBAR_BASE_HEIGHT_LOGICAL: f64 = 48.0;
 const BOOKMARKS_BAR_HEIGHT_LOGICAL: f64 = 28.0;
@@ -301,6 +304,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut window_builder = WindowBuilder::new()
         .with_title(if is_private { "Lumen (Private)" } else { "Lumen" })
+        .with_window_icon(load_app_icon())
         .with_inner_size(LogicalSize::new(1200.0, 780.0))
         .with_min_inner_size(LogicalSize::new(640.0, 420.0))
         .with_decorations(false)
@@ -2436,6 +2440,22 @@ fn serve_internal_page(
     let path = req.uri().path();
     let method = req.method().clone();
 
+    if path == "/icon.png" && method == Method::GET {
+        return Response::builder()
+            .status(200)
+            .header(CONTENT_TYPE, HeaderValue::from_static("image/png"))
+            .body(Cow::Borrowed(LUMEN_ICON_PNG))
+            .expect("valid png icon response");
+    }
+
+    if path == "/favicon.ico" && method == Method::GET {
+        return Response::builder()
+            .status(200)
+            .header(CONTENT_TYPE, HeaderValue::from_static("image/x-icon"))
+            .body(Cow::Borrowed(LUMEN_ICON_ICO))
+            .expect("valid ico response");
+    }
+
     if path == "/api/newtab-data" && method == Method::GET {
         let settings = storage.load_settings();
         let search_template = match settings.search_engine {
@@ -3106,6 +3126,10 @@ fn app_data_root() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("Lumen")
+}
+
+fn load_app_icon() -> Option<Icon> {
+    Icon::from_rgba(LUMEN_ICON_RGBA.to_vec(), 64, 64).ok()
 }
 
 fn webview_data_dir() -> PathBuf {

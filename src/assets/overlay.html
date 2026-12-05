@@ -127,14 +127,40 @@
       top: 6px;
       left: 50%;
       width: min(560px, calc(100vw - 32px));
+      max-height: min(360px, calc(100vh - 20px));
+      overflow-y: auto;
       padding: 6px;
       border-radius: 12px;
       background: var(--panel);
+      backdrop-filter: blur(22px) saturate(1.2);
+      -webkit-backdrop-filter: blur(22px) saturate(1.2);
       box-shadow: var(--shadow-panel);
       transform: translateX(-50%) translateY(-6px) scale(0.98);
       opacity: 0;
       pointer-events: none;
       transition: transform 170ms var(--spring), opacity 140ms var(--spring);
+    }
+
+    #ctx-menu,
+    #shield-panel,
+    #downloads-panel,
+    #find-bar,
+    #perm-prompt {
+      backdrop-filter: blur(22px) saturate(1.2);
+      -webkit-backdrop-filter: blur(22px) saturate(1.2);
+    }
+
+    #suggestions::-webkit-scrollbar,
+    #shield-panel::-webkit-scrollbar,
+    #downloads-panel::-webkit-scrollbar {
+      width: 6px;
+    }
+
+    #suggestions::-webkit-scrollbar-thumb,
+    #shield-panel::-webkit-scrollbar-thumb,
+    #downloads-panel::-webkit-scrollbar-thumb {
+      background: var(--surface-subtle);
+      border-radius: 999px;
     }
 
     #suggestions.open {
@@ -354,11 +380,8 @@
       overflow-y: auto;
       padding: 12px;
       border-radius: 12px;
-      background: var(--menu-bg);
-      backdrop-filter: blur(22px) saturate(1.2);
-      -webkit-backdrop-filter: blur(22px) saturate(1.2);
-      border: 1px solid var(--menu-border);
-      box-shadow: var(--menu-shadow);
+      background: var(--panel);
+      box-shadow: var(--shadow-panel);
       opacity: 0;
       transform: translateY(-6px) scale(0.98);
       pointer-events: none;
@@ -439,11 +462,8 @@
       width: 312px;
       padding: 6px 8px;
       border-radius: 10px;
-      background: var(--menu-bg);
-      backdrop-filter: blur(22px) saturate(1.2);
-      -webkit-backdrop-filter: blur(22px) saturate(1.2);
-      border: 1px solid var(--menu-border);
-      box-shadow: var(--menu-shadow);
+      background: var(--panel);
+      box-shadow: var(--shadow-panel);
       display: none;
       align-items: center;
       gap: 5px;
@@ -494,11 +514,8 @@
       width: 310px;
       padding: 12px;
       border-radius: 12px;
-      background: var(--menu-bg);
-      backdrop-filter: blur(22px) saturate(1.2);
-      -webkit-backdrop-filter: blur(22px) saturate(1.2);
-      border: 1px solid var(--menu-border);
-      box-shadow: var(--menu-shadow);
+      background: var(--panel);
+      box-shadow: var(--shadow-panel);
       display: none;
       flex-direction: column;
       gap: 10px;

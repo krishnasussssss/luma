@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+  <link rel="icon" type="image/png" href="/icon.png" />
   <title>New Tab</title>
   <style>
     :root {
@@ -61,26 +62,22 @@
     }
 
     .mark {
-      width: 48px;
-      height: 48px;
+      width: 56px;
+      height: 56px;
       margin: 0 auto 14px;
-      border-radius: 12px;
-      background: var(--surface);
+      border-radius: 13px;
+      overflow: hidden;
       box-shadow: var(--shadow);
       display: flex;
       align-items: center;
       justify-content: center;
-      color: var(--accent);
     }
 
-    .mark svg {
-      width: 24px;
-      height: 24px;
-      stroke: currentColor;
-      stroke-width: 1.75;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-      fill: none;
+    .mark img {
+      width: 100%;
+      height: 100%;
+      display: block;
+      object-fit: cover;
     }
 
     h1 {
@@ -133,57 +130,6 @@
       color: var(--muted);
     }
 
-    .favorites {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 10px;
-      margin-top: 22px;
-    }
-
-    .fav-tile {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 6px;
-      padding: 12px 8px;
-      border-radius: 12px;
-      background: var(--surface);
-      box-shadow: var(--shadow);
-      color: var(--text);
-      text-decoration: none;
-      transition: transform 150ms var(--spring);
-    }
-
-    .fav-tile:hover {
-      transform: translateY(-2px);
-    }
-
-    .fav-tile:active {
-      transform: scale(0.97);
-    }
-
-    .fav-mono {
-      width: 28px;
-      height: 28px;
-      border-radius: 8px;
-      background: rgba(0, 122, 255, 0.14);
-      color: var(--accent);
-      font-size: 13px;
-      font-weight: 600;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-
-    .fav-name {
-      max-width: 100%;
-      font-size: 11.5px;
-      font-weight: 500;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
     .hint {
       margin-top: 18px;
       font-size: 12px;
@@ -194,11 +140,7 @@
 <body>
   <main class="container">
     <div class="mark" aria-hidden="true">
-      <svg viewBox="0 0 24 24">
-        <circle cx="12" cy="12" r="9"/>
-        <path d="M12 3a9 9 0 0 1 0 18"/>
-        <circle cx="12" cy="12" r="3"/>
-      </svg>
+      <img src="/icon.png" alt="Lumen" />
     </div>
     <h1>Lumen</h1>
     <form class="search-box" id="nt-form" autocomplete="off">
@@ -215,7 +157,6 @@
         aria-label="Search or enter URL"
       />
     </form>
-    <section class="favorites" id="favorites"></section>
     <p class="hint">Ctrl+L address bar · Ctrl+D bookmark · Ctrl+Shift+N private window</p>
   </main>
 
@@ -223,7 +164,6 @@
     (function () {
       const form = document.getElementById("nt-form");
       const input = document.getElementById("nt-input");
-      const favContainer = document.getElementById("favorites");
       let searchTemplate = "https://duckduckgo.com/?q=";
 
       function resolveTarget(raw) {
@@ -248,25 +188,6 @@
         .then((r) => r.json())
         .then((data) => {
           if (data.searchTemplate) searchTemplate = data.searchTemplate;
-          const favs = (data.favorites || []).slice(0, 8);
-          favContainer.replaceChildren();
-          favs.forEach((fav) => {
-            const a = document.createElement("a");
-            a.className = "fav-tile";
-            a.href = fav.url;
-
-            const mono = document.createElement("div");
-            mono.className = "fav-mono";
-            mono.textContent = (fav.title || fav.url || "L").trim().charAt(0).toUpperCase();
-
-            const name = document.createElement("div");
-            name.className = "fav-name";
-            name.textContent = fav.title || fav.url;
-
-            a.appendChild(mono);
-            a.appendChild(name);
-            favContainer.appendChild(a);
-          });
         })
         .catch(() => {});
     })();

@@ -2,12 +2,15 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+  <link rel="icon" type="image/png" href="/icon.png" />
   <title>Settings — Lumen</title>
   <style>
     :root {
+      color-scheme: light dark;
       --bg: #F5F5F7;
       --surface: #FFFFFF;
+      --surface-menu: rgba(255, 255, 255, 0.98);
       --subtle: rgba(0, 0, 0, 0.05);
       --text: #1D1D1F;
       --muted: #6E6E73;
@@ -15,11 +18,13 @@
       --danger: #FF3B30;
       --sep: rgba(0, 0, 0, 0.09);
       --shadow: 0 1px 4px rgba(0, 0, 0, 0.06), 0 0 0 1px rgba(0, 0, 0, 0.06);
+      --shadow-menu: 0 10px 28px rgba(0, 0, 0, 0.16), 0 0 0 1px rgba(0, 0, 0, 0.08);
     }
     @media (prefers-color-scheme: dark) {
       :root {
         --bg: #1E1E1E;
         --surface: #2C2C2E;
+        --surface-menu: rgba(44, 44, 46, 0.98);
         --subtle: rgba(255, 255, 255, 0.08);
         --text: #F5F5F7;
         --muted: #98989D;
@@ -27,6 +32,7 @@
         --danger: #FF453A;
         --sep: rgba(255, 255, 255, 0.10);
         --shadow: 0 2px 8px rgba(0, 0, 0, 0.30), 0 0 0 1px rgba(255, 255, 255, 0.08);
+        --shadow-menu: 0 14px 36px rgba(0, 0, 0, 0.50), 0 0 0 1px rgba(255, 255, 255, 0.12);
       }
     }
     * { box-sizing: border-box; }
@@ -42,11 +48,15 @@
     h1 { margin: 0 0 6px; font-size: 22px; font-weight: 600; }
     .sub { margin: 0 0 24px; color: var(--muted); font-size: 13px; }
     .card {
+      position: relative;
       background: var(--surface);
       border-radius: 12px;
       box-shadow: var(--shadow);
       margin-bottom: 18px;
-      overflow: hidden;
+      overflow: visible;
+    }
+    .card.has-open-dd {
+      z-index: 60;
     }
     .card-title {
       padding: 12px 16px 8px;
@@ -64,6 +74,10 @@
       border-top: 1px solid var(--sep);
       gap: 16px;
     }
+    .row:last-child {
+      border-bottom-left-radius: 12px;
+      border-bottom-right-radius: 12px;
+    }
     .row-desc { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
     select, input[type="number"], input[type="text"] {
       height: 30px;
@@ -75,6 +89,110 @@
       font-family: inherit;
       font-size: 12.5px;
       outline: none;
+    }
+    select option {
+      background: var(--surface);
+      color: var(--text);
+    }
+    .lumen-dd {
+      position: relative;
+      min-width: 148px;
+      flex-shrink: 0;
+    }
+    .lumen-dd-native {
+      position: absolute !important;
+      opacity: 0 !important;
+      pointer-events: none !important;
+      width: 0 !important;
+      height: 0 !important;
+      padding: 0 !important;
+      border: 0 !important;
+    }
+    .lumen-dd-btn {
+      width: 100%;
+      height: 32px;
+      padding: 0 10px 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--sep);
+      background: var(--subtle);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      cursor: pointer;
+      transition: border-color 140ms ease, background-color 120ms ease;
+    }
+    .lumen-dd-btn:hover,
+    .lumen-dd.open .lumen-dd-btn {
+      border-color: var(--accent);
+    }
+    .lumen-dd-chev {
+      width: 12px;
+      height: 12px;
+      color: var(--muted);
+      flex-shrink: 0;
+      transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .lumen-dd.open .lumen-dd-chev {
+      transform: rotate(180deg);
+      color: var(--accent);
+    }
+    .lumen-dd-menu {
+      position: absolute;
+      top: calc(100% + 6px);
+      right: 0;
+      min-width: 100%;
+      padding: 5px;
+      border-radius: 10px;
+      background: var(--surface-menu);
+      box-shadow: var(--shadow-menu);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+      z-index: 50;
+    }
+    .lumen-dd.open .lumen-dd-menu {
+      display: flex;
+    }
+    .lumen-dd-opt {
+      width: 100%;
+      height: 30px;
+      padding: 0 10px;
+      border: none;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12.5px;
+      text-align: left;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      cursor: pointer;
+    }
+    .lumen-dd-opt:hover {
+      background: var(--subtle);
+    }
+    .lumen-dd-opt.selected {
+      background: rgba(0, 122, 255, 0.16);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .lumen-dd-check {
+      width: 12px;
+      height: 12px;
+      opacity: 0;
+      flex-shrink: 0;
+    }
+    .lumen-dd-opt.selected .lumen-dd-check {
+      opacity: 1;
     }
     input[type="checkbox"] {
       width: 17px;
@@ -96,14 +214,6 @@
     }
     .btn.primary { background: var(--accent); color: #fff; }
     .btn.danger { background: var(--danger); color: #fff; }
-    .fav-item {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 8px 16px;
-      border-top: 1px solid var(--sep);
-    }
-    .fav-item input { flex: 1 1 0; }
     .toast {
       position: fixed;
       bottom: 20px;
@@ -225,15 +335,6 @@
         <button class="btn danger" id="btn-clear-data">Clear Data</button>
       </div>
     </div>
-
-    <div class="card">
-      <div class="card-title">New Tab Favorites (Up to 8)</div>
-      <div id="fav-list"></div>
-      <div class="row">
-        <button class="btn" id="btn-add-fav">+ Add Favorite</button>
-        <button class="btn primary" id="btn-save-favs">Save Favorites</button>
-      </div>
-    </div>
   </div>
 
   <div class="toast" id="toast">Saved</div>
@@ -261,40 +362,114 @@
         return null;
       }
 
-      function renderFavorites() {
-        const list = document.getElementById("fav-list");
-        list.replaceChildren();
-        (settings.favorites || []).forEach((fav, idx) => {
-          const row = document.createElement("div");
-          row.className = "fav-item";
+      const ddControllers = [];
 
-          const titleIn = document.createElement("input");
-          titleIn.type = "text";
-          titleIn.placeholder = "Title";
-          titleIn.value = fav.title || "";
-          titleIn.addEventListener("input", () => { fav.title = titleIn.value; });
-
-          const urlIn = document.createElement("input");
-          urlIn.type = "text";
-          urlIn.placeholder = "https://example.com";
-          urlIn.value = fav.url || "";
-          urlIn.addEventListener("input", () => { fav.url = urlIn.value; });
-
-          const del = document.createElement("button");
-          del.className = "btn";
-          del.textContent = "Remove";
-          del.addEventListener("click", () => {
-            settings.favorites.splice(idx, 1);
-            renderFavorites();
-          });
-
-          row.appendChild(titleIn);
-          row.appendChild(urlIn);
-          row.appendChild(del);
-          list.appendChild(row);
+      function closeAllDropdowns(except) {
+        ddControllers.forEach((c) => {
+          if (c.wrap !== except) {
+            c.wrap.classList.remove("open");
+            const card = c.wrap.closest(".card");
+            if (card) card.classList.remove("has-open-dd");
+          }
         });
-        document.getElementById("btn-add-fav").disabled = (settings.favorites || []).length >= 8;
       }
+
+      function initCustomDropdown(sel) {
+        const wrap = document.createElement("div");
+        wrap.className = "lumen-dd";
+        sel.parentNode.insertBefore(wrap, sel);
+        wrap.appendChild(sel);
+        sel.classList.add("lumen-dd-native");
+        sel.tabIndex = -1;
+
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "lumen-dd-btn";
+        btn.setAttribute("aria-haspopup", "listbox");
+        const label = document.createElement("span");
+        const chevSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        chevSvg.setAttribute("viewBox", "0 0 12 12");
+        chevSvg.setAttribute("class", "lumen-dd-chev");
+        const chevPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        chevPath.setAttribute("d", "M2.5 4.5L6 8l3.5-3.5");
+        chevPath.setAttribute("stroke", "currentColor");
+        chevPath.setAttribute("stroke-width", "1.6");
+        chevPath.setAttribute("stroke-linecap", "round");
+        chevPath.setAttribute("stroke-linejoin", "round");
+        chevPath.setAttribute("fill", "none");
+        chevSvg.appendChild(chevPath);
+        btn.appendChild(label);
+        btn.appendChild(chevSvg);
+
+        const menu = document.createElement("div");
+        menu.className = "lumen-dd-menu";
+        menu.setAttribute("role", "listbox");
+
+        function sync() {
+          const selectedOpt = sel.options[sel.selectedIndex] || sel.options[0];
+          label.textContent = selectedOpt ? selectedOpt.textContent : "";
+          Array.from(menu.children).forEach((child) => {
+            const active = child.dataset.value === sel.value;
+            child.classList.toggle("selected", active);
+            child.setAttribute("aria-selected", active ? "true" : "false");
+          });
+        }
+
+        Array.from(sel.options).forEach((opt) => {
+          const item = document.createElement("button");
+          item.type = "button";
+          item.className = "lumen-dd-opt";
+          item.dataset.value = opt.value;
+          item.setAttribute("role", "option");
+
+          const txt = document.createElement("span");
+          txt.textContent = opt.textContent;
+          const chk = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+          chk.setAttribute("viewBox", "0 0 12 12");
+          chk.setAttribute("class", "lumen-dd-check");
+          const cp = document.createElementNS("http://www.w3.org/2000/svg", "path");
+          cp.setAttribute("d", "M2.2 6.3L4.8 8.8 9.8 3.4");
+          cp.setAttribute("stroke", "currentColor");
+          cp.setAttribute("stroke-width", "1.7");
+          cp.setAttribute("stroke-linecap", "round");
+          cp.setAttribute("stroke-linejoin", "round");
+          cp.setAttribute("fill", "none");
+          chk.appendChild(cp);
+
+          item.appendChild(txt);
+          item.appendChild(chk);
+          item.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (sel.value !== opt.value) {
+              sel.value = opt.value;
+              sync();
+              sel.dispatchEvent(new Event("change", { bubbles: true }));
+            }
+            closeAllDropdowns(null);
+          });
+          menu.appendChild(item);
+        });
+
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const willOpen = !wrap.classList.contains("open");
+          closeAllDropdowns(willOpen ? wrap : null);
+          wrap.classList.toggle("open", willOpen);
+          const card = wrap.closest(".card");
+          if (card) card.classList.toggle("has-open-dd", willOpen);
+        });
+
+        wrap.appendChild(btn);
+        wrap.appendChild(menu);
+        ddControllers.push({ sel, wrap, sync });
+        sync();
+      }
+
+      document.querySelectorAll("select").forEach(initCustomDropdown);
+      document.addEventListener("click", () => closeAllDropdowns(null));
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") closeAllDropdowns(null);
+      });
 
       async function saveSettings() {
         if (!settings) return;
@@ -307,10 +482,6 @@
         settings.tabSleepMinutes = Math.max(1, Math.min(240, Number(document.getElementById("s-sleep-min").value) || 10));
         settings.restoreSession = document.getElementById("s-restore").checked;
         settings.blockPopups = document.getElementById("s-popups").checked;
-        settings.favorites = (settings.favorites || [])
-          .filter((f) => f.url && f.url.trim())
-          .slice(0, 8)
-          .map((f) => ({ title: (f.title || f.url).trim(), url: f.url.trim() }));
 
         const res = await fetch("/api/settings", {
           method: "POST",
@@ -332,21 +503,12 @@
         document.getElementById("s-sleep-min").value = settings.tabSleepMinutes || 10;
         document.getElementById("s-restore").checked = Boolean(settings.restoreSession);
         document.getElementById("s-popups").checked = Boolean(settings.blockPopups);
-        renderFavorites();
+        ddControllers.forEach((c) => c.sync());
       }
 
       ["s-engine", "s-online-sug", "s-theme", "s-bookmarks-bar", "s-reduce-motion", "s-reduce-trans", "s-sleep-min", "s-restore", "s-popups"].forEach((id) => {
         document.getElementById(id).addEventListener("change", saveSettings);
       });
-
-      document.getElementById("btn-add-fav").addEventListener("click", () => {
-        if (!settings) return;
-        if ((settings.favorites || []).length >= 8) return;
-        settings.favorites.push({ title: "New Site", url: "https://" });
-        renderFavorites();
-      });
-
-      document.getElementById("btn-save-favs").addEventListener("click", saveSettings);
 
       document.getElementById("btn-clear-data").addEventListener("click", async () => {
         const res = await fetch("/api/clear-data", { method: "POST" });
