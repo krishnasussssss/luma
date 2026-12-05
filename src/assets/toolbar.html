@@ -45,7 +45,7 @@
       margin: 0;
       padding: 0;
       width: 100%;
-      height: 48px;
+      height: auto;
       overflow: hidden;
       background: var(--bg-chrome);
       color: var(--text);
@@ -192,6 +192,141 @@
       display: none;
     }
 
+    .pill-badge {
+      height: 22px;
+      padding: 0 8px;
+      border-radius: 999px;
+      border: 1px solid var(--separator);
+      background: var(--surface-subtle);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      display: none;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+    }
+
+    .pill-badge.visible {
+      display: inline-flex;
+    }
+
+    .pill-badge.private {
+      color: #AF52DE;
+      border-color: rgba(175, 82, 222, 0.35);
+      background: rgba(175, 82, 222, 0.10);
+      cursor: default;
+    }
+
+    .bookmark-star {
+      width: 24px;
+      height: 24px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      padding: 0;
+      margin-left: 4px;
+      transition: transform 140ms var(--spring), color 120ms ease, background-color 120ms ease;
+    }
+
+    .bookmark-star:hover {
+      background: var(--surface-subtle);
+      color: var(--text);
+    }
+
+    .bookmark-star.active {
+      color: #FF9F0A;
+    }
+
+    .bookmark-star svg {
+      width: 13px;
+      height: 13px;
+      stroke: currentColor;
+      stroke-width: 1.7;
+      fill: none;
+    }
+
+    .bookmark-star.active svg {
+      fill: currentColor;
+    }
+
+    .dl-btn {
+      position: relative;
+      display: none;
+    }
+
+    .dl-btn.visible {
+      display: inline-flex;
+    }
+
+    .dl-dot {
+      position: absolute;
+      right: 4px;
+      top: 4px;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+      display: none;
+    }
+
+    .dl-btn.active .dl-dot {
+      display: block;
+    }
+
+    #bookmarks-bar {
+      display: none;
+      height: 28px;
+      padding: 0 12px;
+      align-items: center;
+      gap: 4px;
+      overflow-x: auto;
+      overflow-y: hidden;
+      background: var(--bg-chrome);
+      border-bottom: 1px solid var(--separator);
+    }
+
+    #bookmarks-bar.visible {
+      display: flex;
+    }
+
+    #bookmarks-bar::-webkit-scrollbar {
+      display: none;
+    }
+
+    .bm-item {
+      height: 20px;
+      max-width: 160px;
+      padding: 0 8px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 11.5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .bm-item:hover {
+      background: var(--surface-subtle);
+    }
+
+    .bm-empty {
+      font-size: 11px;
+      color: var(--muted);
+    }
+
     /* Centered address bar */
     .address-wrap {
       position: relative;
@@ -332,9 +467,18 @@
         placeholder="Search or enter website name"
         aria-label="Address bar"
       />
+      <button type="button" class="bookmark-star" id="btn-bookmark" title="Bookmark this page (Ctrl+D)" aria-label="Bookmark this page">
+        <svg viewBox="0 0 16 16"><path d="M8 2.1l1.85 3.75 4.14.6-3 2.92.71 4.13L8 11.55 4.3 13.5l.71-4.13-3-2.92 4.14-.6L8 2.1z"/></svg>
+      </button>
     </form>
 
     <div class="right-cluster" data-drag="true">
+      <span class="pill-badge private" id="private-pill">Private</span>
+      <button class="pill-badge" id="zoom-pill" title="Reset Zoom (Ctrl+0)" aria-label="Reset Zoom">100%</button>
+      <button class="icon-btn dl-btn" id="btn-downloads" title="Downloads" aria-label="Downloads">
+        <svg viewBox="0 0 16 16"><path d="M8 2.5v7.5M5 7.5L8 10.5l3-3M3 12.75h10"/></svg>
+        <span class="dl-dot" aria-hidden="true"></span>
+      </button>
       <button class="icon-btn shield-btn active" id="btn-shield" title="Lumen Shield" aria-label="Lumen Shield">
         <svg viewBox="0 0 16 16"><path d="M8 2.2L13 4.2v3.7c0 3-2.1 5.1-5 6-2.9-.9-5-3-5-6V4.2L8 2.2z"/></svg>
         <span class="shield-count" id="shield-count"></span>
@@ -346,6 +490,7 @@
 
     <div id="loading-bar" aria-hidden="true"></div>
   </header>
+  <nav id="bookmarks-bar" aria-label="Bookmarks"></nav>
 
   <script>
     (function () {
@@ -358,6 +503,11 @@
       const btnShield = document.getElementById("btn-shield");
       const shieldCount = document.getElementById("shield-count");
       const btnNewTab = document.getElementById("btn-new-tab");
+      const btnBookmark = document.getElementById("btn-bookmark");
+      const privatePill = document.getElementById("private-pill");
+      const zoomPill = document.getElementById("zoom-pill");
+      const btnDownloads = document.getElementById("btn-downloads");
+      const bookmarksBar = document.getElementById("bookmarks-bar");
       const iconReload = document.getElementById("icon-reload");
       const iconStop = document.getElementById("icon-stop");
       const lockIcon = document.getElementById("lock-icon");
@@ -408,6 +558,9 @@
       btnReload.addEventListener("click", () => send({ type: "reload_or_stop" }));
       btnShield.addEventListener("click", () => send({ type: "toggle_shield_panel" }));
       btnNewTab.addEventListener("click", () => send({ type: "new_tab", url: null }));
+      btnBookmark.addEventListener("click", () => send({ type: "toggle_bookmark" }));
+      zoomPill.addEventListener("click", () => send({ type: "zoom_reset" }));
+      btnDownloads.addEventListener("click", () => send({ type: "toggle_downloads_panel" }));
 
       addressInput.addEventListener("mousedown", () => {
         if (!isInputFocused) {
@@ -518,6 +671,39 @@
           shieldCount.textContent = String(state.blockedCount);
         } else {
           shieldCount.textContent = "";
+        }
+
+        btnBookmark.classList.toggle("active", Boolean(state.isBookmarked));
+        btnBookmark.style.display = state.isNewTab ? "none" : "inline-flex";
+        privatePill.classList.toggle("visible", Boolean(state.isPrivate));
+
+        const zoomPct = typeof state.zoomPct === "number" ? state.zoomPct : 100;
+        zoomPill.classList.toggle("visible", zoomPct !== 100);
+        zoomPill.textContent = `${zoomPct}%`;
+
+        btnDownloads.classList.toggle("visible", Boolean(state.hasDownloads));
+        btnDownloads.classList.toggle("active", Boolean(state.downloadingActive));
+
+        bookmarksBar.classList.toggle("visible", Boolean(state.showBookmarksBar));
+        if (state.showBookmarksBar) {
+          const items = Array.isArray(state.bookmarks) ? state.bookmarks : [];
+          if (items.length === 0) {
+            const empty = document.createElement("span");
+            empty.className = "bm-empty";
+            empty.textContent = "No bookmarks yet — press Ctrl+D on any page";
+            bookmarksBar.replaceChildren(empty);
+          } else {
+            const frag = document.createDocumentFragment();
+            for (const bm of items) {
+              const btn = document.createElement("button");
+              btn.className = "bm-item";
+              btn.textContent = bm.title || bm.url;
+              btn.title = bm.url;
+              btn.addEventListener("click", () => send({ type: "navigate", input: bm.url }));
+              frag.appendChild(btn);
+            }
+            bookmarksBar.replaceChildren(frag);
+          }
         }
       };
 

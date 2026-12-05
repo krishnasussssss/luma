@@ -1,3 +1,5 @@
+use crate::downloads::{DownloadId, DownloadItem};
+use crate::storage::BookmarkEntry;
 use crate::tabs::TabId;
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +30,22 @@ pub enum UiCommand {
     SetShieldSite { host: String, enabled: bool },
     UpdateAdblockLists,
     SaveCustomRules { rules: String },
+    ToggleBookmark,
+    ToggleDownloadsPanel,
+    CancelDownload { id: DownloadId },
+    RevealDownload { path: String },
+    FindQuery { query: String, forward: bool },
+    CloseFindBar,
+    ZoomReset,
+    RespondPermission {
+        req_id: u64,
+        host: String,
+        kind: String,
+        allow: bool,
+    },
+    OpenPrivateWindow,
+    OpenSettings,
+    OpenHistory,
     DismissOverlay,
     AddressBarInput { query: String, focused: bool },
     DragWindow,
@@ -75,6 +93,13 @@ pub struct ToolbarState {
     pub sidebar_expanded: bool,
     pub shield_active: bool,
     pub blocked_count: Option<u64>,
+    pub is_bookmarked: bool,
+    pub show_bookmarks_bar: bool,
+    pub bookmarks: Vec<BookmarkEntry>,
+    pub has_downloads: bool,
+    pub downloading_active: bool,
+    pub is_private: bool,
+    pub zoom_pct: u32,
     pub theme: &'static str,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
@@ -139,6 +164,20 @@ pub struct ShieldPanelPayload {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PermissionPromptPayload {
+    pub req_id: u64,
+    pub host: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FindBarPayload {
+    pub visible: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FrameStatsPayload {
     pub visible: bool,
     pub avg_ms: f64,
@@ -160,6 +199,9 @@ pub struct OverlayState {
     pub context_menu: Option<ContextMenuPayload>,
     pub suggestions: Option<Vec<SuggestionItem>>,
     pub shield_panel: Option<ShieldPanelPayload>,
+    pub downloads_panel: Option<Vec<DownloadItem>>,
+    pub find_bar: Option<FindBarPayload>,
+    pub permission_prompt: Option<PermissionPromptPayload>,
     pub frame_stats: FrameStatsPayload,
 }
 
@@ -198,16 +240,18 @@ mod tests {
             }
         );
 
-        let shield = parse_ui_command(
+        let perm = parse_ui_command(
             "about:blank",
-            r#"{"type":"set_shield_site","host":"example.com","enabled":false}"#,
+            r#"{"type":"respond_permission","req_id":7,"host":"meet.example","kind":"camera","allow":true}"#,
         )
-        .expect("valid shield");
+        .expect("valid perm");
         assert_eq!(
-            shield,
-            UiCommand::SetShieldSite {
-                host: "example.com".to_string(),
-                enabled: false
+            perm,
+            UiCommand::RespondPermission {
+                req_id: 7,
+                host: "meet.example".to_string(),
+                kind: "camera".to_string(),
+                allow: true,
             }
         );
     }

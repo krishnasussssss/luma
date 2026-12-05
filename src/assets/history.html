@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+  <title>History — Lumen</title>
+  <style>
+    :root {
+      --bg: #F5F5F7;
+      --surface: #FFFFFF;
+      --subtle: rgba(0, 0, 0, 0.05);
+      --text: #1D1D1F;
+      --muted: #6E6E73;
+      --accent: #007AFF;
+      --danger: #FF3B30;
+      --sep: rgba(0, 0, 0, 0.09);
+      --shadow: 0 1px 4px rgba(0, 0, 0, 0.06), 0 0 0 1px rgba(0, 0, 0, 0.06);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #1E1E1E;
+        --surface: #2C2C2E;
+        --subtle: rgba(255, 255, 255, 0.08);
+        --text: #F5F5F7;
+        --muted: #98989D;
+        --accent: #0A84FF;
+        --danger: #FF453A;
+        --sep: rgba(255, 255, 255, 0.10);
+        --shadow: 0 2px 8px rgba(0, 0, 0, 0.30), 0 0 0 1px rgba(255, 255, 255, 0.08);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 32px 24px 64px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      font-size: 13.5px;
+    }
+    .wrap { max-width: 740px; margin: 0 auto; }
+    .head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    h1 { margin: 0; font-size: 22px; font-weight: 600; }
+    .controls { display: flex; gap: 8px; margin-bottom: 16px; }
+    #q {
+      flex: 1 1 auto;
+      height: 36px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--sep);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13.5px;
+      outline: none;
+    }
+    .btn {
+      height: 36px;
+      padding: 0 14px;
+      border: none;
+      border-radius: 8px;
+      background: var(--danger);
+      color: #fff;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .card {
+      background: var(--surface);
+      border-radius: 12px;
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    .item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 11px 16px;
+      border-top: 1px solid var(--sep);
+      text-decoration: none;
+      color: var(--text);
+    }
+    .item:first-child { border-top: none; }
+    .item:hover { background: var(--subtle); }
+    .item-main { min-width: 0; flex: 1 1 auto; }
+    .item-title {
+      font-weight: 500;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .item-url {
+      font-size: 11.5px;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      margin-top: 2px;
+    }
+    .item-time {
+      font-size: 11.5px;
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+    .empty { padding: 28px; text-align: center; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="head">
+      <h1>History</h1>
+      <button class="btn" id="btn-clear">Clear Browsing Data</button>
+    </div>
+    <div class="controls">
+      <input id="q" type="search" placeholder="Search history by title or URL…" autofocus />
+    </div>
+    <div class="card" id="list"></div>
+  </div>
+
+  <script>
+    (function () {
+      const qInput = document.getElementById("q");
+      const list = document.getElementById("list");
+      let timer = null;
+
+      async function load() {
+        const q = encodeURIComponent(qInput.value.trim());
+        const res = await fetch("/api/history?q=" + q);
+        const rows = await res.json();
+        list.replaceChildren();
+        if (!rows || rows.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "empty";
+          empty.textContent = "No history entries found.";
+          list.appendChild(empty);
+          return;
+        }
+        rows.forEach((row) => {
+          const a = document.createElement("a");
+          a.className = "item";
+          a.href = row.url;
+
+          const main = document.createElement("div");
+          main.className = "item-main";
+          const title = document.createElement("div");
+          title.className = "item-title";
+          title.textContent = row.title || row.url;
+          const url = document.createElement("div");
+          url.className = "item-url";
+          url.textContent = row.url;
+          main.appendChild(title);
+          main.appendChild(url);
+
+          const tm = document.createElement("div");
+          tm.className = "item-time";
+          tm.textContent = new Date(row.lastVisited * 1000).toLocaleString();
+
+          a.appendChild(main);
+          a.appendChild(tm);
+          list.appendChild(a);
+        });
+      }
+
+      qInput.addEventListener("input", () => {
+        clearTimeout(timer);
+        timer = setTimeout(load, 100);
+      });
+
+      document.getElementById("btn-clear").addEventListener("click", async () => {
+        await fetch("/api/clear-data", { method: "POST" });
+        load();
+      });
+
+      load();
+    })();
+  </script>
+</body>
+</html>

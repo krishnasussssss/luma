@@ -3,7 +3,9 @@
 mod adblock;
 mod adblock_resources;
 mod app;
+mod downloads;
 mod platform;
+mod storage;
 mod tabs;
 mod ui_bridge;
 mod url_util;

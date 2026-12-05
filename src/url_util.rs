@@ -3,6 +3,8 @@ use url::Url;
 
 pub const INTERNAL_NEWTAB_URL: &str = "lumen://localhost/newtab";
 pub const INTERNAL_ADBLOCK_TEST_URL: &str = "lumen://localhost/adblock-test";
+pub const INTERNAL_SETTINGS_URL: &str = "lumen://localhost/settings";
+pub const INTERNAL_HISTORY_URL: &str = "lumen://localhost/history";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -43,6 +45,18 @@ pub fn resolve_omnibox_input(raw: &str, engine: SearchEngine) -> Option<String> 
         || lower == INTERNAL_ADBLOCK_TEST_URL
     {
         return Some(INTERNAL_ADBLOCK_TEST_URL.to_string());
+    }
+    if lower == "lumen://settings"
+        || lower == "lumen://settings/"
+        || lower == INTERNAL_SETTINGS_URL
+    {
+        return Some(INTERNAL_SETTINGS_URL.to_string());
+    }
+    if lower == "lumen://history"
+        || lower == "lumen://history/"
+        || lower == INTERNAL_HISTORY_URL
+    {
+        return Some(INTERNAL_HISTORY_URL.to_string());
     }
 
     // Reject script injection schemes from the address bar.

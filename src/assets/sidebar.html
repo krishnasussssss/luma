@@ -499,6 +499,24 @@
     <div class="sidebar-inner">
       <div id="tab-list" role="tablist"></div>
       <div class="sidebar-footer">
+        <button class="newtab-btn" id="btn-private" title="New Private Window (Ctrl+Shift+N)">
+          <span class="newtab-icon">
+            <svg viewBox="0 0 16 16" fill="none"><path d="M2.5 8.5c1.5-2.6 3.6-4 5.5-4s4 1.4 5.5 4c-1.5 2.6-3.6 4-5.5 4s-4-1.4-5.5-4z"/><circle cx="8" cy="8.5" r="1.5"/></svg>
+          </span>
+          <span class="newtab-label">Private Window</span>
+        </button>
+        <button class="newtab-btn" id="btn-history" title="History (Ctrl+H)">
+          <span class="newtab-icon">
+            <svg viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5.25"/><path d="M8 5.25v3l2 1.25"/></svg>
+          </span>
+          <span class="newtab-label">History</span>
+        </button>
+        <button class="newtab-btn" id="btn-settings" title="Settings (Ctrl+,)">
+          <span class="newtab-icon">
+            <svg viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.3M8 12.5v1.3M2.2 8h1.3M12.5 8h1.3M3.9 3.9l.95.95M11.15 11.15l.95.95M12.1 3.9l-.95.95M4.85 11.15l-.95.95"/></svg>
+          </span>
+          <span class="newtab-label">Settings</span>
+        </button>
         <button class="newtab-btn" id="btn-newtab" title="New Tab (Ctrl+T)">
           <span class="newtab-icon">
             <svg viewBox="0 0 16 16"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>
@@ -596,6 +614,15 @@
 
       btnNewTab.addEventListener("click", () => {
         send({ type: "new_tab", url: null });
+      });
+      document.getElementById("btn-private").addEventListener("click", () => {
+        send({ type: "open_private_window" });
+      });
+      document.getElementById("btn-history").addEventListener("click", () => {
+        send({ type: "open_history" });
+      });
+      document.getElementById("btn-settings").addEventListener("click", () => {
+        send({ type: "open_settings" });
       });
 
       function createTabElement(tab, index, isNew) {

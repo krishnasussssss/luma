@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+  <title>Settings — Lumen</title>
+  <style>
+    :root {
+      --bg: #F5F5F7;
+      --surface: #FFFFFF;
+      --subtle: rgba(0, 0, 0, 0.05);
+      --text: #1D1D1F;
+      --muted: #6E6E73;
+      --accent: #007AFF;
+      --danger: #FF3B30;
+      --sep: rgba(0, 0, 0, 0.09);
+      --shadow: 0 1px 4px rgba(0, 0, 0, 0.06), 0 0 0 1px rgba(0, 0, 0, 0.06);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #1E1E1E;
+        --surface: #2C2C2E;
+        --subtle: rgba(255, 255, 255, 0.08);
+        --text: #F5F5F7;
+        --muted: #98989D;
+        --accent: #0A84FF;
+        --danger: #FF453A;
+        --sep: rgba(255, 255, 255, 0.10);
+        --shadow: 0 2px 8px rgba(0, 0, 0, 0.30), 0 0 0 1px rgba(255, 255, 255, 0.08);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 32px 24px 64px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      font-size: 13.5px;
+    }
+    .wrap { max-width: 680px; margin: 0 auto; }
+    h1 { margin: 0 0 6px; font-size: 22px; font-weight: 600; }
+    .sub { margin: 0 0 24px; color: var(--muted); font-size: 13px; }
+    .card {
+      background: var(--surface);
+      border-radius: 12px;
+      box-shadow: var(--shadow);
+      margin-bottom: 18px;
+      overflow: hidden;
+    }
+    .card-title {
+      padding: 12px 16px 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      border-top: 1px solid var(--sep);
+      gap: 16px;
+    }
+    .row-desc { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+    select, input[type="number"], input[type="text"] {
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid var(--sep);
+      background: var(--subtle);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12.5px;
+      outline: none;
+    }
+    input[type="checkbox"] {
+      width: 17px;
+      height: 17px;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+    .btn {
+      height: 30px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: none;
+      background: var(--subtle);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .btn.primary { background: var(--accent); color: #fff; }
+    .btn.danger { background: var(--danger); color: #fff; }
+    .fav-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 16px;
+      border-top: 1px solid var(--sep);
+    }
+    .fav-item input { flex: 1 1 0; }
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 500;
+      opacity: 0;
+      transform: translateY(6px);
+      transition: opacity 150ms ease, transform 150ms ease;
+      pointer-events: none;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Settings</h1>
+    <p class="sub">Preferences are saved locally in JSON and SQLite. Zero telemetry.</p>
+
+    <div class="card">
+      <div class="card-title">Search &amp; Address Bar</div>
+      <div class="row">
+        <div>
+          <div>Default Search Engine</div>
+          <div class="row-desc">Used when typing queries in the address bar or New Tab</div>
+        </div>
+        <select id="s-engine">
+          <option value="duck_duck_go">DuckDuckGo</option>
+          <option value="google">Google</option>
+          <option value="brave">Brave</option>
+          <option value="bing">Bing</option>
+        </select>
+      </div>
+      <div class="row">
+        <div>
+          <div>Online Search Suggestions</div>
+          <div class="row-desc">Off by default; keeps typed queries local</div>
+        </div>
+        <input type="checkbox" id="s-online-sug" />
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Appearance &amp; Accessibility</div>
+      <div class="row">
+        <div>
+          <div>Theme</div>
+          <div class="row-desc">Follows OS preference by default</div>
+        </div>
+        <select id="s-theme">
+          <option value="system">System</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </div>
+      <div class="row">
+        <div>
+          <div>Show Bookmarks Bar</div>
+          <div class="row-desc">Display saved bookmarks under the toolbar (Ctrl+Shift+B)</div>
+        </div>
+        <input type="checkbox" id="s-bookmarks-bar" />
+      </div>
+      <div class="row">
+        <div>
+          <div>Reduce Motion</div>
+          <div class="row-desc">Disable UI spring transitions</div>
+        </div>
+        <select id="s-reduce-motion">
+          <option value="system">System</option>
+          <option value="true">On</option>
+          <option value="false">Off</option>
+        </select>
+      </div>
+      <div class="row">
+        <div>
+          <div>Reduce Transparency</div>
+          <div class="row-desc">Use solid backgrounds instead of translucent blur</div>
+        </div>
+        <select id="s-reduce-trans">
+          <option value="system">System</option>
+          <option value="true">On</option>
+          <option value="false">Off</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Tabs, Privacy &amp; Data</div>
+      <div class="row">
+        <div>
+          <div>Sleep Background Tabs After (minutes)</div>
+          <div class="row-desc">Frees renderer memory; never sleeps audio or dirty form tabs</div>
+        </div>
+        <input type="number" id="s-sleep-min" min="1" max="240" style="width:84px" />
+      </div>
+      <div class="row">
+        <div>
+          <div>Restore Open Tabs on Startup</div>
+          <div class="row-desc">Reopens your previous session automatically</div>
+        </div>
+        <input type="checkbox" id="s-restore" />
+      </div>
+      <div class="row">
+        <div>
+          <div>Block Unrequested Pop-ups</div>
+          <div class="row-desc">Allows links you click to open as new tabs</div>
+        </div>
+        <input type="checkbox" id="s-popups" />
+      </div>
+      <div class="row">
+        <div>
+          <div>Clear Browsing Data</div>
+          <div class="row-desc">Deletes SQLite history, cache, and WebView cookies</div>
+        </div>
+        <button class="btn danger" id="btn-clear-data">Clear Data</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">New Tab Favorites (Up to 8)</div>
+      <div id="fav-list"></div>
+      <div class="row">
+        <button class="btn" id="btn-add-fav">+ Add Favorite</button>
+        <button class="btn primary" id="btn-save-favs">Save Favorites</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast">Saved</div>
+
+  <script>
+    (function () {
+      let settings = null;
+      const toast = document.getElementById("toast");
+
+      function showToast(msg) {
+        toast.textContent = msg;
+        toast.classList.add("show");
+        setTimeout(() => toast.classList.remove("show"), 1300);
+      }
+
+      function optBoolToVal(v) {
+        if (v === true) return "true";
+        if (v === false) return "false";
+        return "system";
+      }
+
+      function valToOptBool(v) {
+        if (v === "true") return true;
+        if (v === "false") return false;
+        return null;
+      }
+
+      function renderFavorites() {
+        const list = document.getElementById("fav-list");
+        list.replaceChildren();
+        (settings.favorites || []).forEach((fav, idx) => {
+          const row = document.createElement("div");
+          row.className = "fav-item";
+
+          const titleIn = document.createElement("input");
+          titleIn.type = "text";
+          titleIn.placeholder = "Title";
+          titleIn.value = fav.title || "";
+          titleIn.addEventListener("input", () => { fav.title = titleIn.value; });
+
+          const urlIn = document.createElement("input");
+          urlIn.type = "text";
+          urlIn.placeholder = "https://example.com";
+          urlIn.value = fav.url || "";
+          urlIn.addEventListener("input", () => { fav.url = urlIn.value; });
+
+          const del = document.createElement("button");
+          del.className = "btn";
+          del.textContent = "Remove";
+          del.addEventListener("click", () => {
+            settings.favorites.splice(idx, 1);
+            renderFavorites();
+          });
+
+          row.appendChild(titleIn);
+          row.appendChild(urlIn);
+          row.appendChild(del);
+          list.appendChild(row);
+        });
+        document.getElementById("btn-add-fav").disabled = (settings.favorites || []).length >= 8;
+      }
+
+      async function saveSettings() {
+        if (!settings) return;
+        settings.searchEngine = document.getElementById("s-engine").value;
+        settings.onlineSuggestions = document.getElementById("s-online-sug").checked;
+        settings.theme = document.getElementById("s-theme").value;
+        settings.showBookmarksBar = document.getElementById("s-bookmarks-bar").checked;
+        settings.reduceMotion = valToOptBool(document.getElementById("s-reduce-motion").value);
+        settings.reduceTransparency = valToOptBool(document.getElementById("s-reduce-trans").value);
+        settings.tabSleepMinutes = Math.max(1, Math.min(240, Number(document.getElementById("s-sleep-min").value) || 10));
+        settings.restoreSession = document.getElementById("s-restore").checked;
+        settings.blockPopups = document.getElementById("s-popups").checked;
+        settings.favorites = (settings.favorites || [])
+          .filter((f) => f.url && f.url.trim())
+          .slice(0, 8)
+          .map((f) => ({ title: (f.title || f.url).trim(), url: f.url.trim() }));
+
+        const res = await fetch("/api/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(settings)
+        });
+        if (res.ok) showToast("Settings saved");
+      }
+
+      async function load() {
+        const res = await fetch("/api/settings");
+        settings = await res.json();
+        document.getElementById("s-engine").value = settings.searchEngine || "duck_duck_go";
+        document.getElementById("s-online-sug").checked = Boolean(settings.onlineSuggestions);
+        document.getElementById("s-theme").value = settings.theme || "system";
+        document.getElementById("s-bookmarks-bar").checked = Boolean(settings.showBookmarksBar);
+        document.getElementById("s-reduce-motion").value = optBoolToVal(settings.reduceMotion);
+        document.getElementById("s-reduce-trans").value = optBoolToVal(settings.reduceTransparency);
+        document.getElementById("s-sleep-min").value = settings.tabSleepMinutes || 10;
+        document.getElementById("s-restore").checked = Boolean(settings.restoreSession);
+        document.getElementById("s-popups").checked = Boolean(settings.blockPopups);
+        renderFavorites();
+      }
+
+      ["s-engine", "s-online-sug", "s-theme", "s-bookmarks-bar", "s-reduce-motion", "s-reduce-trans", "s-sleep-min", "s-restore", "s-popups"].forEach((id) => {
+        document.getElementById(id).addEventListener("change", saveSettings);
+      });
+
+      document.getElementById("btn-add-fav").addEventListener("click", () => {
+        if (!settings) return;
+        if ((settings.favorites || []).length >= 8) return;
+        settings.favorites.push({ title: "New Site", url: "https://" });
+        renderFavorites();
+      });
+
+      document.getElementById("btn-save-favs").addEventListener("click", saveSettings);
+
+      document.getElementById("btn-clear-data").addEventListener("click", async () => {
+        const res = await fetch("/api/clear-data", { method: "POST" });
+        if (res.ok) showToast("Browsing data cleared");
+      });
+
+      load();
+    })();
+  </script>
+</body>
+</html>

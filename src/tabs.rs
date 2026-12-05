@@ -39,6 +39,7 @@ pub struct Tab {
     pub is_sleeping: bool,
     pub blocked_count: u64,
     pub youtube_logs: Vec<String>,
+    pub zoom_factor: f64,
     pub scroll_x: f64,
     pub scroll_y: f64,
     pub last_active: Instant,
@@ -65,6 +66,7 @@ impl Tab {
             is_sleeping: false,
             blocked_count: 0,
             youtube_logs: Vec::new(),
+            zoom_factor: 1.0,
             scroll_x: 0.0,
             scroll_y: 0.0,
             last_active: Instant::now(),
@@ -339,6 +341,33 @@ impl TabManager {
         let tab = self.tabs.remove(from_idx);
         self.tabs.insert(clamped, tab);
         true
+    }
+
+    pub fn restore_session_tabs(&mut self, saved: &[crate::storage::SavedSessionTab]) {
+        if saved.is_empty() {
+            return;
+        }
+        let mut restored = Vec::with_capacity(saved.len());
+        let mut next_id = 1u64;
+        let mut active_id = 1u64;
+        for entry in saved {
+            let mut tab = Tab::new(next_id, entry.url.clone());
+            if !entry.title.trim().is_empty() {
+                tab.title = entry.title.clone();
+            }
+            tab.is_pinned = entry.is_pinned;
+            if entry.is_active {
+                active_id = next_id;
+            }
+            restored.push(tab);
+            next_id += 1;
+        }
+        // Keep pinned tabs ordered before unpinned tabs.
+        restored.sort_by_key(|t| !t.is_pinned);
+        self.tabs = restored;
+        self.active_id = active_id;
+        self.next_id = next_id;
+        self.closed_stack.clear();
     }
 
     pub fn sleep_candidates(&self, now: Instant, timeout: Duration) -> Vec<TabId> {
