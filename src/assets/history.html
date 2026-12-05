@@ -111,6 +111,21 @@
       color: var(--muted);
       flex-shrink: 0;
     }
+    .item-del {
+      width: 24px;
+      height: 24px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 14px;
+      flex-shrink: 0;
+    }
+    .item-del:hover {
+      background: var(--subtle);
+      color: var(--text);
+    }
     .empty { padding: 28px; text-align: center; color: var(--muted); }
   </style>
 </head>
@@ -145,28 +160,41 @@
           return;
         }
         rows.forEach((row) => {
+          const item = document.createElement("div");
+          item.className = "item";
+
           const a = document.createElement("a");
-          a.className = "item";
+          a.className = "item-main";
+          a.style.textDecoration = "none";
+          a.style.color = "inherit";
           a.href = row.url;
 
-          const main = document.createElement("div");
-          main.className = "item-main";
           const title = document.createElement("div");
           title.className = "item-title";
           title.textContent = row.title || row.url;
           const url = document.createElement("div");
           url.className = "item-url";
           url.textContent = row.url;
-          main.appendChild(title);
-          main.appendChild(url);
+          a.appendChild(title);
+          a.appendChild(url);
 
           const tm = document.createElement("div");
           tm.className = "item-time";
           tm.textContent = new Date(row.lastVisited * 1000).toLocaleString();
 
-          a.appendChild(main);
-          a.appendChild(tm);
-          list.appendChild(a);
+          const del = document.createElement("button");
+          del.className = "item-del";
+          del.title = "Remove from history";
+          del.textContent = "×";
+          del.addEventListener("click", async () => {
+            await fetch("/api/history/delete?id=" + encodeURIComponent(row.id), { method: "POST" });
+            load();
+          });
+
+          item.appendChild(a);
+          item.appendChild(tm);
+          item.appendChild(del);
+          list.appendChild(item);
         });
       }
 

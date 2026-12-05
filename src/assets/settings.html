@@ -214,6 +214,80 @@
     }
     .btn.primary { background: var(--accent); color: #fff; }
     .btn.danger { background: var(--danger); color: #fff; }
+    .hist-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 16px;
+      border-top: 1px solid var(--sep);
+    }
+    .hist-controls input {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+    .hist-list {
+      max-height: 280px;
+      overflow-y: auto;
+      border-top: 1px solid var(--sep);
+      border-bottom-left-radius: 12px;
+      border-bottom-right-radius: 12px;
+    }
+    .hist-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 16px;
+      border-top: 1px solid var(--sep);
+    }
+    .hist-row:first-child { border-top: none; }
+    .hist-row:hover { background: var(--subtle); }
+    .hist-link {
+      flex: 1 1 auto;
+      min-width: 0;
+      text-decoration: none;
+      color: var(--text);
+    }
+    .hist-title {
+      font-size: 13px;
+      font-weight: 500;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .hist-url {
+      font-size: 11px;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      margin-top: 1px;
+    }
+    .hist-time {
+      font-size: 11px;
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+    .hist-del {
+      width: 24px;
+      height: 24px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 14px;
+      flex-shrink: 0;
+    }
+    .hist-del:hover {
+      background: var(--subtle);
+      color: var(--text);
+    }
+    .hist-empty {
+      padding: 20px 16px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 12.5px;
+    }
     .toast {
       position: fixed;
       bottom: 20px;
@@ -334,6 +408,16 @@
         </div>
         <button class="btn danger" id="btn-clear-data">Clear Data</button>
       </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Browsing History</div>
+      <div class="hist-controls">
+        <input id="h-q" type="text" placeholder="Search visited pages…" spellcheck="false" />
+        <a class="btn" href="lumen://localhost/history" style="display:inline-flex;align-items:center;text-decoration:none;">Open Full Page</a>
+        <button class="btn danger" id="h-clear">Clear</button>
+      </div>
+      <div class="hist-list" id="h-list"></div>
     </div>
   </div>
 
@@ -510,12 +594,82 @@
         document.getElementById(id).addEventListener("change", saveSettings);
       });
 
+      const hQuery = document.getElementById("h-q");
+      const hList = document.getElementById("h-list");
+      let hTimer = null;
+
+      async function loadHistory() {
+        const q = encodeURIComponent(hQuery.value.trim());
+        const res = await fetch("/api/history?q=" + q);
+        const rows = await res.json();
+        hList.replaceChildren();
+        if (!rows || rows.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "hist-empty";
+          empty.textContent = "No history entries found.";
+          hList.appendChild(empty);
+          return;
+        }
+        rows.slice(0, 50).forEach((row) => {
+          const item = document.createElement("div");
+          item.className = "hist-row";
+
+          const link = document.createElement("a");
+          link.className = "hist-link";
+          link.href = row.url;
+
+          const title = document.createElement("div");
+          title.className = "hist-title";
+          title.textContent = row.title || row.url;
+          const url = document.createElement("div");
+          url.className = "hist-url";
+          url.textContent = row.url;
+          link.appendChild(title);
+          link.appendChild(url);
+
+          const tm = document.createElement("div");
+          tm.className = "hist-time";
+          tm.textContent = new Date(row.lastVisited * 1000).toLocaleString();
+
+          const del = document.createElement("button");
+          del.className = "hist-del";
+          del.title = "Remove from history";
+          del.textContent = "×";
+          del.addEventListener("click", async () => {
+            await fetch("/api/history/delete?id=" + encodeURIComponent(row.id), { method: "POST" });
+            loadHistory();
+          });
+
+          item.appendChild(link);
+          item.appendChild(tm);
+          item.appendChild(del);
+          hList.appendChild(item);
+        });
+      }
+
+      hQuery.addEventListener("input", () => {
+        clearTimeout(hTimer);
+        hTimer = setTimeout(loadHistory, 100);
+      });
+
+      document.getElementById("h-clear").addEventListener("click", async () => {
+        const res = await fetch("/api/clear-data", { method: "POST" });
+        if (res.ok) {
+          showToast("History cleared");
+          loadHistory();
+        }
+      });
+
       document.getElementById("btn-clear-data").addEventListener("click", async () => {
         const res = await fetch("/api/clear-data", { method: "POST" });
-        if (res.ok) showToast("Browsing data cleared");
+        if (res.ok) {
+          showToast("Browsing data cleared");
+          loadHistory();
+        }
       });
 
       load();
+      loadHistory();
     })();
   </script>
 </body>

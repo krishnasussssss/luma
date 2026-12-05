@@ -47,6 +47,15 @@ const LUMEN_ICON_RGBA: &[u8] = include_bytes!("assets/lumen-icon-64.rgba");
 const LUMEN_ICON_PNG: &[u8] = include_bytes!("assets/lumen-icon.png");
 const LUMEN_ICON_ICO: &[u8] = include_bytes!("assets/lumen.ico");
 
+#[cfg(target_os = "windows")]
+const LOW_RESOURCE_BROWSER_ARGS: &str = "\
+--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msEdgeShoppingAssist,msEdgeSidebarV2,Translate,OptimizationHints \
+--disable-background-networking \
+--disable-component-update \
+--disable-domain-reliability \
+--disable-breakpad \
+--no-pings";
+
 const TOOLBAR_BASE_HEIGHT_LOGICAL: f64 = 48.0;
 const BOOKMARKS_BAR_HEIGHT_LOGICAL: f64 = 28.0;
 const SIDEBAR_COLLAPSED_LOGICAL: f64 = 56.0;
@@ -187,6 +196,9 @@ struct AppUiState {
     online_sug_seq: u64,
     online_sug_query: String,
     online_sug_terms: Vec<String>,
+    last_toolbar_json: std::cell::RefCell<String>,
+    last_sidebar_json: std::cell::RefCell<String>,
+    last_overlay_json: std::cell::RefCell<String>,
 }
 
 impl AppUiState {
@@ -205,6 +217,9 @@ impl AppUiState {
             online_sug_seq: 0,
             online_sug_query: String::new(),
             online_sug_terms: Vec::new(),
+            last_toolbar_json: std::cell::RefCell::new(String::new()),
+            last_sidebar_json: std::cell::RefCell::new(String::new()),
+            last_overlay_json: std::cell::RefCell::new(String::new()),
         }
     }
 
@@ -410,9 +425,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 *control_flow = ControlFlow::Exit;
             }
             Event::WindowEvent {
-                event: WindowEvent::Resized(_),
+                event: WindowEvent::Resized(size),
                 ..
             } => {
+                if size.width == 0 || size.height == 0 {
+                    platform.trim_process_memory();
+                    return;
+                }
                 sync_all_bounds(
                     &window,
                     &tabs,
@@ -1057,6 +1076,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                             tab.webview = None;
                         }
                     }
+                    platform.trim_process_memory();
                     push_sidebar_state(
                         &tabs,
                         &ui_state,
@@ -1088,7 +1108,8 @@ fn handle_ui_command(
     control_flow: &mut ControlFlow,
 ) {
     match cmd {
-        UiCommand::Ready | UiCommand::SidebarReady | UiCommand::OverlayReady => {
+        UiCommand::Ready => {
+            ui_state.last_toolbar_json.borrow_mut().clear();
             push_all_ui(
                 window,
                 tabs,
@@ -1100,6 +1121,14 @@ fn handle_ui_command(
                 current_theme,
                 platform,
             );
+        }
+        UiCommand::SidebarReady => {
+            ui_state.last_sidebar_json.borrow_mut().clear();
+            push_sidebar_state(tabs, ui_state, &env.settings, sidebar_wv, current_theme, platform);
+        }
+        UiCommand::OverlayReady => {
+            ui_state.last_overlay_json.borrow_mut().clear();
+            push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
         }
         UiCommand::Navigate { input } => {
             ui_state.suggestions = None;
@@ -2137,6 +2166,7 @@ fn close_tab_and_sync(
         return;
     };
     drop(dropped);
+    platform.trim_process_memory();
 
     match result {
         CloseResult::LastEmptyTab => {
@@ -2216,6 +2246,10 @@ fn switch_active_webview(
             if let Some(prev_tab) = tabs.tab(pid) {
                 if let Some(wv) = prev_tab.webview.as_ref() {
                     let _ = wv.set_visible(false);
+                    platform.set_low_memory_mode(wv, true);
+                    if !prev_tab.is_playing_audio && !prev_tab.is_loading {
+                        platform.set_suspended(wv, true);
+                    }
                 }
             }
         }
@@ -2248,6 +2282,8 @@ fn switch_active_webview(
         }
     } else if let Some(tab) = tabs.tab(next_id) {
         if let Some(wv) = tab.webview.as_ref() {
+            platform.set_suspended(wv, false);
+            platform.set_low_memory_mode(wv, false);
             let _ = wv.set_bounds(pg_rect);
             let _ = wv.set_visible(true);
             let _ = wv.focus();
@@ -2280,7 +2316,7 @@ fn build_ui_webview(
     let ui_proxy = proxy.clone();
     let sc_proxy = proxy.clone();
 
-    let wv = WebViewBuilder::new_with_web_context(web_context)
+    let mut builder = WebViewBuilder::new_with_web_context(web_context)
         .with_bounds(bounds)
         .with_transparent(true)
         .with_html(html)
@@ -2295,8 +2331,15 @@ fn build_ui_webview(
                 }
             }
         })
-        .with_devtools(cfg!(debug_assertions))
-        .build_as_child(window)?;
+        .with_devtools(cfg!(debug_assertions));
+
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.with_additional_browser_args(LOW_RESOURCE_BROWSER_ARGS);
+    }
+
+    let wv = builder.build_as_child(window)?;
+    platform.configure_chrome_webview(&wv);
 
     if let Err(err) = platform.install_shortcuts(
         &wv,
@@ -2343,7 +2386,9 @@ fn create_page_webview(
 
     #[cfg(target_os = "windows")]
     {
-        builder = builder.with_theme(to_wry_theme(theme));
+        builder = builder
+            .with_theme(to_wry_theme(theme))
+            .with_additional_browser_args(LOW_RESOURCE_BROWSER_ARGS);
     }
 
     let webview = builder
@@ -2505,6 +2550,21 @@ fn serve_internal_page(
         return json_response(200, bytes);
     }
 
+    if path == "/api/history/delete" && method == Method::POST {
+        let id = req
+            .uri()
+            .query()
+            .and_then(|qs| {
+                url::form_urlencoded::parse(qs.as_bytes())
+                    .find(|(k, _)| k == "id")
+                    .and_then(|(_, v)| v.parse::<i64>().ok())
+            });
+        if let Some(entry_id) = id {
+            storage.delete_history_entry(entry_id);
+        }
+        return json_response(200, br#"{"ok":true}"#.to_vec());
+    }
+
     if path == "/api/clear-data" && method == Method::POST {
         storage.clear_history();
         let _ = proxy.send_event(AppEvent::ClearBrowsingData);
@@ -2631,8 +2691,10 @@ fn sync_overlay_visibility(
 ) {
     if !ui_state.needs_overlay_visible() {
         let _ = overlay_wv.set_visible(false);
+        platform.set_low_memory_mode(overlay_wv, true);
         return;
     }
+    platform.set_low_memory_mode(overlay_wv, false);
     let rect = if ui_state.has_modal_overlay() {
         overlay_modal_rect(window, settings.show_bookmarks_bar)
     } else {
@@ -2741,9 +2803,13 @@ fn push_toolbar_state(
     };
 
     if let Ok(json) = serde_json::to_string(&state) {
-        let _ = toolbar_wv.evaluate_script(&format!(
-            "window.__lumenApplyToolbar && window.__lumenApplyToolbar({json});"
-        ));
+        let mut prev = ui_state.last_toolbar_json.borrow_mut();
+        if *prev != json {
+            let _ = toolbar_wv.evaluate_script(&format!(
+                "window.__lumenApplyToolbar && window.__lumenApplyToolbar({json});"
+            ));
+            *prev = json;
+        }
     }
 }
 
@@ -2773,9 +2839,13 @@ fn push_sidebar_state(
     };
 
     if let Ok(json) = serde_json::to_string(&state) {
-        let _ = sidebar_wv.evaluate_script(&format!(
-            "window.__lumenApplySidebar && window.__lumenApplySidebar({json});"
-        ));
+        let mut prev = ui_state.last_sidebar_json.borrow_mut();
+        if *prev != json {
+            let _ = sidebar_wv.evaluate_script(&format!(
+                "window.__lumenApplySidebar && window.__lumenApplySidebar({json});"
+            ));
+            *prev = json;
+        }
     }
 }
 
@@ -2787,6 +2857,9 @@ fn push_overlay_state(
     theme: Theme,
     platform: &dyn PlatformBackend,
 ) {
+    if !ui_state.needs_overlay_visible() && ui_state.last_overlay_json.borrow().is_empty() {
+        return;
+    }
     let acc = resolve_accessibility(platform, &env.settings);
     let shield_panel = if ui_state.shield_panel_open {
         let tab = tabs.active_tab();
@@ -2847,9 +2920,17 @@ fn push_overlay_state(
     };
 
     if let Ok(json) = serde_json::to_string(&state) {
-        let _ = overlay_wv.evaluate_script(&format!(
-            "window.__lumenApplyOverlay && window.__lumenApplyOverlay({json});"
-        ));
+        let mut prev = ui_state.last_overlay_json.borrow_mut();
+        if *prev != json {
+            let _ = overlay_wv.evaluate_script(&format!(
+                "window.__lumenApplyOverlay && window.__lumenApplyOverlay({json});"
+            ));
+            if ui_state.needs_overlay_visible() {
+                *prev = json;
+            } else {
+                prev.clear();
+            }
+        }
     }
 }
 

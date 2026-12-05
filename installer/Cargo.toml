@@ -1,0 +1,30 @@
+[package]
+name = "lumen-setup"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "Standalone Windows installer for Lumen Browser"
+
+[dependencies]
+flate2 = "1.1"
+windows-core = "0.62"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_UI_Controls",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+flate2 = "1.1"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = "z"
+strip = true
+panic = "abort"

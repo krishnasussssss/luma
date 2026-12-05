@@ -250,6 +250,12 @@ impl StorageService {
         }
     }
 
+    pub fn delete_history_entry(&self, id: i64) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute("DELETE FROM history WHERE id = ?1", params![id]);
+        }
+    }
+
     pub fn is_bookmarked(&self, url: &str) -> bool {
         let Ok(conn) = self.conn.lock() else {
             return false;
@@ -540,6 +546,13 @@ mod tests {
 
         svc.clear_history();
         assert!(svc.search_history("", 10).is_empty());
+
+        svc.record_visit("https://a.example/", "A");
+        svc.record_visit("https://b.example/", "B");
+        let items = svc.search_history("", 10);
+        assert_eq!(items.len(), 2);
+        svc.delete_history_entry(items[0].id);
+        assert_eq!(svc.search_history("", 10).len(), 1);
 
         drop(svc);
         let _ = fs::remove_dir_all(&dir);

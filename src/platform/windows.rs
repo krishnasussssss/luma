@@ -17,6 +17,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
     COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
     COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
     COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
     COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
@@ -34,8 +35,9 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
     COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL, ICoreWebView2, ICoreWebView2_4,
     ICoreWebView2_8, ICoreWebView2_11, ICoreWebView2_15, ICoreWebView2_22,
-    ICoreWebView2Deferral, ICoreWebView2DownloadOperation, ICoreWebView2Environment9,
-    ICoreWebView2PermissionRequestedEventArgs,
+    ICoreWebView2_3, ICoreWebView2_19, ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
+    ICoreWebView2Environment9, ICoreWebView2PermissionRequestedEventArgs,
+    ICoreWebView2Settings4, ICoreWebView2Settings6,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
@@ -45,7 +47,7 @@ use webview2_com::{
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
     PermissionRequestedEventHandler, ProcessFailedEventHandler, StateChangedEventHandler,
-    WebResourceRequestedEventHandler, take_pwstr,
+    TrySuspendCompletedHandler, WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{ERROR_SUCCESS, HWND};
 use windows::Win32::Graphics::Dwm::{
@@ -54,7 +56,9 @@ use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use windows::Win32::System::Com::IStream;
+use windows::Win32::System::Memory::{SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_0, VK_1, VK_9, VK_ADD, VK_B, VK_CONTROL, VK_D, VK_F, VK_F5, VK_H, VK_L,
@@ -259,6 +263,71 @@ impl PlatformBackend for WindowsBackend {
                 let _ = args.SetState(state);
                 let _ = deferral.Complete();
             }
+        }
+    }
+
+    fn configure_chrome_webview(&self, webview: &WebView) {
+        let core = webview.webview();
+        if let Ok(settings) = unsafe { core.Settings() } {
+            unsafe {
+                let _ = settings.SetIsStatusBarEnabled(false);
+                let _ = settings.SetIsBuiltInErrorPageEnabled(false);
+                if !cfg!(debug_assertions) {
+                    let _ = settings.SetAreDefaultContextMenusEnabled(false);
+                }
+            }
+            if let Ok(s4) = settings.cast::<ICoreWebView2Settings4>() {
+                unsafe {
+                    let _ = s4.SetIsPasswordAutosaveEnabled(false);
+                    let _ = s4.SetIsGeneralAutofillEnabled(false);
+                }
+            }
+            if let Ok(s6) = settings.cast::<ICoreWebView2Settings6>() {
+                unsafe {
+                    let _ = s6.SetIsSwipeNavigationEnabled(false);
+                }
+            }
+        }
+        self.set_low_memory_mode(webview, true);
+    }
+
+    fn set_low_memory_mode(&self, webview: &WebView, low: bool) {
+        if let Ok(wv19) = webview.webview().cast::<ICoreWebView2_19>() {
+            let level = if low {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            };
+            unsafe {
+                let _ = wv19.SetMemoryUsageTargetLevel(level);
+            }
+        }
+    }
+
+    fn set_suspended(&self, webview: &WebView, suspended: bool) {
+        if let Ok(wv3) = webview.webview().cast::<ICoreWebView2_3>() {
+            if suspended {
+                let handler = TrySuspendCompletedHandler::create(Box::new(|_hr, _ok| Ok(())));
+                unsafe {
+                    let _ = wv3.TrySuspend(&handler);
+                }
+            } else {
+                unsafe {
+                    let _ = wv3.Resume();
+                }
+            }
+        }
+    }
+
+    fn trim_process_memory(&self) {
+        unsafe {
+            let proc_handle = GetCurrentProcess();
+            let _ = SetProcessWorkingSetSizeEx(
+                proc_handle,
+                usize::MAX,
+                usize::MAX,
+                SETPROCESSWORKINGSETSIZEEX_FLAGS(0),
+            );
         }
     }
 
