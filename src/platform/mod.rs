@@ -18,6 +18,13 @@ pub enum BrowserShortcut {
     Reload,
     Back,
     Forward,
+    NewTab,
+    CloseTab,
+    ReopenClosedTab,
+    NextTab,
+    PrevTab,
+    SelectTab(usize),
+    ToggleFrameOverlay,
 }
 
 /// Platform abstraction for window backdrop, theme, accessibility, and native web engine hooks.
@@ -34,11 +41,25 @@ pub trait PlatformBackend {
     /// Stops any active navigation or resource load in the given page WebView.
     fn stop_loading(&self, webview: &WebView) -> Result<(), String>;
 
+    /// Raises a child WebView above sibling child WebViews without stealing keyboard focus.
+    fn bring_to_front(&self, webview: &WebView);
+
+    /// Returns whether a page WebView is currently playing audio.
+    fn is_playing_audio(&self, webview: &WebView) -> bool;
+
     /// Installs native accelerator shortcut hooks on a child WebView.
     fn install_shortcuts(
         &self,
         webview: &WebView,
         on_shortcut: Box<dyn Fn(BrowserShortcut) + Send + Sync>,
+    ) -> Result<(), String>;
+
+    /// Installs favicon and audio-playing listeners on a page WebView.
+    fn install_page_observers(
+        &self,
+        webview: &WebView,
+        on_favicon: Box<dyn Fn(Option<String>) + Send + Sync>,
+        on_audio_changed: Box<dyn Fn(bool) + Send + Sync>,
     ) -> Result<(), String>;
 }
 
@@ -50,6 +71,6 @@ pub fn current_backend() -> Box<dyn PlatformBackend> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        compile_error!("Phase 1 targets Windows first; macOS backend will be added in Phase 6.")
+        compile_error!("Windows backend is active; macOS backend will be added in Phase 6.")
     }
 }

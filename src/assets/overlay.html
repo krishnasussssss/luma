@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none';" />
+  <title>Lumen Overlay</title>
+  <style>
+    :root {
+      --panel: rgba(255, 255, 255, 0.94);
+      --surface-subtle: rgba(0, 0, 0, 0.06);
+      --text: #1D1D1F;
+      --muted: #6E6E73;
+      --accent: #007AFF;
+      --separator: rgba(0, 0, 0, 0.09);
+      --shadow-panel: 0 10px 30px rgba(0, 0, 0, 0.14), 0 0 0 1px rgba(0, 0, 0, 0.08);
+      --spring: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    html[data-theme="dark"] {
+      --panel: rgba(44, 44, 46, 0.94);
+      --surface-subtle: rgba(255, 255, 255, 0.09);
+      --text: #F5F5F7;
+      --muted: #98989D;
+      --accent: #0A84FF;
+      --separator: rgba(255, 255, 255, 0.12);
+      --shadow-panel: 0 12px 34px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.10);
+    }
+
+    html.reduce-transparency {
+      --panel: #FFFFFF;
+    }
+    html[data-theme="dark"].reduce-transparency {
+      --panel: #2C2C2E;
+    }
+
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      font-size: 13px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    #backdrop {
+      position: fixed;
+      inset: 0;
+      display: none;
+    }
+
+    #backdrop.active {
+      display: block;
+    }
+
+    /* Tab context menu */
+    #ctx-menu {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 204px;
+      padding: 6px;
+      border-radius: 12px;
+      background: var(--panel);
+      box-shadow: var(--shadow-panel);
+      opacity: 0;
+      pointer-events: none;
+      transform-origin: top left;
+      transition: transform 160ms var(--spring), opacity 140ms var(--spring);
+    }
+
+    #ctx-menu.open {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .menu-item {
+      width: 100%;
+      height: 30px;
+      padding: 0 10px;
+      border: none;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12.5px;
+      text-align: left;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+      transition: background-color 100ms ease, transform 120ms var(--spring);
+    }
+
+    .menu-item:hover:not(:disabled) {
+      background: var(--accent);
+      color: #FFFFFF;
+    }
+
+    .menu-item:active:not(:disabled) {
+      transform: scale(0.98);
+    }
+
+    .menu-item:disabled {
+      opacity: 0.38;
+      cursor: default;
+    }
+
+    .menu-sep {
+      height: 1px;
+      margin: 4px 6px;
+      background: var(--separator);
+    }
+
+    /* Address suggestions dropdown */
+    #suggestions {
+      position: fixed;
+      top: 6px;
+      left: 50%;
+      width: min(560px, calc(100vw - 32px));
+      padding: 6px;
+      border-radius: 12px;
+      background: var(--panel);
+      box-shadow: var(--shadow-panel);
+      transform: translateX(-50%) translateY(-6px) scale(0.98);
+      opacity: 0;
+      pointer-events: none;
+      transition: transform 170ms var(--spring), opacity 140ms var(--spring);
+    }
+
+    #suggestions.open {
+      transform: translateX(-50%) translateY(0) scale(1);
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .sug-row {
+      width: 100%;
+      padding: 8px 10px;
+      border: none;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--text);
+      font-family: inherit;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      text-align: left;
+      cursor: pointer;
+      transition: background-color 100ms ease, transform 120ms var(--spring);
+    }
+
+    .sug-row:hover {
+      background: var(--surface-subtle);
+    }
+
+    .sug-row:active {
+      transform: scale(0.99);
+    }
+
+    .sug-badge {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: rgba(0, 122, 255, 0.14);
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .sug-text {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .sug-title {
+      font-size: 12.5px;
+      font-weight: 500;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .sug-sub {
+      font-size: 11px;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* Frame-time HUD (Ctrl+Shift+F) */
+    #frame-hud {
+      position: fixed;
+      top: 10px;
+      right: 12px;
+      width: 228px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: var(--panel);
+      box-shadow: var(--shadow-panel);
+      font-variant-numeric: tabular-nums;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(-6px) scale(0.97);
+      transition: transform 170ms var(--spring), opacity 140ms var(--spring);
+    }
+
+    #frame-hud.open {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateY(0) scale(1);
+    }
+
+    .hud-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+    }
+
+    .hud-title {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+    }
+
+    .hud-close {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 13px;
+      padding: 0 4px;
+      border-radius: 4px;
+    }
+
+    .hud-close:hover {
+      color: var(--text);
+      background: var(--surface-subtle);
+    }
+
+    .hud-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px 10px;
+      font-size: 12px;
+    }
+
+    .hud-k {
+      color: var(--muted);
+    }
+
+    .hud-v {
+      text-align: right;
+      font-weight: 600;
+    }
+
+    .hud-bars {
+      display: flex;
+      align-items: flex-end;
+      gap: 2px;
+      height: 22px;
+      margin-top: 8px;
+      padding-top: 4px;
+      border-top: 1px solid var(--separator);
+    }
+
+    .hud-bar {
+      flex: 1 1 0;
+      min-width: 2px;
+      height: 18px;
+      border-radius: 1px;
+      background: var(--accent);
+      transform-origin: bottom center;
+    }
+
+    .hud-bar.over {
+      background: #FF5F57;
+    }
+
+    html.reduce-motion *,
+    @media (prefers-reduced-motion: reduce) {
+      * {
+        transition-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="backdrop"></div>
+  <div id="ctx-menu" role="menu"></div>
+  <div id="suggestions" role="listbox"></div>
+  <div id="frame-hud" aria-live="polite">
+    <div class="hud-head">
+      <span class="hud-title">Frame Timing (8.3ms)</span>
+      <button class="hud-close" id="hud-close" title="Close (Ctrl+Shift+F)">×</button>
+    </div>
+    <div class="hud-grid">
+      <span class="hud-k">Rate</span><span class="hud-v" id="hud-fps">—</span>
+      <span class="hud-k">Avg / P95</span><span class="hud-v" id="hud-avg">—</span>
+      <span class="hud-k">Max</span><span class="hud-v" id="hud-max">—</span>
+      <span class="hud-k">≤ 8.3ms</span><span class="hud-v" id="hud-budget">—</span>
+    </div>
+    <div class="hud-bars" id="hud-bars"></div>
+  </div>
+
+  <script>
+    (function () {
+      const backdrop = document.getElementById("backdrop");
+      const ctxMenu = document.getElementById("ctx-menu");
+      const suggestions = document.getElementById("suggestions");
+      const frameHud = document.getElementById("frame-hud");
+      const hudFps = document.getElementById("hud-fps");
+      const hudAvg = document.getElementById("hud-avg");
+      const hudMax = document.getElementById("hud-max");
+      const hudBudget = document.getElementById("hud-budget");
+      const hudBars = document.getElementById("hud-bars");
+
+      function send(cmd) {
+        if (window.ipc && typeof window.ipc.postMessage === "function") {
+          window.ipc.postMessage(JSON.stringify(cmd));
+        }
+      }
+
+      backdrop.addEventListener("mousedown", () => {
+        send({ type: "dismiss_overlay" });
+      });
+
+      document.getElementById("hud-close").addEventListener("click", () => {
+        send({ type: "close_frame_overlay" });
+      });
+
+      function addMenuItem(label, enabled, action) {
+        const btn = document.createElement("button");
+        btn.className = "menu-item";
+        btn.disabled = !enabled;
+        btn.textContent = label;
+        btn.addEventListener("click", () => {
+          send(action);
+          send({ type: "dismiss_overlay" });
+        });
+        ctxMenu.appendChild(btn);
+      }
+
+      function renderContextMenu(menu) {
+        ctxMenu.replaceChildren();
+        if (!menu) {
+          ctxMenu.classList.remove("open");
+          return;
+        }
+        const x = Math.max(8, Math.min(window.innerWidth - 212, menu.x));
+        const y = Math.max(6, Math.min(window.innerHeight - 210, menu.y - 48));
+        ctxMenu.style.transform = `translate3d(${x}px, ${y}px, 0) scale(1)`;
+
+        addMenuItem(menu.isPinned ? "Unpin Tab" : "Pin Tab", true, { type: "toggle_pin_tab", id: menu.tabId });
+        addMenuItem("Duplicate Tab", true, { type: "duplicate_tab", id: menu.tabId });
+        addMenuItem("Reopen Closed Tab", menu.canReopenClosed, { type: "reopen_closed_tab" });
+
+        const sep = document.createElement("div");
+        sep.className = "menu-sep";
+        ctxMenu.appendChild(sep);
+
+        addMenuItem("Close Tab", true, { type: "close_tab", id: menu.tabId });
+        addMenuItem("Close Other Tabs", menu.canCloseOthers, { type: "close_other_tabs", id: menu.tabId });
+
+        ctxMenu.classList.add("open");
+      }
+
+      function renderSuggestions(items) {
+        suggestions.replaceChildren();
+        if (!items || items.length === 0) {
+          suggestions.classList.remove("open");
+          return;
+        }
+        items.forEach((item) => {
+          const btn = document.createElement("button");
+          btn.className = "sug-row";
+
+          const badge = document.createElement("span");
+          badge.className = "sug-badge";
+          badge.textContent = item.kind;
+
+          const txt = document.createElement("div");
+          txt.className = "sug-text";
+          const title = document.createElement("div");
+          title.className = "sug-title";
+          title.textContent = item.title;
+          const sub = document.createElement("div");
+          sub.className = "sug-sub";
+          sub.textContent = item.subtitle;
+
+          txt.appendChild(title);
+          txt.appendChild(sub);
+          btn.appendChild(badge);
+          btn.appendChild(txt);
+
+          btn.addEventListener("mousedown", (e) => {
+            e.preventDefault();
+            if (item.tabId !== null && item.tabId !== undefined) {
+              send({ type: "select_tab", id: item.tabId });
+            } else {
+              send({ type: "navigate", input: item.target });
+            }
+            send({ type: "dismiss_overlay" });
+          });
+
+          suggestions.appendChild(btn);
+        });
+        suggestions.classList.add("open");
+      }
+
+      function renderFrameHud(stats) {
+        if (!stats || !stats.visible) {
+          frameHud.classList.remove("open");
+          return;
+        }
+        frameHud.classList.add("open");
+        if (stats.sampleCount === 0) {
+          hudFps.textContent = "Idle (0% CPU)";
+          hudAvg.textContent = "—";
+          hudMax.textContent = "—";
+          hudBudget.textContent = "Hover/open tabs";
+          hudBars.replaceChildren();
+          return;
+        }
+        hudFps.textContent = `${stats.fps.toFixed(0)} fps`;
+        hudAvg.textContent = `${stats.avgMs.toFixed(2)} / ${stats.p95Ms.toFixed(2)} ms`;
+        hudMax.textContent = `${stats.maxMs.toFixed(2)} ms`;
+        hudBudget.textContent = `${stats.underBudgetPct.toFixed(0)}% (${stats.sampleCount})`;
+
+        const frag = document.createDocumentFragment();
+        (stats.recentMs || []).forEach((ms) => {
+          const bar = document.createElement("span");
+          bar.className = ms > 8.35 ? "hud-bar over" : "hud-bar";
+          const ratio = Math.max(0.12, Math.min(1, ms / 16.7));
+          bar.style.transform = `scaleY(${ratio.toFixed(2)})`;
+          frag.appendChild(bar);
+        });
+        hudBars.replaceChildren(frag);
+      }
+
+      window.__lumenApplyOverlay = function (state) {
+        document.documentElement.setAttribute("data-theme", state.theme);
+        document.documentElement.classList.toggle("reduce-motion", Boolean(state.reduceMotion));
+        document.documentElement.classList.toggle("reduce-transparency", Boolean(state.reduceTransparency));
+
+        const hasModal = Boolean(state.contextMenu) || (state.suggestions && state.suggestions.length > 0);
+        backdrop.classList.toggle("active", hasModal);
+
+        renderContextMenu(state.contextMenu);
+        renderSuggestions(state.suggestions);
+        renderFrameHud(state.frameStats);
+      };
+
+      send({ type: "overlay_ready" });
+    })();
+  </script>
+</body>
+</html>

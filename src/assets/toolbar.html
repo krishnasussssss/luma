@@ -10,7 +10,6 @@
       --bg-tint: rgba(245, 245, 247, 0.72);
       --surface: #FFFFFF;
       --surface-subtle: rgba(0, 0, 0, 0.05);
-      --surface-hover: rgba(0, 0, 0, 0.08);
       --text: #1D1D1F;
       --muted: #6E6E73;
       --accent: #007AFF;
@@ -28,7 +27,6 @@
       --bg-tint: rgba(30, 30, 30, 0.72);
       --surface: #2C2C2E;
       --surface-subtle: rgba(255, 255, 255, 0.08);
-      --surface-hover: rgba(255, 255, 255, 0.13);
       --text: #F5F5F7;
       --muted: #98989D;
       --accent: #0A84FF;
@@ -63,7 +61,7 @@
     #toolbar {
       position: relative;
       display: grid;
-      grid-template-columns: 1fr minmax(260px, 520px) 1fr;
+      grid-template-columns: 1fr minmax(260px, 560px) 1fr;
       align-items: center;
       gap: 8px;
       height: 48px;
@@ -105,7 +103,7 @@
       align-items: center;
       justify-content: center;
       cursor: pointer;
-      color: rgba(0, 0, 0, 0.6);
+      color: rgba(0, 0, 0, 0.65);
       box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.16);
       transition: transform 140ms var(--spring), opacity 140ms var(--spring);
     }
@@ -173,40 +171,6 @@
       stroke-linecap: round;
       stroke-linejoin: round;
       fill: none;
-    }
-
-    /* Active rounded tab pill */
-    .tab-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      height: 30px;
-      max-width: 200px;
-      min-width: 84px;
-      padding: 0 10px;
-      border-radius: 8px;
-      background: var(--surface);
-      box-shadow: var(--shadow-field);
-      color: var(--text);
-      font-size: 12px;
-      font-weight: 500;
-      flex-shrink: 1;
-      overflow: hidden;
-    }
-
-    .tab-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: var(--accent);
-      flex-shrink: 0;
-      opacity: 0.9;
-    }
-
-    .tab-title {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
     }
 
     /* Centered address bar */
@@ -294,14 +258,6 @@
       transform: scaleX(1);
     }
 
-    .brand-tag {
-      font-size: 11px;
-      font-weight: 500;
-      color: var(--muted);
-      letter-spacing: 0.02em;
-      padding: 0 6px;
-    }
-
     html.reduce-motion *,
     @media (prefers-reduced-motion: reduce) {
       * {
@@ -337,11 +293,6 @@
           <svg id="icon-stop" viewBox="0 0 16 16" style="display:none"><path d="M4.2 4.2L11.8 11.8M11.8 4.2L4.2 11.8"/></svg>
         </button>
       </div>
-
-      <div class="tab-pill" title="Active tab">
-        <span class="tab-dot"></span>
-        <span class="tab-title" id="tab-title">New Tab</span>
-      </div>
     </div>
 
     <form class="address-wrap" id="address-form" autocomplete="off">
@@ -365,7 +316,9 @@
     </form>
 
     <div class="right-cluster" data-drag="true">
-      <span class="brand-tag" data-drag="true">Lumen</span>
+      <button class="icon-btn" id="btn-new-tab" title="New Tab (Ctrl+T)" aria-label="New Tab">
+        <svg viewBox="0 0 16 16"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>
+      </button>
     </div>
 
     <div id="loading-bar" aria-hidden="true"></div>
@@ -379,9 +332,9 @@
       const btnBack = document.getElementById("btn-back");
       const btnForward = document.getElementById("btn-forward");
       const btnReload = document.getElementById("btn-reload");
+      const btnNewTab = document.getElementById("btn-new-tab");
       const iconReload = document.getElementById("icon-reload");
       const iconStop = document.getElementById("icon-stop");
-      const tabTitle = document.getElementById("tab-title");
       const lockIcon = document.getElementById("lock-icon");
       const svgLock = document.getElementById("svg-lock");
       const svgSearch = document.getElementById("svg-search");
@@ -397,6 +350,24 @@
         }
       }
 
+      // Measure frame timings only during active transitions (zero idle loop).
+      function measureTransition(durationMs) {
+        const samples = [];
+        let last = performance.now();
+        const endAt = last + durationMs;
+        function step(now) {
+          const dt = now - last;
+          if (dt > 0.5 && dt < 100) samples.push(dt);
+          last = now;
+          if (now < endAt) {
+            requestAnimationFrame(step);
+          } else if (samples.length > 0) {
+            send({ type: "report_frame_samples", samples_ms: samples });
+          }
+        }
+        requestAnimationFrame(step);
+      }
+
       document.getElementById("btn-close").addEventListener("click", () => {
         send({ type: "window_control", action: "close" });
       });
@@ -410,6 +381,7 @@
       btnBack.addEventListener("click", () => send({ type: "back" }));
       btnForward.addEventListener("click", () => send({ type: "forward" }));
       btnReload.addEventListener("click", () => send({ type: "reload_or_stop" }));
+      btnNewTab.addEventListener("click", () => send({ type: "new_tab", url: null }));
 
       addressInput.addEventListener("mousedown", () => {
         if (!isInputFocused) {
@@ -420,9 +392,17 @@
       addressInput.addEventListener("focus", () => {
         isInputFocused = true;
         addressWrap.classList.add("focused");
+        measureTransition(200);
         if (shouldSelectAllOnFocus) {
           requestAnimationFrame(() => addressInput.select());
           shouldSelectAllOnFocus = false;
+        }
+        send({ type: "address_bar_input", query: addressInput.value, focused: true });
+      });
+
+      addressInput.addEventListener("input", () => {
+        if (isInputFocused) {
+          send({ type: "address_bar_input", query: addressInput.value, focused: true });
         }
       });
 
@@ -430,6 +410,11 @@
         isInputFocused = false;
         addressWrap.classList.remove("focused");
         addressInput.value = currentCommittedUrl;
+        setTimeout(() => {
+          if (!isInputFocused) {
+            send({ type: "address_bar_input", query: "", focused: false });
+          }
+        }, 120);
       });
 
       addressInput.addEventListener("keydown", (e) => {
@@ -449,7 +434,6 @@
         send({ type: "navigate", input: value });
       });
 
-      // Drag window from empty toolbar space, double-click to maximize/restore.
       document.getElementById("toolbar").addEventListener("mousedown", (e) => {
         if (e.button !== 0) return;
         if (e.target && e.target.dataset && e.target.dataset.drag === "true") {
@@ -468,12 +452,11 @@
         addressInput.select();
       };
 
-      window.__lumenApplyState = function (state) {
+      window.__lumenApplyToolbar = function (state) {
         document.documentElement.setAttribute("data-theme", state.theme);
         document.documentElement.classList.toggle("reduce-motion", Boolean(state.reduceMotion));
         document.documentElement.classList.toggle("reduce-transparency", Boolean(state.reduceTransparency));
 
-        tabTitle.textContent = state.tabTitle || "New Tab";
         currentCommittedUrl = state.url || "";
         if (!isInputFocused) {
           addressInput.value = currentCommittedUrl;
@@ -488,6 +471,7 @@
           btnReload.title = "Stop";
           loadingBar.classList.remove("done");
           loadingBar.classList.add("active");
+          measureTransition(260);
         } else {
           iconReload.style.display = "block";
           iconStop.style.display = "none";

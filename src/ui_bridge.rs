@@ -1,17 +1,35 @@
+use crate::tabs::TabId;
 use serde::{Deserialize, Serialize};
 
-/// Typed commands accepted exclusively from the trusted Lumen toolbar UI WebView.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+/// Typed commands accepted exclusively from trusted Lumen UI WebViews.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiCommand {
     Ready,
+    SidebarReady,
+    OverlayReady,
     Navigate { input: String },
     Back,
     Forward,
     ReloadOrStop,
+    NewTab { url: Option<String> },
+    SelectTab { id: TabId },
+    CloseTab { id: TabId },
+    ReopenClosedTab,
+    DuplicateTab { id: TabId },
+    TogglePinTab { id: TabId },
+    CloseOtherTabs { id: TabId },
+    ReorderTab { id: TabId, to_index: usize },
+    SidebarHover { expanded: bool },
+    SidebarCollapseFinished,
+    ShowTabContextMenu { id: TabId, x: f64, y: f64 },
+    DismissOverlay,
+    AddressBarInput { query: String, focused: bool },
     DragWindow,
     WindowControl { action: WindowAction },
     ReturnFocusToPage,
+    ReportFrameSamples { samples_ms: Vec<f64> },
+    CloseFrameOverlay,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -22,11 +40,26 @@ pub enum WindowAction {
     Close,
 }
 
-/// Complete toolbar UI snapshot sent from Rust to the UI WebView.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UiState {
-    pub tab_title: String,
+pub struct TabSnapshot {
+    pub id: TabId,
+    pub title: String,
+    pub host_label: String,
+    pub monogram: String,
+    pub favicon: Option<String>,
+    pub is_active: bool,
+    pub is_loading: bool,
+    pub is_pinned: bool,
+    pub is_playing_audio: bool,
+    pub is_sleeping: bool,
+    pub is_new_tab: bool,
+}
+
+/// Complete toolbar UI snapshot sent from Rust to the top toolbar WebView.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolbarState {
     pub url: String,
     pub is_new_tab: bool,
     pub is_loading: bool,
@@ -34,9 +67,69 @@ pub struct UiState {
     pub can_go_forward: bool,
     pub is_secure: bool,
     pub is_maximized: bool,
+    pub sidebar_expanded: bool,
     pub theme: &'static str,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
+}
+
+/// Sidebar tab list & expansion state sent from Rust to the sidebar WebView.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidebarState {
+    pub tabs: Vec<TabSnapshot>,
+    pub expanded: bool,
+    pub can_reopen_closed: bool,
+    pub theme: &'static str,
+    pub reduce_motion: bool,
+    pub reduce_transparency: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuggestionItem {
+    pub kind: &'static str,
+    pub title: String,
+    pub subtitle: String,
+    pub target: String,
+    pub tab_id: Option<TabId>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextMenuPayload {
+    pub tab_id: TabId,
+    pub x: f64,
+    pub y: f64,
+    pub is_pinned: bool,
+    pub can_close_others: bool,
+    pub can_reopen_closed: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameStatsPayload {
+    pub visible: bool,
+    pub avg_ms: f64,
+    pub p95_ms: f64,
+    pub max_ms: f64,
+    pub fps: f64,
+    pub under_budget_pct: f64,
+    pub sample_count: usize,
+    pub recent_ms: Vec<f64>,
+}
+
+/// Overlay state pushed to the transparent overlay WebView.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayState {
+    pub theme: &'static str,
+    pub reduce_motion: bool,
+    pub reduce_transparency: bool,
+    pub context_menu: Option<ContextMenuPayload>,
+    pub suggestions: Option<Vec<SuggestionItem>>,
+    pub address_bar_rect: Option<[f64; 3]>, // [center_x, top_y, width]
+    pub frame_stats: FrameStatsPayload,
 }
 
 /// Validates that an IPC message came from our trusted UI origin and parses it into `UiCommand`.
@@ -74,17 +167,19 @@ mod tests {
             }
         );
 
-        let win = parse_ui_command(
-            "lumen://localhost/toolbar",
-            r#"{"type":"window_control","action":"minimize"}"#,
+        let hover = parse_ui_command(
+            "about:blank",
+            r#"{"type":"sidebar_hover","expanded":true}"#,
         )
-        .expect("valid window control");
-        assert_eq!(
-            win,
-            UiCommand::WindowControl {
-                action: WindowAction::Minimize
-            }
-        );
+        .expect("valid hover");
+        assert_eq!(hover, UiCommand::SidebarHover { expanded: true });
+
+        let reorder = parse_ui_command(
+            "about:blank",
+            r#"{"type":"reorder_tab","id":3,"to_index":1}"#,
+        )
+        .expect("valid reorder");
+        assert_eq!(reorder, UiCommand::ReorderTab { id: 3, to_index: 1 });
     }
 
     #[test]

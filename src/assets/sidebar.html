@@ -1,0 +1,833 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none';" />
+  <title>Lumen Tab Sidebar</title>
+  <style>
+    :root {
+      --bg-window: #F5F5F7;
+      --bg-collapsed: rgba(245, 245, 247, 0.72);
+      --bg-expanded: rgba(245, 245, 247, 0.92);
+      --surface: #FFFFFF;
+      --surface-subtle: rgba(0, 0, 0, 0.05);
+      --surface-hover: rgba(0, 0, 0, 0.075);
+      --text: #1D1D1F;
+      --muted: #6E6E73;
+      --accent: #007AFF;
+      --separator: rgba(0, 0, 0, 0.09);
+      --shadow-active: 0 1px 3px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.06);
+      --shadow-drawer: 8px 0 24px rgba(0, 0, 0, 0.10);
+      --spring: cubic-bezier(0.22, 1, 0.36, 1);
+      --sidebar-w: 224px;
+      --collapsed-w: 56px;
+    }
+
+    html[data-theme="dark"] {
+      --bg-window: #1E1E1E;
+      --bg-collapsed: rgba(30, 30, 30, 0.72);
+      --bg-expanded: rgba(30, 30, 32, 0.92);
+      --surface: #2C2C2E;
+      --surface-subtle: rgba(255, 255, 255, 0.07);
+      --surface-hover: rgba(255, 255, 255, 0.11);
+      --text: #F5F5F7;
+      --muted: #98989D;
+      --accent: #0A84FF;
+      --separator: rgba(255, 255, 255, 0.10);
+      --shadow-active: 0 1px 3px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.08);
+      --shadow-drawer: 10px 0 28px rgba(0, 0, 0, 0.38);
+    }
+
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      font-size: 13px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    #sidebar {
+      position: relative;
+      width: var(--sidebar-w);
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* GPU-only sliding background surface (scales X from 56px/224px=0.25 to 1.0) */
+    #sidebar-bg {
+      position: absolute;
+      inset: 0;
+      background: var(--bg-collapsed);
+      transform-origin: left center;
+      transform: scaleX(0.25);
+      transition: transform 210ms var(--spring), background-color 180ms ease;
+      pointer-events: none;
+    }
+
+    #sidebar.expanded #sidebar-bg {
+      background: var(--bg-expanded);
+      transform: scaleX(1);
+    }
+
+    html.reduce-transparency #sidebar-bg {
+      background: var(--bg-window);
+    }
+
+    /* Separate 1px hairline border + soft shadow translated cleanly via GPU */
+    #sidebar-border {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      width: 1px;
+      background: var(--separator);
+      transform: translateX(55px);
+      transition: transform 210ms var(--spring);
+      pointer-events: none;
+    }
+
+    #sidebar.expanded #sidebar-border {
+      transform: translateX(223px);
+      box-shadow: var(--shadow-drawer);
+    }
+
+    .sidebar-inner {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      padding: 8px 0;
+      gap: 4px;
+    }
+
+    #tab-list {
+      flex: 1 1 auto;
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding: 0;
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      scrollbar-width: none;
+    }
+
+    #tab-list::-webkit-scrollbar {
+      display: none;
+    }
+
+    .pinned-divider {
+      height: 1px;
+      margin: 4px 12px;
+      background: var(--separator);
+      transform-origin: left center;
+      transform: scaleX(0.16);
+      transition: transform 210ms var(--spring);
+      flex-shrink: 0;
+    }
+
+    #sidebar.expanded .pinned-divider {
+      transform: scaleX(1);
+    }
+
+    .tab-row {
+      position: relative;
+      height: 36px;
+      width: var(--sidebar-w);
+      flex-shrink: 0;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      transition: transform 190ms var(--spring), opacity 160ms var(--spring);
+    }
+
+    .tab-row.entering {
+      opacity: 0;
+      transform: translateY(-6px) scale(0.96);
+    }
+
+    .tab-row.dragging {
+      z-index: 10;
+      transition: none;
+    }
+
+    /* Crisp pill backgrounds for collapsed (40x36) and expanded (208x36) states */
+    .tab-pill-collapsed {
+      position: absolute;
+      left: 8px;
+      top: 0;
+      width: 40px;
+      height: 36px;
+      border-radius: 8px;
+      opacity: 1;
+      transition: opacity 150ms var(--spring), background-color 120ms ease;
+      pointer-events: none;
+    }
+
+    .tab-pill-expanded {
+      position: absolute;
+      left: 8px;
+      top: 0;
+      width: 208px;
+      height: 36px;
+      border-radius: 8px;
+      transform-origin: left center;
+      transform: scaleX(0.22);
+      opacity: 0;
+      transition: transform 210ms var(--spring), opacity 160ms var(--spring), background-color 120ms ease;
+      pointer-events: none;
+    }
+
+    #sidebar.expanded .tab-pill-collapsed {
+      opacity: 0;
+    }
+
+    #sidebar.expanded .tab-pill-expanded {
+      transform: scaleX(1);
+      opacity: 1;
+    }
+
+    .tab-row:hover .tab-pill-collapsed,
+    .tab-row:hover .tab-pill-expanded {
+      background: var(--surface-hover);
+    }
+
+    .tab-row.active .tab-pill-collapsed,
+    .tab-row.active .tab-pill-expanded {
+      background: var(--surface);
+      box-shadow: var(--shadow-active);
+    }
+
+    .tab-row:active {
+      transform: scale(0.985);
+    }
+
+    /* Fixed 56px-centered site logo slot */
+    .tab-icon-slot {
+      position: relative;
+      z-index: 2;
+      width: 56px;
+      height: 36px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .favicon-img {
+      width: 16px;
+      height: 16px;
+      border-radius: 4px;
+      object-fit: contain;
+      display: block;
+    }
+
+    .monogram {
+      width: 18px;
+      height: 18px;
+      border-radius: 5px;
+      background: var(--surface-subtle);
+      color: var(--text);
+      font-size: 11px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-transform: uppercase;
+    }
+
+    .tab-row.active .monogram {
+      background: rgba(0, 122, 255, 0.14);
+      color: var(--accent);
+    }
+
+    .newtab-svg {
+      width: 16px;
+      height: 16px;
+      stroke: var(--accent);
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      fill: none;
+    }
+
+    .tab-row.sleeping .tab-icon-slot,
+    .tab-row.sleeping .tab-title {
+      opacity: 0.55;
+    }
+
+    /* Loading ring */
+    .loading-ring {
+      position: absolute;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: 1.5px solid transparent;
+      border-top-color: var(--accent);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .tab-row.loading .loading-ring {
+      opacity: 1;
+      animation: spin 0.75s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .audio-dot {
+      position: absolute;
+      right: 14px;
+      bottom: 6px;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 1.5px var(--surface);
+      opacity: 0;
+      transform: scale(0.5);
+      transition: opacity 150ms var(--spring), transform 150ms var(--spring);
+      pointer-events: none;
+    }
+
+    .tab-row.audio .audio-dot {
+      opacity: 1;
+      transform: scale(1);
+    }
+
+    .pin-dot {
+      position: absolute;
+      left: 13px;
+      top: 7px;
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: var(--muted);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .tab-row.pinned .pin-dot {
+      opacity: 0.85;
+    }
+
+    /* Label + close button shown only when expanded */
+    .tab-meta {
+      position: relative;
+      z-index: 2;
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding-right: 14px;
+      opacity: 0;
+      transform: translateX(-8px);
+      pointer-events: none;
+      transition: opacity 150ms var(--spring), transform 200ms var(--spring);
+    }
+
+    #sidebar.expanded .tab-meta {
+      opacity: 1;
+      transform: translateX(0);
+      pointer-events: auto;
+    }
+
+    .tab-title {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text);
+    }
+
+    .tab-close {
+      width: 20px;
+      height: 20px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      opacity: 0;
+      flex-shrink: 0;
+      transition: opacity 120ms ease, transform 140ms var(--spring), background-color 120ms ease, color 120ms ease;
+    }
+
+    .tab-row:hover .tab-close,
+    .tab-row.active .tab-close {
+      opacity: 0.8;
+    }
+
+    .tab-close:hover {
+      opacity: 1 !important;
+      background: var(--surface-subtle);
+      color: var(--text);
+    }
+
+    .tab-close:active {
+      transform: scale(0.86);
+    }
+
+    .tab-close svg {
+      width: 11px;
+      height: 11px;
+      stroke: currentColor;
+      stroke-width: 1.7;
+      stroke-linecap: round;
+    }
+
+    /* Bottom + New Tab action */
+    .sidebar-footer {
+      padding-top: 4px;
+      border-top: 1px solid var(--separator);
+    }
+
+    .newtab-btn {
+      position: relative;
+      width: var(--sidebar-w);
+      height: 36px;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+      padding: 0;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      transition: color 120ms ease, transform 140ms var(--spring);
+    }
+
+    .newtab-btn:hover {
+      color: var(--text);
+    }
+
+    .newtab-btn:active {
+      transform: scale(0.98);
+    }
+
+    .newtab-icon {
+      width: 56px;
+      height: 36px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .newtab-icon svg {
+      width: 15px;
+      height: 15px;
+      stroke: currentColor;
+      stroke-width: 1.75;
+      stroke-linecap: round;
+    }
+
+    .newtab-label {
+      opacity: 0;
+      transform: translateX(-8px);
+      transition: opacity 150ms var(--spring), transform 200ms var(--spring);
+      white-space: nowrap;
+    }
+
+    #sidebar.expanded .newtab-label {
+      opacity: 1;
+      transform: translateX(0);
+    }
+
+    html.reduce-motion *,
+    @media (prefers-reduced-motion: reduce) {
+      * {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <aside id="sidebar" aria-label="Tabs">
+    <div id="sidebar-bg"></div>
+    <div id="sidebar-border"></div>
+    <div class="sidebar-inner">
+      <div id="tab-list" role="tablist"></div>
+      <div class="sidebar-footer">
+        <button class="newtab-btn" id="btn-newtab" title="New Tab (Ctrl+T)">
+          <span class="newtab-icon">
+            <svg viewBox="0 0 16 16"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>
+          </span>
+          <span class="newtab-label">New Tab</span>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <script>
+    (function () {
+      const HOVER_EXPAND_DELAY_MS = 140; // 0.14s anti-misclick delay
+      const sidebar = document.getElementById("sidebar");
+      const sidebarBg = document.getElementById("sidebar-bg");
+      const tabList = document.getElementById("tab-list");
+      const btnNewTab = document.getElementById("btn-newtab");
+
+      let currentState = null;
+      let hoverTimer = null;
+      let collapseDoneTimer = null;
+      let isPointerInside = false;
+      let isDragging = false;
+      let prevTabIds = new Set();
+
+      function send(cmd) {
+        if (window.ipc && typeof window.ipc.postMessage === "function") {
+          window.ipc.postMessage(JSON.stringify(cmd));
+        }
+      }
+
+      function measureTransition(durationMs) {
+        const samples = [];
+        let last = performance.now();
+        const endAt = last + durationMs;
+        function step(now) {
+          const dt = now - last;
+          if (dt > 0.5 && dt < 100) samples.push(dt);
+          last = now;
+          if (now < endAt) {
+            requestAnimationFrame(step);
+          } else if (samples.length > 0) {
+            send({ type: "report_frame_samples", samples_ms: samples });
+          }
+        }
+        requestAnimationFrame(step);
+      }
+
+      sidebar.addEventListener("mouseenter", () => {
+        isPointerInside = true;
+        if (hoverTimer) clearTimeout(hoverTimer);
+        if (collapseDoneTimer) {
+          clearTimeout(collapseDoneTimer);
+          collapseDoneTimer = null;
+        }
+        if (sidebar.classList.contains("expanded")) {
+          // Interrupt collapse if cursor re-entered mid-flight.
+          send({ type: "sidebar_hover", expanded: true });
+          return;
+        }
+        hoverTimer = setTimeout(() => {
+          hoverTimer = null;
+          if (isPointerInside) {
+            send({ type: "sidebar_hover", expanded: true });
+          }
+        }, HOVER_EXPAND_DELAY_MS);
+      });
+
+      sidebar.addEventListener("mouseleave", () => {
+        isPointerInside = false;
+        if (hoverTimer) {
+          clearTimeout(hoverTimer);
+          hoverTimer = null;
+        }
+        if (!isDragging) {
+          send({ type: "sidebar_hover", expanded: false });
+        }
+      });
+
+      sidebarBg.addEventListener("transitionend", (e) => {
+        if (e.propertyName === "transform" && !sidebar.classList.contains("expanded")) {
+          if (collapseDoneTimer) {
+            clearTimeout(collapseDoneTimer);
+            collapseDoneTimer = null;
+          }
+          send({ type: "sidebar_collapse_finished" });
+        }
+      });
+
+      btnNewTab.addEventListener("click", () => {
+        send({ type: "new_tab", url: null });
+      });
+
+      function createTabElement(tab, index, isNew) {
+        const row = document.createElement("div");
+        row.className = "tab-row";
+        if (isNew) row.classList.add("entering");
+        if (tab.isActive) row.classList.add("active");
+        if (tab.isLoading) row.classList.add("loading");
+        if (tab.isPinned) row.classList.add("pinned");
+        if (tab.isPlayingAudio) row.classList.add("audio");
+        if (tab.isSleeping) row.classList.add("sleeping");
+
+        row.dataset.id = String(tab.id);
+        row.dataset.index = String(index);
+        row.setAttribute("role", "tab");
+        row.setAttribute("aria-selected", tab.isActive ? "true" : "false");
+        row.title = tab.title || tab.hostLabel || "Tab";
+
+        const pillC = document.createElement("div");
+        pillC.className = "tab-pill-collapsed";
+        const pillE = document.createElement("div");
+        pillE.className = "tab-pill-expanded";
+        row.appendChild(pillC);
+        row.appendChild(pillE);
+
+        const iconSlot = document.createElement("div");
+        iconSlot.className = "tab-icon-slot";
+
+        const ring = document.createElement("span");
+        ring.className = "loading-ring";
+        iconSlot.appendChild(ring);
+
+        const pinDot = document.createElement("span");
+        pinDot.className = "pin-dot";
+        iconSlot.appendChild(pinDot);
+
+        if (tab.isNewTab) {
+          const svgNS = "http://www.w3.org/2000/svg";
+          const svg = document.createElementNS(svgNS, "svg");
+          svg.setAttribute("viewBox", "0 0 24 24");
+          svg.setAttribute("class", "newtab-svg");
+          const c1 = document.createElementNS(svgNS, "circle");
+          c1.setAttribute("cx", "12"); c1.setAttribute("cy", "12"); c1.setAttribute("r", "8.5");
+          const c2 = document.createElementNS(svgNS, "circle");
+          c2.setAttribute("cx", "12"); c2.setAttribute("cy", "12"); c2.setAttribute("r", "2.8");
+          svg.appendChild(c1);
+          svg.appendChild(c2);
+          iconSlot.appendChild(svg);
+        } else if (tab.favicon) {
+          const img = document.createElement("img");
+          img.className = "favicon-img";
+          img.src = tab.favicon;
+          img.alt = "";
+          iconSlot.appendChild(img);
+        } else {
+          const mono = document.createElement("span");
+          mono.className = "monogram";
+          mono.textContent = tab.monogram || "W";
+          iconSlot.appendChild(mono);
+        }
+
+        const audioDot = document.createElement("span");
+        audioDot.className = "audio-dot";
+        iconSlot.appendChild(audioDot);
+
+        row.appendChild(iconSlot);
+
+        const meta = document.createElement("div");
+        meta.className = "tab-meta";
+        const titleEl = document.createElement("span");
+        titleEl.className = "tab-title";
+        titleEl.textContent = tab.title || tab.hostLabel || "New Tab";
+
+        const closeBtn = document.createElement("button");
+        closeBtn.className = "tab-close";
+        closeBtn.title = "Close Tab (Ctrl+W)";
+        closeBtn.setAttribute("aria-label", "Close Tab");
+        const svgNS = "http://www.w3.org/2000/svg";
+        const xSvg = document.createElementNS(svgNS, "svg");
+        xSvg.setAttribute("viewBox", "0 0 12 12");
+        const p = document.createElementNS(svgNS, "path");
+        p.setAttribute("d", "M3 3L9 9M9 3L3 9");
+        xSvg.appendChild(p);
+        closeBtn.appendChild(xSvg);
+
+        closeBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          send({ type: "close_tab", id: tab.id });
+        });
+
+        meta.appendChild(titleEl);
+        meta.appendChild(closeBtn);
+        row.appendChild(meta);
+
+        // Middle click closes tab
+        row.addEventListener("auxclick", (e) => {
+          if (e.button === 1) {
+            e.preventDefault();
+            send({ type: "close_tab", id: tab.id });
+          }
+        });
+
+        // Right-click opens context menu in overlay webview
+        row.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          send({
+            type: "show_tab_context_menu",
+            id: tab.id,
+            x: e.clientX,
+            y: e.clientY + 48
+          });
+        });
+
+        // Pointer drag reorder with FLIP animation
+        row.addEventListener("pointerdown", (e) => {
+          if (e.button !== 0 || e.target.closest(".tab-close")) return;
+          const startY = e.clientY;
+          let startedDrag = false;
+          let currentTargetIdx = index;
+
+          function onMove(ev) {
+            const dy = ev.clientY - startY;
+            if (!startedDrag && Math.abs(dy) > 5) {
+              startedDrag = true;
+              isDragging = true;
+              row.classList.add("dragging");
+            }
+            if (!startedDrag) return;
+            row.style.transform = `translateY(${dy}px)`;
+
+            const rows = Array.from(tabList.querySelectorAll(".tab-row"));
+            const draggedRect = row.getBoundingClientRect();
+            const midY = draggedRect.top + draggedRect.height / 2;
+
+            let bestIdx = index;
+            rows.forEach((other, i) => {
+              if (other === row) return;
+              const r = other.getBoundingClientRect();
+              if (i < index && midY < r.top + r.height / 2 && i < bestIdx) {
+                bestIdx = i;
+              } else if (i > index && midY > r.top + r.height / 2 && i > bestIdx) {
+                bestIdx = i;
+              }
+            });
+            currentTargetIdx = bestIdx;
+          }
+
+          function onUp() {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            row.style.transform = "";
+            row.classList.remove("dragging");
+
+            if (startedDrag) {
+              isDragging = false;
+              if (currentTargetIdx !== index) {
+                send({ type: "reorder_tab", id: tab.id, to_index: currentTargetIdx });
+              }
+              if (!isPointerInside) {
+                send({ type: "sidebar_hover", expanded: false });
+              }
+            } else {
+              send({ type: "select_tab", id: tab.id });
+            }
+          }
+
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", onUp);
+        });
+
+        return row;
+      }
+
+      function renderTabsWithFlip(tabs) {
+        // First: capture existing row top coordinates
+        const firstTops = new Map();
+        tabList.querySelectorAll(".tab-row").forEach((el) => {
+          firstTops.set(el.dataset.id, el.getBoundingClientRect().top);
+        });
+
+        const nextIds = new Set(tabs.map((t) => t.id));
+        const frag = document.createDocumentFragment();
+        const pinnedCount = tabs.filter((t) => t.isPinned).length;
+
+        tabs.forEach((tab, idx) => {
+          if (pinnedCount > 0 && idx === pinnedCount) {
+            const div = document.createElement("div");
+            div.className = "pinned-divider";
+            frag.appendChild(div);
+          }
+          const isNew = prevTabIds.size > 0 && !prevTabIds.has(tab.id);
+          frag.appendChild(createTabElement(tab, idx, isNew));
+        });
+
+        tabList.replaceChildren(frag);
+        prevTabIds = nextIds;
+
+        // Last + Invert + Play
+        const animatedRows = [];
+        tabList.querySelectorAll(".tab-row").forEach((el) => {
+          if (el.classList.contains("entering")) {
+            animatedRows.push(el);
+            requestAnimationFrame(() => el.classList.remove("entering"));
+            return;
+          }
+          const oldTop = firstTops.get(el.dataset.id);
+          if (oldTop === undefined) return;
+          const newTop = el.getBoundingClientRect().top;
+          const delta = oldTop - newTop;
+          if (Math.abs(delta) > 0.5) {
+            el.style.transition = "none";
+            el.style.transform = `translateY(${delta}px)`;
+            animatedRows.push(el);
+          }
+        });
+
+        if (animatedRows.length > 0) {
+          void tabList.offsetHeight;
+          measureTransition(210);
+          requestAnimationFrame(() => {
+            animatedRows.forEach((el) => {
+              el.style.transition = "";
+              el.style.transform = "";
+            });
+          });
+        }
+      }
+
+      window.__lumenApplySidebar = function (state) {
+        const wasExpanded = sidebar.classList.contains("expanded");
+        currentState = state;
+
+        document.documentElement.setAttribute("data-theme", state.theme);
+        document.documentElement.classList.toggle("reduce-motion", Boolean(state.reduceMotion));
+        document.documentElement.classList.toggle("reduce-transparency", Boolean(state.reduceTransparency));
+
+        if (state.expanded !== wasExpanded) {
+          measureTransition(240);
+          if (state.expanded) {
+            if (collapseDoneTimer) {
+              clearTimeout(collapseDoneTimer);
+              collapseDoneTimer = null;
+            }
+            sidebar.classList.add("expanded");
+          } else {
+            sidebar.classList.remove("expanded");
+            // Fallback in case reduce-motion finishes before transitionend fires.
+            if (collapseDoneTimer) clearTimeout(collapseDoneTimer);
+            collapseDoneTimer = setTimeout(() => {
+              collapseDoneTimer = null;
+              if (!sidebar.classList.contains("expanded")) {
+                send({ type: "sidebar_collapse_finished" });
+              }
+            }, state.reduceMotion ? 30 : 250);
+          }
+        }
+
+        renderTabsWithFlip(state.tabs || []);
+      };
+
+      send({ type: "sidebar_ready" });
+    })();
+  </script>
+</body>
+</html>
