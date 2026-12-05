@@ -1,6 +1,7 @@
 use super::{BrowserShortcut, PlatformBackend, SystemAccessibility};
 use crate::adblock::{AdblockService, NetworkDecision, host_from_url, normalize_host};
 use crate::adblock_resources::{encode_base64, parse_base64_data_url};
+use crate::youtube;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 use tao::platform::windows::WindowExtWindows;
@@ -443,6 +444,9 @@ impl PlatformBackend for WindowsBackend {
                     ) {
                         NetworkDecision::Allow => {}
                         NetworkDecision::Block => {
+                            if youtube::is_youtube_host(&page_host) {
+                                eprintln!("[Lumen YT] Layer 1 (Network): blocked {url}");
+                            }
                             let response = unsafe {
                                 env.CreateWebResourceResponse(
                                     None,
@@ -455,6 +459,9 @@ impl PlatformBackend for WindowsBackend {
                             blocked_cb();
                         }
                         NetworkDecision::Redirect { data_url } => {
+                            if youtube::is_youtube_host(&page_host) {
+                                eprintln!("[Lumen YT] Layer 1 (Network): redirected {url}");
+                            }
                             if let Some((mime, bytes)) = parse_base64_data_url(&data_url) {
                                 let stream = if bytes.is_empty() {
                                     None
@@ -510,10 +517,20 @@ fn refresh_document_start_script(
         return;
     }
 
-    let script_for_frame = adblock
-        .cosmetic_for_url(frame_url, page_host)
-        .map(|(_, s)| s)
-        .unwrap_or_default();
+    let mut script_for_frame = String::new();
+    if let Some((res, base_script)) = adblock.cosmetic_for_url(frame_url, page_host) {
+        if youtube::is_youtube_host(&frame_host) && !res.injected_script.is_empty() {
+            eprintln!("[Lumen YT] Layer 1 (FilterList): active scriptlets for {frame_host}");
+        }
+        script_for_frame.push_str(&base_script);
+    }
+    if youtube::is_youtube_host(&frame_host) && adblock.is_enabled_for_host(page_host) {
+        if !script_for_frame.is_empty() {
+            script_for_frame.push('\n');
+        }
+        script_for_frame.push_str(&youtube::build_youtube_document_start_script());
+        eprintln!("[Lumen YT] Layers 2-4 armed at document_start for {frame_host}");
+    }
 
     let combined = {
         let Ok(mut guard) = cache.lock() else {

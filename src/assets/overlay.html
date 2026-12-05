@@ -508,19 +508,20 @@
       </div>
     </div>
 
+    <div class="sp-licenses" id="sp-yt-logs" style="display:none;max-height:92px;overflow-y:auto;"></div>
     <div class="sp-licenses" id="sp-licenses"></div>
   </section>
 
   <div id="frame-hud" aria-live="polite">
     <div class="hud-head">
-      <span class="hud-title">Frame Timing (8.3ms)</span>
+      <span class="hud-title">Frame Timing (16.7ms · 60fps)</span>
       <button class="hud-close" id="hud-close" title="Close (Ctrl+Shift+F)">×</button>
     </div>
     <div class="hud-grid">
       <span class="hud-k">Rate</span><span class="hud-v" id="hud-fps">—</span>
       <span class="hud-k">Avg / P95</span><span class="hud-v" id="hud-avg">—</span>
       <span class="hud-k">Max</span><span class="hud-v" id="hud-max">—</span>
-      <span class="hud-k">≤ 8.3ms</span><span class="hud-v" id="hud-budget">—</span>
+      <span class="hud-k">≤ 16.7ms</span><span class="hud-v" id="hud-budget">—</span>
     </div>
     <div class="hud-bars" id="hud-bars"></div>
   </div>
@@ -544,6 +545,7 @@
       const spCustomWrap = document.getElementById("sp-custom-wrap");
       const spCustomRules = document.getElementById("sp-custom-rules");
       const spSaveRules = document.getElementById("sp-save-rules");
+      const spYtLogs = document.getElementById("sp-yt-logs");
       const spLicenses = document.getElementById("sp-licenses");
       const frameHud = document.getElementById("frame-hud");
       const hudFps = document.getElementById("hud-fps");
@@ -738,6 +740,15 @@
 
         const licLines = (panel.lists || []).map((l) => `${l.name}: ${l.license}`).join(" · ");
         spLicenses.textContent = `Lists: ${licLines}. Engine: adblock-rust (MPL-2.0).`;
+
+        if (panel.youtubeLogs && panel.youtubeLogs.length > 0) {
+          spYtLogs.style.display = "block";
+          spYtLogs.textContent = panel.youtubeLogs.slice(-6).join("\n");
+          spYtLogs.style.whiteSpace = "pre-line";
+        } else {
+          spYtLogs.style.display = "none";
+          spYtLogs.textContent = "";
+        }
       }
 
       function renderFrameHud(stats) {
@@ -762,8 +773,8 @@
         const frag = document.createDocumentFragment();
         (stats.recentMs || []).forEach((ms) => {
           const bar = document.createElement("span");
-          bar.className = ms > 8.35 ? "hud-bar over" : "hud-bar";
-          const ratio = Math.max(0.12, Math.min(1, ms / 16.7));
+          bar.className = ms > 16.75 ? "hud-bar over" : "hud-bar";
+          const ratio = Math.max(0.12, Math.min(1, ms / 25.0));
           bar.style.transform = `scaleY(${ratio.toFixed(2)})`;
           frag.appendChild(bar);
         });

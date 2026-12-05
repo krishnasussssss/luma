@@ -70,8 +70,16 @@
       background: var(--bg-chrome);
       transform-origin: left center;
       transform: scaleX(0.25);
-      transition: transform 210ms var(--spring);
+      transition: transform 250ms var(--spring);
       pointer-events: none;
+    }
+
+    #sidebar.animating #sidebar-bg,
+    #sidebar.animating #sidebar-border,
+    #sidebar.animating .tab-pill-expanded,
+    #sidebar.animating .tab-meta,
+    #sidebar.animating .newtab-label {
+      will-change: transform, opacity;
     }
 
     #sidebar.expanded #sidebar-bg {
@@ -92,7 +100,7 @@
       width: 1px;
       background: var(--separator);
       transform: translateX(55px);
-      transition: transform 210ms var(--spring);
+      transition: transform 250ms var(--spring);
       pointer-events: none;
     }
 
@@ -171,7 +179,7 @@
       height: 36px;
       border-radius: 8px;
       opacity: 1;
-      transition: opacity 150ms var(--spring), background-color 120ms ease;
+      transition: opacity 180ms var(--spring), background-color 120ms ease;
       pointer-events: none;
     }
 
@@ -185,7 +193,7 @@
       transform-origin: left center;
       transform: scaleX(0.22);
       opacity: 0;
-      transition: transform 210ms var(--spring), opacity 160ms var(--spring), background-color 120ms ease;
+      transition: transform 250ms var(--spring), opacity 190ms var(--spring), background-color 120ms ease;
       pointer-events: none;
     }
 
@@ -335,9 +343,9 @@
       gap: 6px;
       padding-right: 14px;
       opacity: 0;
-      transform: translateX(-8px);
+      transform: translateX(-10px);
       pointer-events: none;
-      transition: opacity 150ms var(--spring), transform 200ms var(--spring);
+      transition: opacity 180ms var(--spring), transform 250ms var(--spring);
     }
 
     #sidebar.expanded .tab-meta {
@@ -413,7 +421,7 @@
       background: var(--separator);
       transform-origin: left center;
       transform: scaleX(0.25);
-      transition: transform 210ms var(--spring);
+      transition: transform 250ms var(--spring);
       pointer-events: none;
     }
 
@@ -465,8 +473,8 @@
 
     .newtab-label {
       opacity: 0;
-      transform: translateX(-8px);
-      transition: opacity 150ms var(--spring), transform 200ms var(--spring);
+      transform: translateX(-10px);
+      transition: opacity 180ms var(--spring), transform 250ms var(--spring);
       white-space: nowrap;
     }
 
@@ -512,9 +520,12 @@
       let currentState = null;
       let hoverTimer = null;
       let collapseDoneTimer = null;
+      let animCleanupTimer = null;
       let isPointerInside = false;
       let isDragging = false;
       let prevTabIds = new Set();
+      let lastTabsFingerprint = "";
+      let lastOrderKey = "";
 
       function send(cmd) {
         if (window.ipc && typeof window.ipc.postMessage === "function") {
@@ -571,12 +582,15 @@
       });
 
       sidebarBg.addEventListener("transitionend", (e) => {
-        if (e.propertyName === "transform" && !sidebar.classList.contains("expanded")) {
-          if (collapseDoneTimer) {
-            clearTimeout(collapseDoneTimer);
-            collapseDoneTimer = null;
+        if (e.propertyName === "transform") {
+          sidebar.classList.remove("animating");
+          if (!sidebar.classList.contains("expanded")) {
+            if (collapseDoneTimer) {
+              clearTimeout(collapseDoneTimer);
+              collapseDoneTimer = null;
+            }
+            send({ type: "sidebar_collapse_finished" });
           }
-          send({ type: "sidebar_collapse_finished" });
         }
       });
 
@@ -755,7 +769,50 @@
         return row;
       }
 
+      function tabsFingerprint(tabs) {
+        return tabs.map((t) => [
+          t.id,
+          t.title,
+          t.isActive ? 1 : 0,
+          t.isLoading ? 1 : 0,
+          t.isPinned ? 1 : 0,
+          t.isPlayingAudio ? 1 : 0,
+          t.isSleeping ? 1 : 0,
+          t.isNewTab ? 1 : 0,
+          t.favicon ? t.favicon.length : 0
+        ].join("|")).join(";");
+      }
+
+      function syncRowInPlace(row, tab, index) {
+        row.dataset.index = String(index);
+        row.classList.toggle("active", Boolean(tab.isActive));
+        row.classList.toggle("loading", Boolean(tab.isLoading));
+        row.classList.toggle("pinned", Boolean(tab.isPinned));
+        row.classList.toggle("audio", Boolean(tab.isPlayingAudio));
+        row.classList.toggle("sleeping", Boolean(tab.isSleeping));
+        row.setAttribute("aria-selected", tab.isActive ? "true" : "false");
+        row.title = tab.title || tab.hostLabel || "Tab";
+        const titleEl = row.querySelector(".tab-title");
+        if (titleEl) titleEl.textContent = tab.title || tab.hostLabel || "New Tab";
+      }
+
       function renderTabsWithFlip(tabs) {
+        const fp = tabsFingerprint(tabs);
+        if (fp === lastTabsFingerprint) {
+          return;
+        }
+        lastTabsFingerprint = fp;
+
+        const orderKey = tabs.map((t) => `${t.id}:${t.isPinned ? 1 : 0}:${t.isNewTab ? 1 : 0}:${t.favicon ? t.favicon.length : 0}`).join(",");
+        if (orderKey === lastOrderKey) {
+          const rows = tabList.querySelectorAll(".tab-row");
+          if (rows.length === tabs.length) {
+            tabs.forEach((tab, idx) => syncRowInPlace(rows[idx], tab, idx));
+            return;
+          }
+        }
+        lastOrderKey = orderKey;
+
         // First: capture existing row top coordinates
         const firstTops = new Map();
         tabList.querySelectorAll(".tab-row").forEach((el) => {
@@ -800,7 +857,7 @@
 
         if (animatedRows.length > 0) {
           void tabList.offsetHeight;
-          measureTransition(210);
+          measureTransition(240);
           requestAnimationFrame(() => {
             animatedRows.forEach((el) => {
               el.style.transition = "";
@@ -818,28 +875,39 @@
         document.documentElement.classList.toggle("reduce-motion", Boolean(state.reduceMotion));
         document.documentElement.classList.toggle("reduce-transparency", Boolean(state.reduceTransparency));
 
+        renderTabsWithFlip(state.tabs || []);
+
         if (state.expanded !== wasExpanded) {
-          measureTransition(240);
+          sidebar.classList.add("animating");
+          if (animCleanupTimer) clearTimeout(animCleanupTimer);
+          animCleanupTimer = setTimeout(() => {
+            sidebar.classList.remove("animating");
+            animCleanupTimer = null;
+          }, 320);
+
           if (state.expanded) {
             if (collapseDoneTimer) {
               clearTimeout(collapseDoneTimer);
               collapseDoneTimer = null;
             }
-            sidebar.classList.add("expanded");
+            // Start slide on next animation frame after WebView resize so frame 1 is never clipped.
+            requestAnimationFrame(() => {
+              measureTransition(270);
+              sidebar.classList.add("expanded");
+            });
           } else {
+            measureTransition(270);
             sidebar.classList.remove("expanded");
-            // Fallback in case reduce-motion finishes before transitionend fires.
             if (collapseDoneTimer) clearTimeout(collapseDoneTimer);
             collapseDoneTimer = setTimeout(() => {
               collapseDoneTimer = null;
               if (!sidebar.classList.contains("expanded")) {
+                sidebar.classList.remove("animating");
                 send({ type: "sidebar_collapse_finished" });
               }
-            }, state.reduceMotion ? 30 : 250);
+            }, state.reduceMotion ? 30 : 290);
           }
         }
-
-        renderTabsWithFlip(state.tabs || []);
       };
 
       send({ type: "sidebar_ready" });

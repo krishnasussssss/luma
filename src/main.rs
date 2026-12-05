@@ -7,6 +7,7 @@ mod platform;
 mod tabs;
 mod ui_bridge;
 mod url_util;
+mod youtube;
 
 fn main() {
     if let Err(err) = app::run() {

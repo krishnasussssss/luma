@@ -1,6 +1,7 @@
 use crate::adblock::{AdblockService, FILTER_LISTS, host_from_url};
 use crate::platform::{BrowserShortcut, PlatformBackend, current_backend};
 use crate::tabs::{CloseResult, Tab, TabId, TabManager};
+use crate::youtube;
 use crate::ui_bridge::{
     ContextMenuPayload, FrameStatsPayload, OverlayState, ShieldListInfo, ShieldPanelPayload,
     SidebarState, SuggestionItem, TabSnapshot, ToolbarState, UiCommand, WindowAction,
@@ -107,6 +108,10 @@ enum AppEvent {
         url: String,
         raw_json: String,
     },
+    YoutubeLogProbeResult {
+        tab_id: TabId,
+        raw_json: String,
+    },
     SleepTick,
     SleepProbeResult {
         tab_id: TabId,
@@ -185,7 +190,7 @@ impl AppUiState {
             .min(sorted.len() - 1);
         let p95_ms = sorted[p95_idx];
         let max_ms = *sorted.last().unwrap_or(&0.0);
-        let under = sorted.iter().filter(|&&v| v <= 8.35).count();
+        let under = sorted.iter().filter(|&&v| v <= 16.75).count();
         let under_budget_pct = (under as f64 / sorted.len() as f64) * 100.0;
         let recent_start = self.frame_samples.len().saturating_sub(28);
         let recent_ms = self.frame_samples.iter().skip(recent_start).copied().collect();
@@ -393,6 +398,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         tab.is_loading = started;
                         if started && !url.is_empty() && tab.url != url {
                             tab.blocked_count = 0;
+                            tab.youtube_logs.clear();
                         }
                         if !url.is_empty() {
                             tab.url = url.clone();
@@ -422,6 +428,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
                     if run_generic_cosmetic {
                         let page_host = host_from_url(&finished_url);
+                        if youtube::is_youtube_host(&page_host) {
+                            if let Some(wv) = tabs.tab(tab_id).and_then(|t| t.webview.as_ref()) {
+                                probe_youtube_logs(tab_id, wv, &proxy);
+                            }
+                        }
                         if let Some((res, _)) = adblock.cosmetic_for_url(&finished_url, &page_host) {
                             if !res.generichide {
                                 if let Some(wv) = tabs.tab(tab_id).and_then(|t| t.webview.as_ref()) {
@@ -488,6 +499,29 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 let _ = wv.evaluate_script(&script);
                             }
                         }
+                    }
+                }
+                AppEvent::YoutubeLogProbeResult { tab_id, raw_json } => {
+                    let Ok(entries) = serde_json::from_str::<Vec<String>>(&raw_json) else {
+                        return;
+                    };
+                    if let Some(tab) = tabs.tab_mut(tab_id) {
+                        for entry in &entries {
+                            if !tab.youtube_logs.contains(entry) {
+                                eprintln!("{entry}");
+                                tab.youtube_logs.push(entry.clone());
+                            }
+                        }
+                    }
+                    if ui_state.shield_panel_open && tabs.active_id() == tab_id {
+                        push_overlay_state(
+                            &tabs,
+                            &ui_state,
+                            &adblock,
+                            &overlay_wv,
+                            current_theme,
+                            platform.as_ref(),
+                        );
                     }
                 }
                 AppEvent::TitleChanged { tab_id, title } => {
@@ -993,6 +1027,14 @@ fn handle_ui_command(
             ui_state.context_menu = None;
             ui_state.suggestions = None;
             ui_state.shield_panel_open = !ui_state.shield_panel_open;
+            if ui_state.shield_panel_open {
+                let tab = tabs.active_tab();
+                if youtube::is_youtube_host(&host_from_url(&tab.url)) {
+                    if let Some(wv) = tab.webview.as_ref() {
+                        probe_youtube_logs(tab.id, wv, proxy);
+                    }
+                }
+            }
             sync_overlay_visibility(window, ui_state, overlay_wv, platform);
             push_overlay_state(tabs, ui_state, adblock, overlay_wv, current_theme, platform);
         }
@@ -1810,6 +1852,7 @@ fn push_overlay_state(
                     license: m.license,
                 })
                 .collect(),
+            youtube_logs: tab.youtube_logs.clone(),
         })
     } else {
         None
@@ -1830,6 +1873,13 @@ fn push_overlay_state(
             "window.__lumenApplyOverlay && window.__lumenApplyOverlay({json});"
         ));
     }
+}
+
+fn probe_youtube_logs(tab_id: TabId, wv: &WebView, proxy: &EventLoopProxy<AppEvent>) {
+    let p = proxy.clone();
+    let _ = wv.evaluate_script_with_callback("window.__lumenYtLog || []", move |raw_json| {
+        let _ = p.send_event(AppEvent::YoutubeLogProbeResult { tab_id, raw_json });
+    });
 }
 
 fn build_suggestions(query: &str, tabs: &TabManager, engine: SearchEngine) -> Vec<SuggestionItem> {

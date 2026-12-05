@@ -280,6 +280,10 @@ impl AdblockService {
         if !self.is_enabled_for_host(page_host) {
             return NetworkDecision::Allow;
         }
+        let req_host = host_from_url(url);
+        if req_host == "googlevideo.com" || req_host.ends_with(".googlevideo.com") {
+            return NetworkDecision::Allow;
+        }
         let Ok(req) = Request::new(url, source_url, request_type, method) else {
             return NetworkDecision::Allow;
         };
@@ -721,6 +725,28 @@ mod tests {
             other => panic!("expected Redirect, got {other:?}"),
         }
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn never_blocks_googlevideo_streams() {
+        let dir = std::env::temp_dir().join(format!("lumen-adb-gv-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let svc = AdblockService::new(dir.clone());
+        let engine = Engine::new_with_list_text("||googlevideo.com^");
+        if let Ok(mut w) = svc.engine.write() {
+            *w = Arc::new(engine);
+        }
+        assert_eq!(
+            svc.check_network(
+                "https://rr1---sn-abc.googlevideo.com/videoplayback?expire=1",
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                "media",
+                "GET",
+                "youtube.com",
+            ),
+            NetworkDecision::Allow
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

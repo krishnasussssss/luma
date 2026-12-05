@@ -398,5 +398,70 @@ pub fn known_resources() -> Vec<Resource> {
   };
 }"#,
         ),
+        fn_scriptlet(
+            "json-prune-xhr-response.js",
+            &["json-prune-xhr-response"],
+            r#"function lumenJsonPruneXhrResponse(rawPaths, rawNeedles, urlNeedle) {
+  if (!rawPaths) return;
+  const paths = String(rawPaths).split(/\s+/).filter(Boolean);
+  const needles = rawNeedles ? String(rawNeedles).split(/\s+/).filter(Boolean) : [];
+  const urlRe = urlNeedle ? new RegExp(urlNeedle.replace(/^\/|\/[a-z]*$/g, '')) : null;
+  const pruneObj = (obj) => {
+    if (!obj || typeof obj !== 'object') return obj;
+    for (const p of paths) {
+      const segs = p.split('.');
+      let cur = obj;
+      for (let i = 0; i < segs.length - 1; i++) {
+        if (!cur || typeof cur !== 'object') { cur = null; break; }
+        cur = cur[segs[i]];
+      }
+      if (cur && typeof cur === 'object') delete cur[segs[segs.length - 1]];
+    }
+    return obj;
+  };
+  const origOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function(_method, url) {
+    this.__lumenUrl = String(url || '');
+    return origOpen.apply(this, arguments);
+  };
+  const origSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function() {
+    if (!urlRe || urlRe.test(this.__lumenUrl || '')) {
+      const descText = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'responseText');
+      if (descText && descText.get) {
+        Object.defineProperty(this, 'responseText', {
+          configurable: true,
+          get: () => {
+            const raw = descText.get.call(this);
+            if (!raw || (needles.length > 0 && !needles.every(n => raw.includes(n)))) return raw;
+            try { return JSON.stringify(pruneObj(JSON.parse(raw))); } catch (_) { return raw; }
+          }
+        });
+      }
+    }
+    return origSend.apply(this, arguments);
+  };
+}"#,
+        ),
+        fn_scriptlet(
+            "nano-setTimeout-booster.js",
+            &["nano-stb.js", "nano-stb", "nano-setTimeout-booster"],
+            r#"function lumenNanoStb(needle, delayMatch, boost) {
+  const re = needle ? new RegExp(needle.replace(/^\/|\/[a-z]*$/g, '')) : null;
+  const orig = window.setTimeout;
+  const factor = Number(boost) || 0.05;
+  window.setTimeout = function(fn, delay) {
+    const src = typeof fn === 'function' ? fn.toString() : String(fn || '');
+    const d = Number(delay || 0);
+    const delayOk = !delayMatch || d === Number(delayMatch);
+    if (delayOk && (!re || re.test(src))) {
+      const args = Array.prototype.slice.call(arguments);
+      args[1] = Math.max(0, Math.round(d * factor));
+      return orig.apply(this, args);
+    }
+    return orig.apply(this, arguments);
+  };
+}"#,
+        ),
     ]
 }

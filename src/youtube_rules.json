@@ -1,0 +1,54 @@
+{
+  "youtube_hosts": [
+    "youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+    "youtube-nocookie.com"
+  ],
+  "ad_fields": [
+    "adPlacements",
+    "adSlots",
+    "playerAds",
+    "adBreakHeartbeatParams",
+    "adBreakParams"
+  ],
+  "player_api_substrings": [
+    "/youtubei/v1/player",
+    "/youtubei/v1/next",
+    "/watch",
+    "/get_video_info"
+  ],
+  "css_selectors": [
+    "#player-ads",
+    ".ad-container",
+    ".ytp-ad-overlay-container",
+    ".ytp-ad-text-overlay",
+    ".ytp-ad-image-overlay",
+    ".ytp-ad-module",
+    "ytd-ad-slot-renderer",
+    "ytd-banner-promo-renderer",
+    "ytd-statement-banner-renderer",
+    "ytd-in-feed-ad-layout-renderer",
+    "ytd-display-ad-renderer",
+    "ytd-promoted-sparkles-web-renderer",
+    "ytd-promoted-sparkles-text-search-renderer",
+    "ytd-compact-promoted-video-renderer",
+    "ytd-video-masthead-ad-v3-renderer",
+    "ytd-primetime-promo-renderer",
+    "ytd-companion-slot-renderer",
+    ".ytd-action-companion-ad-renderer",
+    "[target-id=\"engagement-panel-ads\"]",
+    "ytd-merch-shelf-renderer",
+    "ytm-promoted-sparkles-web-renderer"
+  ],
+  "player_selectors": [
+    "#movie_player",
+    ".html5-video-player"
+  ],
+  "skip_button_selectors": [
+    ".ytp-skip-ad-button",
+    ".ytp-ad-skip-button",
+    ".ytp-ad-skip-button-modern",
+    ".ytp-ad-skip-button-slot button"
+  ]
+}

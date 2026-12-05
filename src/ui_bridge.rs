@@ -134,6 +134,7 @@ pub struct ShieldPanelPayload {
     pub loaded_lists: usize,
     pub custom_rules: String,
     pub lists: Vec<ShieldListInfo>,
+    pub youtube_logs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
