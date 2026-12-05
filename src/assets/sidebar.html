@@ -7,8 +7,7 @@
   <style>
     :root {
       --bg-window: #F5F5F7;
-      --bg-collapsed: rgba(245, 245, 247, 0.72);
-      --bg-expanded: rgba(245, 245, 247, 0.92);
+      --bg-chrome: #F5F5F7;
       --surface: #FFFFFF;
       --surface-subtle: rgba(0, 0, 0, 0.05);
       --surface-hover: rgba(0, 0, 0, 0.075);
@@ -25,8 +24,7 @@
 
     html[data-theme="dark"] {
       --bg-window: #1E1E1E;
-      --bg-collapsed: rgba(30, 30, 30, 0.72);
-      --bg-expanded: rgba(30, 30, 32, 0.92);
+      --bg-chrome: #1E1E1E;
       --surface: #2C2C2E;
       --surface-subtle: rgba(255, 255, 255, 0.07);
       --surface-hover: rgba(255, 255, 255, 0.11);
@@ -69,15 +67,15 @@
     #sidebar-bg {
       position: absolute;
       inset: 0;
-      background: var(--bg-collapsed);
+      background: var(--bg-chrome);
       transform-origin: left center;
       transform: scaleX(0.25);
-      transition: transform 210ms var(--spring), background-color 180ms ease;
+      transition: transform 210ms var(--spring);
       pointer-events: none;
     }
 
     #sidebar.expanded #sidebar-bg {
-      background: var(--bg-expanded);
+      background: var(--bg-chrome);
       transform: scaleX(1);
     }
 
@@ -401,8 +399,26 @@
 
     /* Bottom + New Tab action */
     .sidebar-footer {
+      position: relative;
       padding-top: 4px;
-      border-top: 1px solid var(--separator);
+    }
+
+    .sidebar-footer::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 1px;
+      background: var(--separator);
+      transform-origin: left center;
+      transform: scaleX(0.25);
+      transition: transform 210ms var(--spring);
+      pointer-events: none;
+    }
+
+    #sidebar.expanded .sidebar-footer::before {
+      transform: scaleX(1);
     }
 
     .newtab-btn {
