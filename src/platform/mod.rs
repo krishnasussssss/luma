@@ -1,3 +1,5 @@
+use crate::adblock::AdblockService;
+use std::sync::Arc;
 use tao::window::{Theme, Window};
 use wry::WebView;
 
@@ -47,6 +49,9 @@ pub trait PlatformBackend {
     /// Returns whether a page WebView is currently playing audio.
     fn is_playing_audio(&self, webview: &WebView) -> bool;
 
+    /// Returns whether this platform supports real per-request counting.
+    fn supports_request_counting(&self) -> bool;
+
     /// Installs native accelerator shortcut hooks on a child WebView.
     fn install_shortcuts(
         &self,
@@ -60,6 +65,14 @@ pub trait PlatformBackend {
         webview: &WebView,
         on_favicon: Box<dyn Fn(Option<String>) + Send + Sync>,
         on_audio_changed: Box<dyn Fn(bool) + Send + Sync>,
+    ) -> Result<(), String>;
+
+    /// Installs per-request ad blocking and document-start scriptlet/cosmetic injection on a page WebView.
+    fn install_adblock_hooks(
+        &self,
+        webview: &WebView,
+        adblock: Arc<AdblockService>,
+        on_blocked: Box<dyn Fn() + Send + Sync>,
     ) -> Result<(), String>;
 }
 

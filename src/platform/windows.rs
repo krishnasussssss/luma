@@ -1,14 +1,28 @@
 use super::{BrowserShortcut, PlatformBackend, SystemAccessibility};
-use std::sync::Arc;
+use crate::adblock::{AdblockService, NetworkDecision, host_from_url, normalize_host};
+use crate::adblock_resources::{encode_base64, parse_base64_data_url};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, RwLock};
 use tao::platform::windows::WindowExtWindows;
 use tao::window::{Theme, Window};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
-    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, ICoreWebView2_8, ICoreWebView2_15,
+    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_CSP_VIOLATION_REPORT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
+    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL, ICoreWebView2, ICoreWebView2_8,
+    ICoreWebView2_15, ICoreWebView2_22,
 };
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, FaviconChangedEventHandler, GetFaviconCompletedHandler,
-    IsDocumentPlayingAudioChangedEventHandler,
+    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    FaviconChangedEventHandler, GetFaviconCompletedHandler,
+    IsDocumentPlayingAudioChangedEventHandler, NavigationStartingEventHandler,
+    WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{ERROR_SUCCESS, HWND};
 use windows::Win32::Graphics::Dwm::{
@@ -23,11 +37,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_1, VK_9, VK_CONTROL, VK_F, VK_F5, VK_L, VK_LEFT, VK_MENU, VK_R, VK_RIGHT,
     VK_SHIFT, VK_T, VK_TAB, VK_W,
 };
+use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
     HWND_TOP, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, SystemParametersInfoW,
 };
-use windows_core::{BOOL, Interface, w};
+use windows_core::{BOOL, HSTRING, Interface, PWSTR, w};
 use wry::{WebView, WebViewExtWindows};
 
 pub struct WindowsBackend;
@@ -150,6 +165,10 @@ impl PlatformBackend for WindowsBackend {
         };
         let mut playing = BOOL::from(false);
         unsafe { wv8.IsDocumentPlayingAudio(&mut playing).is_ok() && playing.as_bool() }
+    }
+
+    fn supports_request_counting(&self) -> bool {
+        true
     }
 
     fn install_shortcuts(
@@ -279,6 +298,309 @@ impl PlatformBackend for WindowsBackend {
 
         Ok(())
     }
+
+    fn install_adblock_hooks(
+        &self,
+        webview: &WebView,
+        adblock: Arc<AdblockService>,
+        on_blocked: Box<dyn Fn() + Send + Sync>,
+    ) -> Result<(), String> {
+        let core = webview.webview();
+        let env = webview.environment();
+
+        // Register request filter covering documents, subresources, and worker requests where supported.
+        unsafe {
+            if let Ok(wv22) = core.cast::<ICoreWebView2_22>() {
+                wv22.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    w!("*"),
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                )
+                .map_err(|e| format!("AddWebResourceRequestedFilterWithRequestSourceKinds: {e}"))?;
+            } else {
+                core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)
+                    .map_err(|e| format!("AddWebResourceRequestedFilter: {e}"))?;
+            }
+        }
+
+        let current_doc_url = Arc::new(RwLock::new(String::new()));
+        let frame_scripts = Arc::new(Mutex::new(FrameScriptCache::default()));
+        let blocked_cb = Arc::new(on_blocked);
+
+        // Update current main-frame URL and document-start scriptlets/cosmetics on NavigationStarting.
+        {
+            let doc_url_lock = Arc::clone(&current_doc_url);
+            let adblock_nav = Arc::clone(&adblock);
+            let frame_scripts_nav = Arc::clone(&frame_scripts);
+            let core_nav = core.clone();
+            let nav_handler = NavigationStartingEventHandler::create(Box::new(move |_sender, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut uri_pwstr = PWSTR::null();
+                if unsafe { args.Uri(&mut uri_pwstr) }.is_ok() {
+                    let uri = take_pwstr(uri_pwstr);
+                    if let Ok(mut w) = doc_url_lock.write() {
+                        *w = uri.clone();
+                    }
+                    let host = host_from_url(&uri);
+                    refresh_document_start_script(
+                        &core_nav,
+                        &adblock_nav,
+                        &frame_scripts_nav,
+                        &uri,
+                        &host,
+                        true,
+                    );
+                }
+                Ok(())
+            }));
+            let mut token = 0i64;
+            unsafe { core.add_NavigationStarting(&nav_handler, &mut token) }
+                .map_err(|e| format!("add_NavigationStarting: {e}"))?;
+        }
+
+        // Intercept all requests (including subframes and worker requests) in WebResourceRequested.
+        {
+            let doc_url_lock = Arc::clone(&current_doc_url);
+            let adblock_req = Arc::clone(&adblock);
+            let frame_scripts_req = Arc::clone(&frame_scripts);
+            let core_req = core.clone();
+            let req_handler =
+                WebResourceRequestedEventHandler::create(Box::new(move |_sender, args| {
+                    let Some(args) = args else {
+                        return Ok(());
+                    };
+                    let request = unsafe { args.Request() }?;
+                    let mut uri_pwstr = PWSTR::null();
+                    unsafe { request.Uri(&mut uri_pwstr) }?;
+                    let url = take_pwstr(uri_pwstr);
+
+                    let lower = url.to_ascii_lowercase();
+                    if lower.starts_with("http://lumen.localhost/")
+                        || lower.starts_with("https://lumen.localhost/")
+                        || lower.starts_with("lumen://")
+                        || lower.starts_with("about:")
+                        || lower.starts_with("data:")
+                        || lower.starts_with("blob:")
+                    {
+                        return Ok(());
+                    }
+
+                    let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                    let _ = unsafe { args.ResourceContext(&mut ctx) };
+                    let req_type = map_resource_context(ctx);
+
+                    let mut method_pwstr = PWSTR::null();
+                    let method = if unsafe { request.Method(&mut method_pwstr) }.is_ok() {
+                        take_pwstr(method_pwstr)
+                    } else {
+                        "GET".to_string()
+                    };
+
+                    let referer = unsafe { request.Headers() }.ok().and_then(|headers| {
+                        let mut val = PWSTR::null();
+                        unsafe { headers.GetHeader(w!("Referer"), &mut val) }
+                            .ok()
+                            .map(|()| take_pwstr(val))
+                    });
+                    let main_url = doc_url_lock
+                        .read()
+                        .map(|s| s.clone())
+                        .unwrap_or_default();
+                    let source_url = referer
+                        .filter(|r| !r.is_empty())
+                        .unwrap_or_else(|| {
+                            if main_url.is_empty() {
+                                url.clone()
+                            } else {
+                                main_url.clone()
+                            }
+                        });
+                    let page_host = if main_url.is_empty() {
+                        host_from_url(&source_url)
+                    } else {
+                        host_from_url(&main_url)
+                    };
+
+                    if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
+                        refresh_document_start_script(
+                            &core_req,
+                            &adblock_req,
+                            &frame_scripts_req,
+                            &url,
+                            &page_host,
+                            false,
+                        );
+                    }
+
+                    match adblock_req.check_network(
+                        &url,
+                        &source_url,
+                        req_type,
+                        &method,
+                        &page_host,
+                    ) {
+                        NetworkDecision::Allow => {}
+                        NetworkDecision::Block => {
+                            let response = unsafe {
+                                env.CreateWebResourceResponse(
+                                    None,
+                                    403,
+                                    w!("Blocked by Lumen"),
+                                    w!("Content-Length: 0\r\nAccess-Control-Allow-Origin: *"),
+                                )
+                            }?;
+                            unsafe { args.SetResponse(&response) }?;
+                            blocked_cb();
+                        }
+                        NetworkDecision::Redirect { data_url } => {
+                            if let Some((mime, bytes)) = parse_base64_data_url(&data_url) {
+                                let stream = if bytes.is_empty() {
+                                    None
+                                } else {
+                                    unsafe { SHCreateMemStream(Some(&bytes)) }
+                                };
+                                let headers = HSTRING::from(format!(
+                                    "Content-Type: {mime}\r\nAccess-Control-Allow-Origin: *"
+                                ));
+                                let response = unsafe {
+                                    env.CreateWebResourceResponse(
+                                        stream.as_ref(),
+                                        200,
+                                        w!("OK"),
+                                        &headers,
+                                    )
+                                }?;
+                                unsafe { args.SetResponse(&response) }?;
+                                blocked_cb();
+                            }
+                        }
+                    }
+
+                    Ok(())
+                }));
+
+            let mut token = 0i64;
+            unsafe { core.add_WebResourceRequested(&req_handler, &mut token) }
+                .map_err(|e| format!("add_WebResourceRequested: {e}"))?;
+        }
+
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct FrameScriptCache {
+    registered_id: Option<String>,
+    host_scripts: HashMap<String, String>,
+    order: Vec<String>,
+}
+
+fn refresh_document_start_script(
+    core: &ICoreWebView2,
+    adblock: &AdblockService,
+    cache: &Arc<Mutex<FrameScriptCache>>,
+    frame_url: &str,
+    page_host: &str,
+    reset_frames: bool,
+) {
+    let frame_host = normalize_host(&host_from_url(frame_url));
+    if frame_host.is_empty() {
+        return;
+    }
+
+    let script_for_frame = adblock
+        .cosmetic_for_url(frame_url, page_host)
+        .map(|(_, s)| s)
+        .unwrap_or_default();
+
+    let combined = {
+        let Ok(mut guard) = cache.lock() else {
+            return;
+        };
+        if reset_frames {
+            guard.host_scripts.clear();
+            guard.order.clear();
+        }
+        if !script_for_frame.is_empty() {
+            if !guard.host_scripts.contains_key(&frame_host) {
+                if guard.order.len() >= 8 {
+                    let oldest = guard.order.remove(0);
+                    guard.host_scripts.remove(&oldest);
+                }
+                guard.order.push(frame_host.clone());
+            }
+            guard.host_scripts.insert(frame_host, script_for_frame);
+        }
+
+        if let Some(old_id) = guard.registered_id.take() {
+            let old_h = HSTRING::from(old_id);
+            unsafe {
+                let _ = core.RemoveScriptToExecuteOnDocumentCreated(&old_h);
+            }
+        }
+
+        if guard.host_scripts.is_empty() {
+            return;
+        }
+
+        let mut js = String::from("(function(){\nvar h=(location.hostname||'').toLowerCase().replace(/^www\\./,'');\nvar m={\n");
+        for (host, body) in &guard.host_scripts {
+            if let Ok(key_json) = serde_json::to_string(host) {
+                js.push_str(&format!("{key_json}:function(){{\n{body}\n}},\n"));
+            }
+        }
+        js.push_str("};\nvar fn=m[h];\nif(fn){try{fn();}catch(_){}}\n})();");
+        js
+    };
+
+    let cache_for_cb = Arc::clone(cache);
+    let completed = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+        move |hr, id| {
+            if hr.is_ok() {
+                let id_str = id.to_string();
+                if !id_str.is_empty() {
+                    if let Ok(mut guard) = cache_for_cb.lock() {
+                        guard.registered_id = Some(id_str);
+                    }
+                }
+            }
+            Ok(())
+        },
+    ));
+    let js_h = HSTRING::from(combined);
+    unsafe {
+        let _ = core.AddScriptToExecuteOnDocumentCreated(&js_h, &completed);
+    }
+}
+
+fn map_resource_context(ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str {
+    if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
+        "sub_frame"
+    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET {
+        "stylesheet"
+    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT {
+        "script"
+    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE {
+        "image"
+    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA {
+        "media"
+    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT {
+        "font"
+    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST {
+        "xmlhttprequest"
+    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH {
+        "fetch"
+    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING {
+        "ping"
+    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET {
+        "websocket"
+    } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_CSP_VIOLATION_REPORT {
+        "csp_report"
+    } else {
+        "other"
+    }
 }
 
 fn read_istream_bytes(stream: &IStream, max_bytes: usize) -> Vec<u8> {
@@ -294,31 +616,6 @@ fn read_istream_bytes(stream: &IStream, max_bytes: usize) -> Vec<u8> {
         out.extend_from_slice(&buf[..take]);
         if out.len() >= max_bytes {
             break;
-        }
-    }
-    out
-}
-
-fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-
-        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(triple & 0x3F) as usize] as char);
-        } else {
-            out.push('=');
         }
     }
     out

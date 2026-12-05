@@ -173,6 +173,25 @@
       fill: none;
     }
 
+    .shield-btn {
+      width: auto;
+      min-width: 28px;
+      padding: 0 7px;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+    }
+
+    .shield-btn.active {
+      color: var(--accent);
+    }
+
+    .shield-count:empty {
+      display: none;
+    }
+
     /* Centered address bar */
     .address-wrap {
       position: relative;
@@ -316,6 +335,10 @@
     </form>
 
     <div class="right-cluster" data-drag="true">
+      <button class="icon-btn shield-btn active" id="btn-shield" title="Lumen Shield" aria-label="Lumen Shield">
+        <svg viewBox="0 0 16 16"><path d="M8 2.2L13 4.2v3.7c0 3-2.1 5.1-5 6-2.9-.9-5-3-5-6V4.2L8 2.2z"/></svg>
+        <span class="shield-count" id="shield-count"></span>
+      </button>
       <button class="icon-btn" id="btn-new-tab" title="New Tab (Ctrl+T)" aria-label="New Tab">
         <svg viewBox="0 0 16 16"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>
       </button>
@@ -332,6 +355,8 @@
       const btnBack = document.getElementById("btn-back");
       const btnForward = document.getElementById("btn-forward");
       const btnReload = document.getElementById("btn-reload");
+      const btnShield = document.getElementById("btn-shield");
+      const shieldCount = document.getElementById("shield-count");
       const btnNewTab = document.getElementById("btn-new-tab");
       const iconReload = document.getElementById("icon-reload");
       const iconStop = document.getElementById("icon-stop");
@@ -381,6 +406,7 @@
       btnBack.addEventListener("click", () => send({ type: "back" }));
       btnForward.addEventListener("click", () => send({ type: "forward" }));
       btnReload.addEventListener("click", () => send({ type: "reload_or_stop" }));
+      btnShield.addEventListener("click", () => send({ type: "toggle_shield_panel" }));
       btnNewTab.addEventListener("click", () => send({ type: "new_tab", url: null }));
 
       addressInput.addEventListener("mousedown", () => {
@@ -486,6 +512,13 @@
         svgLock.style.display = showLock ? "block" : "none";
         svgSearch.style.display = showLock ? "none" : "block";
         lockIcon.classList.toggle("secure", showLock && Boolean(state.isSecure));
+
+        btnShield.classList.toggle("active", Boolean(state.shieldActive));
+        if (typeof state.blockedCount === "number" && state.blockedCount > 0) {
+          shieldCount.textContent = String(state.blockedCount);
+        } else {
+          shieldCount.textContent = "";
+        }
       };
 
       send({ type: "ready" });

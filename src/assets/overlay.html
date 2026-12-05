@@ -6,7 +6,7 @@
   <title>Lumen Overlay</title>
   <style>
     :root {
-      --panel: rgba(255, 255, 255, 0.94);
+      --panel: rgba(255, 255, 255, 0.95);
       --surface-subtle: rgba(0, 0, 0, 0.06);
       --text: #1D1D1F;
       --muted: #6E6E73;
@@ -17,7 +17,7 @@
     }
 
     html[data-theme="dark"] {
-      --panel: rgba(44, 44, 46, 0.94);
+      --panel: rgba(44, 44, 46, 0.96);
       --surface-subtle: rgba(255, 255, 255, 0.09);
       --text: #F5F5F7;
       --muted: #98989D;
@@ -198,6 +198,177 @@
       white-space: nowrap;
     }
 
+    /* Shield panel popover */
+    #shield-panel {
+      position: fixed;
+      top: 8px;
+      right: 12px;
+      width: 316px;
+      max-height: calc(100vh - 24px);
+      overflow-y: auto;
+      padding: 14px;
+      border-radius: 12px;
+      background: var(--panel);
+      box-shadow: var(--shadow-panel);
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(-6px) scale(0.97);
+      transform-origin: top right;
+      transition: transform 180ms var(--spring), opacity 140ms var(--spring);
+    }
+
+    #shield-panel.open {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateY(0) scale(1);
+    }
+
+    .sp-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+
+    .sp-title {
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    .sp-stat {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sp-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 0;
+      border-top: 1px solid var(--separator);
+      gap: 10px;
+    }
+
+    .sp-label {
+      font-size: 12.5px;
+      font-weight: 500;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .sp-sub {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .toggle {
+      position: relative;
+      width: 36px;
+      height: 20px;
+      border-radius: 999px;
+      border: none;
+      background: var(--surface-subtle);
+      cursor: pointer;
+      padding: 0;
+      flex-shrink: 0;
+      transition: background-color 140ms ease;
+    }
+
+    .toggle.on {
+      background: var(--accent);
+    }
+
+    .toggle::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #FFFFFF;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+      transition: transform 160ms var(--spring);
+    }
+
+    .toggle.on::after {
+      transform: translateX(16px);
+    }
+
+    .sp-actions {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .sp-btn {
+      flex: 1 1 0;
+      height: 30px;
+      border: none;
+      border-radius: 8px;
+      background: var(--surface-subtle);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: transform 130ms var(--spring), background-color 120ms ease;
+    }
+
+    .sp-btn.primary {
+      background: var(--accent);
+      color: #FFFFFF;
+    }
+
+    .sp-btn:active {
+      transform: scale(0.97);
+    }
+
+    .sp-btn:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+
+    .sp-custom-wrap {
+      display: none;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--separator);
+    }
+
+    .sp-custom-wrap.open {
+      display: block;
+    }
+
+    #sp-custom-rules {
+      width: 100%;
+      height: 96px;
+      padding: 8px;
+      border-radius: 8px;
+      border: 1px solid var(--separator);
+      background: var(--surface-subtle);
+      color: var(--text);
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 11px;
+      resize: vertical;
+      outline: none;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+
+    .sp-licenses {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--separator);
+      font-size: 10.5px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
     /* Frame-time HUD (Ctrl+Shift+F) */
     #frame-hud {
       position: fixed;
@@ -258,14 +429,8 @@
       font-size: 12px;
     }
 
-    .hud-k {
-      color: var(--muted);
-    }
-
-    .hud-v {
-      text-align: right;
-      font-weight: 600;
-    }
+    .hud-k { color: var(--muted); }
+    .hud-v { text-align: right; font-weight: 600; }
 
     .hud-bars {
       display: flex;
@@ -286,9 +451,7 @@
       transform-origin: bottom center;
     }
 
-    .hud-bar.over {
-      background: #FF5F57;
-    }
+    .hud-bar.over { background: #FF5F57; }
 
     html.reduce-motion *,
     @media (prefers-reduced-motion: reduce) {
@@ -302,6 +465,52 @@
   <div id="backdrop"></div>
   <div id="ctx-menu" role="menu"></div>
   <div id="suggestions" role="listbox"></div>
+
+  <section id="shield-panel" aria-label="Lumen Shield">
+    <div class="sp-head">
+      <span class="sp-title">Lumen Shield</span>
+      <span class="sp-stat" id="sp-blocked">0 blocked</span>
+    </div>
+
+    <div class="sp-row">
+      <div>
+        <div class="sp-label">Global Protection</div>
+        <div class="sp-sub" id="sp-engine-status">Loading lists…</div>
+      </div>
+      <button class="toggle on" id="sp-toggle-global" aria-label="Toggle global ad blocker"></button>
+    </div>
+
+    <div class="sp-row" id="sp-site-row">
+      <div>
+        <div class="sp-label" id="sp-site-label">This site</div>
+        <div class="sp-sub">Block trackers &amp; ads on this host</div>
+      </div>
+      <button class="toggle on" id="sp-toggle-site" aria-label="Toggle site protection"></button>
+    </div>
+
+    <div class="sp-row">
+      <div>
+        <div class="sp-label">Filter Lists</div>
+        <div class="sp-sub" id="sp-updated">Last updated: checking…</div>
+      </div>
+      <button class="sp-btn" id="sp-update-btn" style="flex:0 0 auto;padding:0 10px;">Update Now</button>
+    </div>
+
+    <div class="sp-actions">
+      <button class="sp-btn" id="sp-test-btn">Run Self-Test</button>
+      <button class="sp-btn" id="sp-custom-btn">Custom Rules</button>
+    </div>
+
+    <div class="sp-custom-wrap" id="sp-custom-wrap">
+      <textarea id="sp-custom-rules" spellcheck="false" placeholder="! Add custom rules (untrusted permissions)"></textarea>
+      <div class="sp-actions">
+        <button class="sp-btn primary" id="sp-save-rules">Save &amp; Rebuild</button>
+      </div>
+    </div>
+
+    <div class="sp-licenses" id="sp-licenses"></div>
+  </section>
+
   <div id="frame-hud" aria-live="polite">
     <div class="hud-head">
       <span class="hud-title">Frame Timing (8.3ms)</span>
@@ -319,14 +528,32 @@
   <script>
     (function () {
       const backdrop = document.getElementById("backdrop");
-      const ctxMenu = document.getElementById("ctx-menu");
+      const menuEl = document.getElementById("ctx-menu");
       const suggestions = document.getElementById("suggestions");
+      const shieldPanel = document.getElementById("shield-panel");
+      const spBlocked = document.getElementById("sp-blocked");
+      const spEngineStatus = document.getElementById("sp-engine-status");
+      const spToggleGlobal = document.getElementById("sp-toggle-global");
+      const spSiteRow = document.getElementById("sp-site-row");
+      const spSiteLabel = document.getElementById("sp-site-label");
+      const spToggleSite = document.getElementById("sp-toggle-site");
+      const spUpdated = document.getElementById("sp-updated");
+      const spUpdateBtn = document.getElementById("sp-update-btn");
+      const spTestBtn = document.getElementById("sp-test-btn");
+      const spCustomBtn = document.getElementById("sp-custom-btn");
+      const spCustomWrap = document.getElementById("sp-custom-wrap");
+      const spCustomRules = document.getElementById("sp-custom-rules");
+      const spSaveRules = document.getElementById("sp-save-rules");
+      const spLicenses = document.getElementById("sp-licenses");
       const frameHud = document.getElementById("frame-hud");
       const hudFps = document.getElementById("hud-fps");
       const hudAvg = document.getElementById("hud-avg");
       const hudMax = document.getElementById("hud-max");
       const hudBudget = document.getElementById("hud-budget");
       const hudBars = document.getElementById("hud-bars");
+
+      let currentShield = null;
+      let customDirty = false;
 
       function send(cmd) {
         if (window.ipc && typeof window.ipc.postMessage === "function") {
@@ -342,6 +569,51 @@
         send({ type: "close_frame_overlay" });
       });
 
+      spToggleGlobal.addEventListener("click", () => {
+        if (!currentShield) return;
+        send({ type: "set_shield_global", enabled: !currentShield.globalEnabled });
+      });
+
+      spToggleSite.addEventListener("click", () => {
+        if (!currentShield || !currentShield.siteHost) return;
+        send({
+          type: "set_shield_site",
+          host: currentShield.siteHost,
+          enabled: !currentShield.siteEnabled
+        });
+      });
+
+      spUpdateBtn.addEventListener("click", () => {
+        send({ type: "update_adblock_lists" });
+      });
+
+      spTestBtn.addEventListener("click", () => {
+        send({ type: "new_tab", url: "lumen://localhost/adblock-test" });
+        send({ type: "dismiss_overlay" });
+      });
+
+      spCustomBtn.addEventListener("click", () => {
+        spCustomWrap.classList.toggle("open");
+      });
+
+      spCustomRules.addEventListener("input", () => {
+        customDirty = true;
+      });
+
+      spSaveRules.addEventListener("click", () => {
+        customDirty = false;
+        send({ type: "save_custom_rules", rules: spCustomRules.value });
+      });
+
+      function formatAge(epochSecs) {
+        if (!epochSecs) return "Not yet downloaded";
+        const delta = Math.max(0, Math.floor(Date.now() / 1000) - epochSecs);
+        if (delta < 60) return "Just now";
+        if (delta < 3600) return `${Math.floor(delta / 60)}m ago`;
+        if (delta < 86400) return `${Math.floor(delta / 3600)}h ago`;
+        return `${Math.floor(delta / 86400)}d ago`;
+      }
+
       function addMenuItem(label, enabled, action) {
         const btn = document.createElement("button");
         btn.className = "menu-item";
@@ -351,18 +623,18 @@
           send(action);
           send({ type: "dismiss_overlay" });
         });
-        ctxMenu.appendChild(btn);
+        menuEl.appendChild(btn);
       }
 
       function renderContextMenu(menu) {
-        ctxMenu.replaceChildren();
+        menuEl.replaceChildren();
         if (!menu) {
-          ctxMenu.classList.remove("open");
+          menuEl.classList.remove("open");
           return;
         }
         const x = Math.max(8, Math.min(window.innerWidth - 212, menu.x));
         const y = Math.max(6, Math.min(window.innerHeight - 210, menu.y - 48));
-        ctxMenu.style.transform = `translate3d(${x}px, ${y}px, 0) scale(1)`;
+        menuEl.style.transform = `translate3d(${x}px, ${y}px, 0) scale(1)`;
 
         addMenuItem(menu.isPinned ? "Unpin Tab" : "Pin Tab", true, { type: "toggle_pin_tab", id: menu.tabId });
         addMenuItem("Duplicate Tab", true, { type: "duplicate_tab", id: menu.tabId });
@@ -370,12 +642,12 @@
 
         const sep = document.createElement("div");
         sep.className = "menu-sep";
-        ctxMenu.appendChild(sep);
+        menuEl.appendChild(sep);
 
         addMenuItem("Close Tab", true, { type: "close_tab", id: menu.tabId });
         addMenuItem("Close Other Tabs", menu.canCloseOthers, { type: "close_other_tabs", id: menu.tabId });
 
-        ctxMenu.classList.add("open");
+        menuEl.classList.add("open");
       }
 
       function renderSuggestions(items) {
@@ -421,6 +693,53 @@
         suggestions.classList.add("open");
       }
 
+      function renderShieldPanel(panel) {
+        currentShield = panel;
+        if (!panel) {
+          shieldPanel.classList.remove("open");
+          customDirty = false;
+          return;
+        }
+        shieldPanel.classList.add("open");
+        spToggleGlobal.classList.toggle("on", Boolean(panel.globalEnabled));
+
+        if (panel.siteHost && panel.siteHost !== "lumen.localhost") {
+          spSiteRow.style.display = "flex";
+          spSiteLabel.textContent = panel.siteHost;
+          spToggleSite.classList.toggle("on", Boolean(panel.siteEnabled));
+        } else {
+          spSiteRow.style.display = "none";
+        }
+
+        if (typeof panel.blockedCount === "number") {
+          spBlocked.textContent = `${panel.blockedCount} blocked`;
+        } else {
+          spBlocked.textContent = "Counting N/A";
+        }
+
+        if (panel.updating) {
+          spEngineStatus.textContent = "Updating filter lists…";
+          spUpdateBtn.disabled = true;
+        } else if (panel.lastError) {
+          spEngineStatus.textContent = `Cached (${panel.loadedLists} lists) · ${panel.lastError}`;
+          spUpdateBtn.disabled = false;
+        } else if (panel.engineReady) {
+          spEngineStatus.textContent = `Active (${panel.loadedLists} lists loaded)`;
+          spUpdateBtn.disabled = false;
+        } else {
+          spEngineStatus.textContent = "Initializing engine…";
+          spUpdateBtn.disabled = false;
+        }
+
+        spUpdated.textContent = `Last update: ${formatAge(panel.lastUpdatedSecs)}`;
+        if (!customDirty) {
+          spCustomRules.value = panel.customRules || "";
+        }
+
+        const licLines = (panel.lists || []).map((l) => `${l.name}: ${l.license}`).join(" · ");
+        spLicenses.textContent = `Lists: ${licLines}. Engine: adblock-rust (MPL-2.0).`;
+      }
+
       function renderFrameHud(stats) {
         if (!stats || !stats.visible) {
           frameHud.classList.remove("open");
@@ -456,11 +775,15 @@
         document.documentElement.classList.toggle("reduce-motion", Boolean(state.reduceMotion));
         document.documentElement.classList.toggle("reduce-transparency", Boolean(state.reduceTransparency));
 
-        const hasModal = Boolean(state.contextMenu) || (state.suggestions && state.suggestions.length > 0);
+        const hasModal =
+          Boolean(state.contextMenu) ||
+          Boolean(state.shieldPanel) ||
+          (state.suggestions && state.suggestions.length > 0);
         backdrop.classList.toggle("active", hasModal);
 
         renderContextMenu(state.contextMenu);
         renderSuggestions(state.suggestions);
+        renderShieldPanel(state.shieldPanel);
         renderFrameHud(state.frameStats);
       };
 

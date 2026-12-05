@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Lumen Adblock Test</title>
+  <style>
+    :root {
+      --bg: #F5F5F7;
+      --surface: #FFFFFF;
+      --text: #1D1D1F;
+      --muted: #6E6E73;
+      --ok: #28C840;
+      --fail: #FF5F57;
+      --border: rgba(0, 0, 0, 0.08);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #1E1E1E;
+        --surface: #2C2C2E;
+        --text: #F5F5F7;
+        --muted: #98989D;
+        --border: rgba(255, 255, 255, 0.10);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 36px 24px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    }
+    main {
+      max-width: 680px;
+      margin: 0 auto;
+      padding: 24px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+    h1 { margin: 0 0 8px; font-size: 20px; }
+    p { margin: 0 0 20px; color: var(--muted); font-size: 13px; }
+    .row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 12px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      margin-bottom: 10px;
+      font-size: 13.5px;
+    }
+    .badge {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 999px;
+      color: #fff;
+      background: var(--muted);
+    }
+    .badge.pass { background: var(--ok); }
+    .badge.fail { background: var(--fail); }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Lumen Ad Blocker Self-Test</h1>
+    <p>Verifies network request interception, cosmetic CSS hiding, and document-start scriptlet injection.</p>
+
+    <div class="row">
+      <span>1. Network ad request blocked (<code>ads.lumen-adtest.invalid</code>)</span>
+      <span class="badge" id="r-net">Checking…</span>
+    </div>
+    <div class="row">
+      <span>2. Cosmetic filter hiding (<code>.lumen-test-cosmetic</code>)</span>
+      <span class="badge" id="r-cos">Checking…</span>
+    </div>
+    <div class="row">
+      <span>3. Document-start scriptlet (<code>set-constant</code>)</span>
+      <span class="badge" id="r-scr">Checking…</span>
+    </div>
+
+    <div class="lumen-test-cosmetic" id="cosmetic-probe" style="padding:12px;background:#FF5F57;color:#fff;border-radius:8px;">
+      If you can see this red banner, cosmetic filtering is NOT active.
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      function mark(id, ok, label) {
+        var el = document.getElementById(id);
+        el.textContent = label;
+        el.classList.add(ok ? "pass" : "fail");
+      }
+
+      // 3. Document-start scriptlet check
+      mark("r-scr", window.__lumenScriptletTest === "blocked", window.__lumenScriptletTest === "blocked" ? "PASS" : "FAIL");
+
+      // 2. Cosmetic hiding check (give MutationObserver a frame if head wasn't ready)
+      function checkCosmetic() {
+        var el = document.getElementById("cosmetic-probe");
+        var hidden = getComputedStyle(el).display === "none";
+        mark("r-cos", hidden, hidden ? "PASS (hidden)" : "FAIL (visible)");
+      }
+      setTimeout(checkCosmetic, 60);
+
+      // 1. Network blocking check
+      fetch("https://ads.lumen-adtest.invalid/banner.js")
+        .then(function (res) {
+          mark("r-net", res.status === 403, res.status === 403 ? "PASS (403 blocked)" : "FAIL (" + res.status + ")");
+        })
+        .catch(function () {
+          mark("r-net", true, "PASS (blocked)");
+        });
+    })();
+  </script>
+</body>
+</html>

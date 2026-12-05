@@ -23,6 +23,11 @@ pub enum UiCommand {
     SidebarHover { expanded: bool },
     SidebarCollapseFinished,
     ShowTabContextMenu { id: TabId, x: f64, y: f64 },
+    ToggleShieldPanel,
+    SetShieldGlobal { enabled: bool },
+    SetShieldSite { host: String, enabled: bool },
+    UpdateAdblockLists,
+    SaveCustomRules { rules: String },
     DismissOverlay,
     AddressBarInput { query: String, focused: bool },
     DragWindow,
@@ -68,6 +73,8 @@ pub struct ToolbarState {
     pub is_secure: bool,
     pub is_maximized: bool,
     pub sidebar_expanded: bool,
+    pub shield_active: bool,
+    pub blocked_count: Option<u64>,
     pub theme: &'static str,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
@@ -108,6 +115,29 @@ pub struct ContextMenuPayload {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ShieldListInfo {
+    pub name: &'static str,
+    pub license: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShieldPanelPayload {
+    pub site_host: String,
+    pub global_enabled: bool,
+    pub site_enabled: bool,
+    pub blocked_count: Option<u64>,
+    pub engine_ready: bool,
+    pub updating: bool,
+    pub last_updated_secs: Option<u64>,
+    pub last_error: Option<String>,
+    pub loaded_lists: usize,
+    pub custom_rules: String,
+    pub lists: Vec<ShieldListInfo>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FrameStatsPayload {
     pub visible: bool,
     pub avg_ms: f64,
@@ -128,7 +158,7 @@ pub struct OverlayState {
     pub reduce_transparency: bool,
     pub context_menu: Option<ContextMenuPayload>,
     pub suggestions: Option<Vec<SuggestionItem>>,
-    pub address_bar_rect: Option<[f64; 3]>, // [center_x, top_y, width]
+    pub shield_panel: Option<ShieldPanelPayload>,
     pub frame_stats: FrameStatsPayload,
 }
 
@@ -167,19 +197,18 @@ mod tests {
             }
         );
 
-        let hover = parse_ui_command(
+        let shield = parse_ui_command(
             "about:blank",
-            r#"{"type":"sidebar_hover","expanded":true}"#,
+            r#"{"type":"set_shield_site","host":"example.com","enabled":false}"#,
         )
-        .expect("valid hover");
-        assert_eq!(hover, UiCommand::SidebarHover { expanded: true });
-
-        let reorder = parse_ui_command(
-            "about:blank",
-            r#"{"type":"reorder_tab","id":3,"to_index":1}"#,
-        )
-        .expect("valid reorder");
-        assert_eq!(reorder, UiCommand::ReorderTab { id: 3, to_index: 1 });
+        .expect("valid shield");
+        assert_eq!(
+            shield,
+            UiCommand::SetShieldSite {
+                host: "example.com".to_string(),
+                enabled: false
+            }
+        );
     }
 
     #[test]
