@@ -30,6 +30,21 @@
         --shadow: 0 2px 8px rgba(0, 0, 0, 0.30), 0 0 0 1px rgba(255, 255, 255, 0.08);
       }
     }
+    html[data-private="true"] {
+      color-scheme: dark;
+      --bg: #1A1D46;
+      --surface: #3B3B5E;
+      --subtle: rgba(213, 176, 176, 0.16);
+      --text: #F4F0EB;
+      --muted: #D5B0B0;
+      --accent: #D5B0B0;
+      --danger: #D5B0B0;
+      --sep: rgba(213, 176, 176, 0.22);
+      --shadow: 0 4px 14px rgba(10, 12, 32, 0.48), 0 0 0 1px rgba(213, 176, 176, 0.22);
+    }
+    html[data-private="true"] .btn {
+      color: #1A1D46;
+    }
     * { box-sizing: border-box; }
     body {
       margin: 0;

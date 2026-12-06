@@ -33,6 +33,41 @@
       --panel: #2C2C2E;
     }
 
+    html[data-private="true"] {
+      --panel: rgba(59, 59, 94, 0.96);
+      --surface-subtle: rgba(213, 176, 176, 0.16);
+      --text: #F4F0EB;
+      --muted: #D5B0B0;
+      --accent: #D5B0B0;
+      --separator: rgba(213, 176, 176, 0.22);
+      --shadow-panel: 0 12px 34px rgba(10, 12, 32, 0.62), 0 0 0 1px rgba(213, 176, 176, 0.26);
+    }
+
+    html[data-private="true"].reduce-transparency {
+      --panel: #3B3B5E;
+    }
+
+    html[data-private="true"] #profile-wheel {
+      background: rgba(26, 29, 70, 0.62);
+    }
+
+    html[data-private="true"] #profile-transition {
+      background: rgba(26, 29, 70, 0.84);
+    }
+
+    html[data-private="true"] .menu-item:hover:not(:disabled),
+    html[data-private="true"] .sp-btn.primary {
+      color: #1A1D46;
+    }
+
+    html[data-private="true"] .toggle::after {
+      background: #F4F0EB;
+    }
+
+    html[data-private="true"] .toggle.on::after {
+      background: #1A1D46;
+    }
+
     * {
       box-sizing: border-box;
       user-select: none;
@@ -1935,6 +1970,7 @@
 
       window.__lumenApplyOverlay = function (state) {
         document.documentElement.setAttribute("data-theme", state.theme);
+        document.documentElement.setAttribute("data-private", state.isPrivate ? "true" : "false");
         document.documentElement.classList.toggle("reduce-motion", Boolean(state.reduceMotion));
         document.documentElement.classList.toggle("reduce-transparency", Boolean(state.reduceTransparency));
 

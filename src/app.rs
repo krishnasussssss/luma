@@ -454,7 +454,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let window = window_builder.build(&event_loop)?;
     let mut os_theme = window.theme();
-    let mut current_theme = resolve_theme(os_theme, &settings.theme);
+    let mut current_theme = resolve_effective_theme(os_theme, &settings.theme, effective_private);
     let accessibility = resolve_accessibility(platform.as_ref(), &settings);
     platform.configure_window(&window, current_theme, accessibility.reduce_transparency);
 
@@ -584,7 +584,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ..
             } => {
                 os_theme = new_theme;
-                current_theme = resolve_theme(os_theme, &env.settings.theme);
+                current_theme = resolve_effective_theme(os_theme, &env.settings.theme, env.is_effective_private());
                 let acc = resolve_accessibility(platform.as_ref(), &env.settings);
                 platform.update_window_theme(&window, current_theme, acc.reduce_transparency);
                 #[cfg(target_os = "windows")]
@@ -1168,7 +1168,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     env.block_popups
                         .store(new_settings.block_popups, Ordering::Relaxed);
                     env.settings = new_settings;
-                    current_theme = resolve_theme(os_theme, &env.settings.theme);
+                    current_theme = resolve_effective_theme(os_theme, &env.settings.theme, env.is_effective_private());
                     let acc = resolve_accessibility(platform.as_ref(), &env.settings);
                     platform.update_window_theme(&window, current_theme, acc.reduce_transparency);
                     #[cfg(target_os = "windows")]
@@ -2838,7 +2838,7 @@ fn switch_active_profile(
 
     env.active_profile_id = target_id.to_string();
 
-    *current_theme = resolve_theme(os_theme, &env.settings.theme);
+    *current_theme = resolve_effective_theme(os_theme, &env.settings.theme, env.is_effective_private());
     let acc = resolve_accessibility(platform, &env.settings);
     platform.update_window_theme(window, *current_theme, acc.reduce_transparency);
 
@@ -3158,6 +3158,7 @@ fn create_page_webview(
     let perm_proxy = env.proxy.clone();
     let blk_proxy = env.proxy.clone();
     let proto_storage = Arc::clone(&env.storage);
+    let proto_is_private = env.is_effective_private();
     let proto_profiles = Arc::clone(&env.profiles);
     let proto_proxy = env.proxy.clone();
     let pid_load = env.active_profile_id.clone();
@@ -3185,7 +3186,7 @@ fn create_page_webview(
 
     let webview = builder
         .with_custom_protocol("lumen".into(), move |_id, req| {
-            serve_internal_page(req, &proto_storage, &proto_profiles, &proto_proxy)
+            serve_internal_page(req, &proto_storage, proto_is_private, &proto_profiles, &proto_proxy)
         })
         .with_url(initial_url)
         .with_navigation_handler(|target_url| {
@@ -3297,6 +3298,7 @@ fn create_page_webview(
 fn serve_internal_page(
     req: Request<Vec<u8>>,
     storage: &StorageService,
+    is_private: bool,
     profiles: &Arc<Mutex<ProfileManager>>,
     proxy: &EventLoopProxy<AppEvent>,
 ) -> Response<Cow<'static, [u8]>> {
@@ -3480,18 +3482,27 @@ fn serve_internal_page(
         );
     }
 
-    let body: &'static [u8] = match path {
-        "/newtab" | "/" | "" => NEWTAB_HTML.as_bytes(),
-        "/adblock-test" => ADBLOCK_TEST_HTML.as_bytes(),
-        "/settings" => SETTINGS_HTML.as_bytes(),
-        "/history" => HISTORY_HTML.as_bytes(),
-        _ => b"<!DOCTYPE html><html><body><h2>404 - Page Not Found</h2></body></html>",
+    let html = match path {
+        "/newtab" | "/" | "" => NEWTAB_HTML,
+        "/adblock-test" => ADBLOCK_TEST_HTML,
+        "/settings" => SETTINGS_HTML,
+        "/history" => HISTORY_HTML,
+        _ => "<!DOCTYPE html><html><body><h2>404 - Page Not Found</h2></body></html>",
+    };
+
+    let body: Cow<'static, [u8]> = if is_private {
+        Cow::Owned(
+            html.replacen("<html lang=\"en\">", "<html lang=\"en\" data-private=\"true\">", 1)
+                .into_bytes(),
+        )
+    } else {
+        Cow::Borrowed(html.as_bytes())
     };
 
     Response::builder()
         .status(200)
         .header(CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"))
-        .body(Cow::Borrowed(body))
+        .body(body)
         .expect("valid internal response")
 }
 
@@ -3750,6 +3761,7 @@ fn push_sidebar_state(
         tabs: snapshots,
         expanded: ui_state.is_sidebar_expanded(tabs),
         can_reopen_closed: tabs.can_reopen_closed(),
+        is_private: env.is_effective_private(),
         theme: theme_str(theme),
         reduce_motion: acc.reduce_motion,
         reduce_transparency: acc.reduce_transparency,
@@ -3859,6 +3871,7 @@ fn push_overlay_state(
     };
 
     let state = OverlayState {
+        is_private: env.is_effective_private(),
         theme: theme_str(theme),
         reduce_motion: acc.reduce_motion,
         reduce_transparency: acc.reduce_transparency,
@@ -4089,6 +4102,14 @@ fn resolve_theme(os_theme: Theme, pref: &ThemePreference) -> Theme {
     }
 }
 
+fn resolve_effective_theme(os_theme: Theme, pref: &ThemePreference, is_private: bool) -> Theme {
+    if is_private {
+        Theme::Dark
+    } else {
+        resolve_theme(os_theme, pref)
+    }
+}
+
 fn resolve_accessibility(
     platform: &dyn PlatformBackend,
     settings: &BrowserSettings,
@@ -4220,5 +4241,17 @@ mod tests {
     #[test]
     fn suggestions_agent_builds_with_native_tls() {
         let _agent = build_suggestions_agent();
+    }
+
+    #[test]
+    fn private_theme_only_activates_in_private_mode() {
+        assert_eq!(
+            resolve_effective_theme(Theme::Light, &ThemePreference::Light, true),
+            Theme::Dark
+        );
+        assert_eq!(
+            resolve_effective_theme(Theme::Light, &ThemePreference::Light, false),
+            Theme::Light
+        );
     }
 }

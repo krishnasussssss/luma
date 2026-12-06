@@ -35,6 +35,25 @@
       --shadow-focus: 0 0 0 3px rgba(10, 132, 255, 0.35), 0 1px 3px rgba(0, 0, 0, 0.3);
     }
 
+    html[data-private="true"] {
+      --bg-window: #1A1D46;
+      --bg-chrome: #1A1D46;
+      --surface: #3B3B5E;
+      --surface-subtle: rgba(213, 176, 176, 0.16);
+      --text: #F4F0EB;
+      --muted: #D5B0B0;
+      --accent: #D5B0B0;
+      --separator: rgba(213, 176, 176, 0.22);
+      --shadow-field: 0 1px 2px rgba(10, 12, 32, 0.45), 0 0 0 1px rgba(213, 176, 176, 0.24);
+      --shadow-focus: 0 0 0 3px rgba(213, 176, 176, 0.34), 0 1px 3px rgba(10, 12, 32, 0.45);
+    }
+
+    html[data-private="true"] .pill-badge.private {
+      color: #F4F0EB;
+      border-color: rgba(213, 176, 176, 0.48);
+      background: #3B3B5E;
+    }
+
     * {
       box-sizing: border-box;
       user-select: none;
@@ -638,6 +657,7 @@
 
       window.__lumenApplyToolbar = function (state) {
         document.documentElement.setAttribute("data-theme", state.theme);
+        document.documentElement.setAttribute("data-private", state.isPrivate ? "true" : "false");
         document.documentElement.classList.toggle("reduce-motion", Boolean(state.reduceMotion));
         document.documentElement.classList.toggle("reduce-transparency", Boolean(state.reduceTransparency));
 

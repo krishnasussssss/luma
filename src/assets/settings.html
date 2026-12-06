@@ -35,6 +35,25 @@
         --shadow-menu: 0 14px 36px rgba(0, 0, 0, 0.50), 0 0 0 1px rgba(255, 255, 255, 0.12);
       }
     }
+    html[data-private="true"] {
+      color-scheme: dark;
+      --bg: #1A1D46;
+      --surface: #3B3B5E;
+      --surface-menu: rgba(59, 59, 94, 0.98);
+      --subtle: rgba(213, 176, 176, 0.16);
+      --text: #F4F0EB;
+      --muted: #D5B0B0;
+      --accent: #D5B0B0;
+      --danger: #D5B0B0;
+      --sep: rgba(213, 176, 176, 0.22);
+      --shadow: 0 4px 14px rgba(10, 12, 32, 0.48), 0 0 0 1px rgba(213, 176, 176, 0.22);
+      --shadow-menu: 0 14px 36px rgba(10, 12, 32, 0.62), 0 0 0 1px rgba(213, 176, 176, 0.26);
+    }
+    html[data-private="true"] .btn.primary,
+    html[data-private="true"] .btn.danger,
+    html[data-private="true"] .toast {
+      color: #1A1D46;
+    }
     * { box-sizing: border-box; }
     body {
       margin: 0;

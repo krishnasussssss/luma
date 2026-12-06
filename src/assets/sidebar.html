@@ -36,6 +36,20 @@
       --shadow-drawer: 10px 0 28px rgba(0, 0, 0, 0.38);
     }
 
+    html[data-private="true"] {
+      --bg-window: #1A1D46;
+      --bg-chrome: #1A1D46;
+      --surface: #3B3B5E;
+      --surface-subtle: rgba(213, 176, 176, 0.14);
+      --surface-hover: rgba(213, 176, 176, 0.22);
+      --text: #F4F0EB;
+      --muted: #D5B0B0;
+      --accent: #D5B0B0;
+      --separator: rgba(213, 176, 176, 0.22);
+      --shadow-active: 0 1px 3px rgba(10, 12, 32, 0.45), 0 0 0 1px rgba(213, 176, 176, 0.28);
+      --shadow-drawer: 10px 0 28px rgba(10, 12, 32, 0.62);
+    }
+
     * {
       box-sizing: border-box;
       user-select: none;
@@ -1004,6 +1018,7 @@
         currentState = state;
 
         document.documentElement.setAttribute("data-theme", state.theme);
+        document.documentElement.setAttribute("data-private", state.isPrivate ? "true" : "false");
         document.documentElement.classList.toggle("reduce-motion", Boolean(state.reduceMotion));
         document.documentElement.classList.toggle("reduce-transparency", Boolean(state.reduceTransparency));
 

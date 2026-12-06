@@ -129,6 +129,7 @@ pub struct SidebarState {
     pub tabs: Vec<TabSnapshot>,
     pub expanded: bool,
     pub can_reopen_closed: bool,
+    pub is_private: bool,
     pub theme: &'static str,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
@@ -210,6 +211,7 @@ pub struct FrameStatsPayload {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OverlayState {
+    pub is_private: bool,
     pub theme: &'static str,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
