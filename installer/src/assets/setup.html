@@ -1,0 +1,857 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none';" />
+  <title>Lumen Setup</title>
+  <style>
+    :root {
+      --bg: #070709;
+      --surface: #111114;
+      --surface-elev: #18181D;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #F4F0EB;
+      --muted: #8C8C94;
+      --accent: #F4F0EB;
+      --spring: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      font-size: 13px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .shell {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      background: radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.04), transparent 55%), var(--bg);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    /* Custom frameless header */
+    .topbar {
+      height: 44px;
+      padding: 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+      flex-shrink: 0;
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .traffic-lights {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .tl {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      border: none;
+      padding: 0;
+      cursor: pointer;
+      transition: transform 140ms var(--spring), opacity 140ms ease;
+    }
+    .tl:active { transform: scale(0.88); }
+    .tl.close { background: #FF5F57; }
+    .tl.min { background: #FEBC2E; }
+
+    .brand-mark {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    .brand-mark img {
+      width: 18px;
+      height: 18px;
+      border-radius: 4px;
+    }
+
+    .status-pill {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      height: 24px;
+      padding: 0 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .status-pill.visible { display: inline-flex; }
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #30D158;
+    }
+
+    /* Main content stage */
+    .main {
+      flex: 1 1 auto;
+      padding: 20px 32px 22px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      min-height: 0;
+    }
+
+    /* Editorial rule header inspired by reference video */
+    .editorial-head {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      margin: 0 auto 14px;
+      width: 100%;
+      max-width: 620px;
+    }
+
+    .editorial-line {
+      flex: 1 1 0;
+      height: 1px;
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.24), transparent);
+    }
+
+    .editorial-title {
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: 13px;
+      letter-spacing: 0.22em;
+      text-transform: uppercase;
+      color: #D4D0C8;
+      white-space: nowrap;
+    }
+
+    /* 3D Accordion Book-Spine Search Engine Shelf */
+    .shelf-wrap {
+      perspective: 1150px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 244px;
+      margin-bottom: 14px;
+    }
+
+    .shelf {
+      display: flex;
+      align-items: stretch;
+      justify-content: center;
+      gap: 10px;
+      height: 236px;
+      width: 100%;
+      max-width: 620px;
+      transform-style: preserve-3d;
+    }
+
+    .book {
+      position: relative;
+      flex: 0 0 46px;
+      height: 100%;
+      border-radius: 5px;
+      cursor: pointer;
+      overflow: hidden;
+      transform-style: preserve-3d;
+      transform: translate3d(0, 0, 0) rotateY(-12deg) scale(0.96);
+      opacity: 0.88;
+      box-shadow: -6px 12px 26px rgba(0, 0, 0, 0.65), inset 1px 0 0 rgba(255, 255, 255, 0.16);
+      transition:
+        flex-basis 340ms var(--spring),
+        transform 340ms var(--spring),
+        opacity 220ms ease,
+        box-shadow 340ms var(--spring);
+      will-change: flex-basis, transform, opacity;
+      border: 1px solid rgba(255, 255, 255, 0.10);
+    }
+
+    .book:hover:not(.selected) {
+      opacity: 1;
+      transform: translate3d(0, -4px, 8px) rotateY(-6deg) scale(0.98);
+    }
+
+    .book.selected {
+      flex: 0 0 210px;
+      opacity: 1;
+      transform: translate3d(0, 0, 26px) rotateY(0deg) scale(1);
+      box-shadow: 0 20px 44px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.28);
+      cursor: default;
+    }
+
+    /* Spine face (visible when collapsed) */
+    .book-spine {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: 16px 0;
+      transition: opacity 170ms ease;
+    }
+
+    .book.selected .book-spine {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .spine-title {
+      writing-mode: vertical-rl;
+      text-orientation: mixed;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      white-space: nowrap;
+    }
+
+    .spine-index {
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      opacity: 0.65;
+    }
+
+    /* Expanded editorial cover (visible when selected) */
+    .book-cover {
+      position: absolute;
+      inset: 0;
+      padding: 18px 18px 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      opacity: 0;
+      transform: translateX(10px);
+      transition: opacity 240ms var(--spring) 70ms, transform 280ms var(--spring) 50ms;
+      pointer-events: none;
+    }
+
+    .book.selected .book-cover {
+      opacity: 1;
+      transform: translateX(0);
+      pointer-events: auto;
+    }
+
+    .cover-kicker {
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      opacity: 0.72;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .cover-check {
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      border: 1px solid currentColor;
+      opacity: 0.85;
+    }
+
+    .cover-center {
+      margin: auto 0;
+    }
+
+    .cover-name {
+      font-size: 23px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      line-height: 1.08;
+    }
+
+    .cover-prism {
+      width: 68px;
+      height: 68px;
+      border-radius: 16px;
+      margin-bottom: 12px;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.18);
+    }
+
+    .cover-desc {
+      margin-top: 8px;
+      font-size: 11.5px;
+      line-height: 1.45;
+      opacity: 0.82;
+    }
+
+    .cover-foot {
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      opacity: 0.7;
+      border-top: 1px solid currentColor;
+      padding-top: 8px;
+    }
+
+    /* Curated volume palettes directly inspired by the video */
+    .book[data-engine="duck_duck_go"] {
+      background: linear-gradient(160deg, #D95333, #A9341B);
+      color: #160A06;
+    }
+    .book[data-engine="google"] {
+      background: linear-gradient(165deg, #F6F3EE, #E5E0D8);
+      color: #161618;
+    }
+    .book[data-engine="brave"] {
+      background: linear-gradient(160deg, #242429, #121215);
+      color: #F4F0EB;
+    }
+    .book[data-engine="brave"] .cover-check {
+      color: #FF6B3D;
+      border-color: rgba(255, 107, 61, 0.6);
+    }
+    .book[data-engine="bing"] {
+      background: linear-gradient(165deg, #EAEBEF, #D0D2D9);
+      color: #16161A;
+    }
+    .book[data-engine="bing"] .cover-prism {
+      background: linear-gradient(135deg, #6EE7F9 0%, #8B5CF6 48%, #FB7185 100%);
+    }
+
+    /* Options stack */
+    .options {
+      width: 100%;
+      max-width: 620px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .opt-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .opt-label-col {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .opt-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .opt-sub {
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .path-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 1 1 auto;
+      min-width: 0;
+      max-width: 410px;
+    }
+
+    .path-input {
+      flex: 1 1 auto;
+      min-width: 0;
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: #0A0A0C;
+      color: var(--text);
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 11.5px;
+      outline: none;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+
+    .path-input:focus {
+      border-color: rgba(244, 240, 235, 0.45);
+    }
+
+    .btn-ghost {
+      height: 30px;
+      padding: 0 12px;
+      border-radius: 7px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-elev);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 120ms ease, transform 120ms var(--spring);
+      white-space: nowrap;
+    }
+    .btn-ghost:hover { background: rgba(255, 255, 255, 0.10); }
+    .btn-ghost:active { transform: scale(0.97); }
+    .btn-ghost.danger { color: #FF6B63; border-color: rgba(255, 95, 87, 0.35); }
+    .btn-ghost.danger:hover { background: rgba(255, 95, 87, 0.14); }
+
+    /* Switch toggle */
+    .switch {
+      position: relative;
+      width: 38px;
+      height: 22px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: #232329;
+      cursor: pointer;
+      padding: 0;
+      flex-shrink: 0;
+      transition: background-color 160ms ease, border-color 160ms ease;
+    }
+    .switch.on {
+      background: #F4F0EB;
+      border-color: #F4F0EB;
+    }
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #8C8C94;
+      transition: transform 180ms var(--spring), background-color 160ms ease;
+    }
+    .switch.on::after {
+      transform: translateX(16px);
+      background: #09090B;
+    }
+
+    /* Footer actions */
+    .footer {
+      width: 100%;
+      max-width: 620px;
+      margin: 12px auto 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .footer-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .btn-primary {
+      height: 36px;
+      padding: 0 22px;
+      border-radius: 9px;
+      border: none;
+      background: #F4F0EB;
+      color: #09090B;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      cursor: pointer;
+      transition: transform 140ms var(--spring), opacity 140ms ease;
+    }
+    .btn-primary:hover { opacity: 0.92; }
+    .btn-primary:active { transform: scale(0.97); }
+    .btn-primary:disabled { opacity: 0.45; cursor: default; }
+
+    /* Progress & Done view */
+    .progress-box {
+      display: none;
+      width: 100%;
+      max-width: 620px;
+      margin: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 26px 24px;
+      text-align: center;
+    }
+    .progress-box.open { display: block; }
+    .main.busy .config-view { display: none; }
+
+    .prog-title {
+      font-size: 18px;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    .prog-sub {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-bottom: 18px;
+      word-break: break-word;
+    }
+    .prog-track {
+      width: 100%;
+      height: 5px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+      margin-bottom: 18px;
+    }
+    .prog-fill {
+      width: 100%;
+      height: 100%;
+      background: linear-gradient(90deg, #D5B0B0, #F4F0EB);
+      transform-origin: left center;
+      transform: scaleX(0.08);
+      transition: transform 260ms var(--spring);
+    }
+
+    .done-actions {
+      display: none;
+      justify-content: center;
+      gap: 10px;
+    }
+    .done-actions.open { display: flex; }
+
+    .err-banner {
+      display: none;
+      margin-top: 8px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      background: rgba(255, 95, 87, 0.12);
+      border: 1px solid rgba(255, 95, 87, 0.35);
+      color: #FF8A84;
+      font-size: 12px;
+    }
+    .err-banner.open { display: block; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar" data-drag="true">
+      <div class="topbar-left" data-drag="true">
+        <div class="traffic-lights">
+          <button class="tl close" id="btn-close" title="Close"></button>
+          <button class="tl min" id="btn-min" title="Minimize"></button>
+        </div>
+        <div class="brand-mark" data-drag="true">
+          <img src="/icon.png" alt="" />
+          <span>Lumen Setup · v0.2.0</span>
+        </div>
+      </div>
+      <div class="status-pill" id="installed-pill">
+        <span class="status-dot"></span>
+        <span>Installed</span>
+      </div>
+    </header>
+
+    <main class="main" id="main-area">
+      <div class="config-view">
+        <div class="editorial-head">
+          <span class="editorial-line"></span>
+          <span class="editorial-title">Default Search Engine</span>
+          <span class="editorial-line"></span>
+        </div>
+
+        <div class="shelf-wrap">
+          <div class="shelf" id="shelf">
+            <div class="book selected" data-engine="duck_duck_go" tabindex="0">
+              <div class="book-spine">
+                <span class="spine-index">01</span>
+                <span class="spine-title">DuckDuckGo</span>
+              </div>
+              <div class="book-cover">
+                <div class="cover-kicker">
+                  <span>VOL. 01</span>
+                  <span class="cover-check">Selected</span>
+                </div>
+                <div class="cover-center">
+                  <div class="cover-name">Duck<br/>Duck<br/>Go</div>
+                  <div class="cover-desc">Zero tracking, clean answers, and instant !bang shortcuts.</div>
+                </div>
+                <div class="cover-foot">Privacy First</div>
+              </div>
+            </div>
+
+            <div class="book" data-engine="google" tabindex="0">
+              <div class="book-spine">
+                <span class="spine-index">02</span>
+                <span class="spine-title">Google</span>
+              </div>
+              <div class="book-cover">
+                <div class="cover-kicker">
+                  <span>VOL. 02</span>
+                  <span class="cover-check">Selected</span>
+                </div>
+                <div class="cover-center">
+                  <div class="cover-name">Google</div>
+                  <div class="cover-desc">Full web index, knowledge cards, and fast query completion.</div>
+                </div>
+                <div class="cover-foot">Global Index</div>
+              </div>
+            </div>
+
+            <div class="book" data-engine="brave" tabindex="0">
+              <div class="book-spine">
+                <span class="spine-index">03</span>
+                <span class="spine-title">Brave Search</span>
+              </div>
+              <div class="book-cover">
+                <div class="cover-kicker">
+                  <span>VOL. 03</span>
+                  <span class="cover-check">Selected</span>
+                </div>
+                <div class="cover-center">
+                  <div class="cover-name">Brave<br/>Search</div>
+                  <div class="cover-desc">Independent web index built without profiling or ad tracking.</div>
+                </div>
+                <div class="cover-foot">Independent</div>
+              </div>
+            </div>
+
+            <div class="book" data-engine="bing" tabindex="0">
+              <div class="book-spine">
+                <span class="spine-index">04</span>
+                <span class="spine-title">Bing</span>
+              </div>
+              <div class="book-cover">
+                <div class="cover-kicker">
+                  <span>VOL. 04</span>
+                  <span class="cover-check">Selected</span>
+                </div>
+                <div class="cover-center">
+                  <div class="cover-prism" aria-hidden="true"></div>
+                  <div class="cover-name">Bing</div>
+                  <div class="cover-desc">Visual search cards and rich multimedia discovery.</div>
+                </div>
+                <div class="cover-foot">Visual Index</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="options">
+          <div class="opt-card">
+            <div class="opt-label-col">
+              <span class="opt-title">Install Folder</span>
+              <span class="opt-sub">Where browser files will be saved</span>
+            </div>
+            <div class="path-row">
+              <input class="path-input" id="install-dir" type="text" spellcheck="false" />
+              <button class="btn-ghost" id="btn-browse" type="button">Browse…</button>
+            </div>
+          </div>
+
+          <div class="opt-card">
+            <div class="opt-label-col">
+              <span class="opt-title">Set Lumen as Default Browser</span>
+              <span class="opt-sub">Registers Lumen for web links and opens Windows Default Apps</span>
+            </div>
+            <button class="switch on" id="sw-default-browser" type="button" role="switch" aria-checked="true"></button>
+          </div>
+        </div>
+
+        <div class="err-banner" id="err-banner"></div>
+
+        <footer class="footer">
+          <div class="footer-left">
+            <button class="btn-ghost danger" id="btn-uninstall" type="button" style="display:none;">Uninstall</button>
+          </div>
+          <button class="btn-primary" id="btn-install" type="button">Install Lumen</button>
+        </footer>
+      </div>
+
+      <div class="progress-box" id="progress-box">
+        <div class="prog-title" id="prog-title">Installing Lumen…</div>
+        <div class="prog-sub" id="prog-sub">Extracting compressed binary and configuring shortcuts</div>
+        <div class="prog-track">
+          <div class="prog-fill" id="prog-fill"></div>
+        </div>
+        <div class="done-actions" id="done-actions">
+          <button class="btn-ghost" id="btn-finish-close" type="button">Close</button>
+          <button class="btn-primary" id="btn-launch" type="button">Launch Lumen</button>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      const mainArea = document.getElementById("main-area");
+      const books = Array.from(document.querySelectorAll(".book"));
+      const installDirInput = document.getElementById("install-dir");
+      const btnBrowse = document.getElementById("btn-browse");
+      const swDefault = document.getElementById("sw-default-browser");
+      const btnInstall = document.getElementById("btn-install");
+      const btnUninstall = document.getElementById("btn-uninstall");
+      const installedPill = document.getElementById("installed-pill");
+      const errBanner = document.getElementById("err-banner");
+      const progressBox = document.getElementById("progress-box");
+      const progTitle = document.getElementById("prog-title");
+      const progSub = document.getElementById("prog-sub");
+      const progFill = document.getElementById("prog-fill");
+      const doneActions = document.getElementById("done-actions");
+
+      let selectedEngine = "duck_duck_go";
+      let setDefaultBrowser = true;
+      let installedExe = "";
+
+      function send(cmd) {
+        if (window.ipc && typeof window.ipc.postMessage === "function") {
+          window.ipc.postMessage(JSON.stringify(cmd));
+        }
+      }
+
+      function selectEngine(engine) {
+        selectedEngine = engine;
+        books.forEach((b) => b.classList.toggle("selected", b.dataset.engine === engine));
+      }
+
+      books.forEach((book) => {
+        book.addEventListener("click", () => selectEngine(book.dataset.engine));
+        book.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            selectEngine(book.dataset.engine);
+          }
+        });
+      });
+
+      document.getElementById("btn-close").addEventListener("click", () => send({ type: "close" }));
+      document.getElementById("btn-min").addEventListener("click", () => send({ type: "minimize" }));
+      document.querySelector(".topbar").addEventListener("mousedown", (e) => {
+        if (e.button === 0 && e.target.dataset && e.target.dataset.drag === "true") {
+          send({ type: "drag" });
+        }
+      });
+
+      btnBrowse.addEventListener("click", () => send({ type: "browse_folder", current: installDirInput.value }));
+
+      swDefault.addEventListener("click", () => {
+        setDefaultBrowser = !setDefaultBrowser;
+        swDefault.classList.toggle("on", setDefaultBrowser);
+        swDefault.setAttribute("aria-checked", setDefaultBrowser ? "true" : "false");
+      });
+
+      btnInstall.addEventListener("click", () => {
+        errBanner.classList.remove("open");
+        const dir = installDirInput.value.trim();
+        if (!dir) {
+          errBanner.textContent = "Please choose an install directory.";
+          errBanner.classList.add("open");
+          return;
+        }
+        mainArea.classList.add("busy");
+        progressBox.classList.add("open");
+        doneActions.classList.remove("open");
+        progTitle.textContent = "Installing Lumen…";
+        progSub.textContent = `Copying browser files to ${dir}`;
+        progFill.style.transform = "scaleX(0.35)";
+        send({
+          type: "install",
+          install_dir: dir,
+          search_engine: selectedEngine,
+          set_default_browser: setDefaultBrowser
+        });
+      });
+
+      btnUninstall.addEventListener("click", () => {
+        mainArea.classList.add("busy");
+        progressBox.classList.add("open");
+        doneActions.classList.remove("open");
+        progTitle.textContent = "Uninstalling Lumen…";
+        progSub.textContent = "Removing application files, shortcuts, and registry entries";
+        progFill.style.transform = "scaleX(0.45)";
+        send({ type: "uninstall" });
+      });
+
+      document.getElementById("btn-finish-close").addEventListener("click", () => send({ type: "close" }));
+      document.getElementById("btn-launch").addEventListener("click", () => {
+        send({ type: "launch", exe_path: installedExe });
+      });
+
+      window.__setupApplyState = function (st) {
+        if (st.installDir && !installDirInput.value) {
+          installDirInput.value = st.installDir;
+        }
+        if (st.searchEngine) {
+          selectEngine(st.searchEngine);
+        }
+        installedPill.classList.toggle("visible", Boolean(st.alreadyInstalled));
+        btnUninstall.style.display = st.alreadyInstalled ? "inline-flex" : "none";
+        btnInstall.textContent = st.alreadyInstalled ? "Update Lumen" : "Install Lumen";
+      };
+
+      window.__setupSetFolder = function (path) {
+        if (path) installDirInput.value = path;
+      };
+
+      window.__setupProgress = function (pct, message) {
+        const clamped = Math.max(0.05, Math.min(1, pct / 100));
+        progFill.style.transform = `scaleX(${clamped.toFixed(2)})`;
+        if (message) progSub.textContent = message;
+      };
+
+      window.__setupDone = function (res) {
+        if (!res.ok) {
+          mainArea.classList.remove("busy");
+          progressBox.classList.remove("open");
+          errBanner.textContent = res.error || "Installation failed.";
+          errBanner.classList.add("open");
+          return;
+        }
+        progFill.style.transform = "scaleX(1)";
+        if (res.uninstalled) {
+          progTitle.textContent = "Lumen Uninstalled";
+          progSub.textContent = "Application files and shortcuts were cleanly removed.";
+          document.getElementById("btn-launch").style.display = "none";
+        } else {
+          installedExe = res.exePath || "";
+          progTitle.textContent = "Lumen is Ready";
+          progSub.textContent = res.openedDefaultApps
+            ? `Installed to ${res.exePath}. Confirm Lumen in Windows Default Apps to finish.`
+            : `Installed cleanly to ${res.exePath}.`;
+          document.getElementById("btn-launch").style.display = "inline-block";
+        }
+        doneActions.classList.add("open");
+      };
+
+      send({ type: "ready" });
+    })();
+  </script>
+</body>
+</html>

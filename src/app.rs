@@ -453,6 +453,19 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             tabs.restore_session_tabs(&saved);
         }
     }
+    let startup_urls = collect_startup_urls();
+    if !startup_urls.is_empty() {
+        if tabs.tabs().len() == 1 && tabs.active_tab().is_new_tab() {
+            tabs = TabManager::new(startup_urls[0].clone());
+            for extra in startup_urls.iter().skip(1) {
+                let _ = tabs.new_tab(extra.clone(), true);
+            }
+        } else {
+            for u in startup_urls {
+                let _ = tabs.new_tab(u, true);
+            }
+        }
+    }
 
     let mut env = BrowserEnv {
         is_private,
@@ -4156,6 +4169,30 @@ fn build_suggestions_agent() -> ureq::Agent {
         .user_agent("Lumen/0.1")
         .build()
         .into()
+}
+
+fn collect_startup_urls() -> Vec<String> {
+    let mut out = Vec::new();
+    for arg in std::env::args().skip(1) {
+        if arg.starts_with('-') {
+            continue;
+        }
+        let lower = arg.to_ascii_lowercase();
+        if lower.starts_with("https://")
+            || lower.starts_with("http://")
+            || lower.starts_with("file://")
+        {
+            out.push(arg);
+        } else {
+            let p = PathBuf::from(&arg);
+            if p.is_file() {
+                if let Ok(url) = Url::from_file_path(&p) {
+                    out.push(url.to_string());
+                }
+            }
+        }
+    }
+    out
 }
 
 fn adblock_data_dir() -> PathBuf {
