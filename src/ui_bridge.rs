@@ -46,6 +46,11 @@ pub enum UiCommand {
     OpenPrivateWindow,
     OpenSettings,
     OpenHistory,
+    OpenTabShield { id: TabId },
+    OpenProfileWheel,
+    SwitchProfile { id: String },
+    CreateProfile { name: String, is_incognito: bool },
+    DeleteProfile { id: String },
     DismissOverlay,
     AddressBarInput { query: String, focused: bool },
     DragWindow,
@@ -77,6 +82,8 @@ pub struct TabSnapshot {
     pub is_playing_audio: bool,
     pub is_sleeping: bool,
     pub is_new_tab: bool,
+    pub blocked_count: u64,
+    pub shield_active: bool,
 }
 
 /// Complete toolbar UI snapshot sent from Rust to the top toolbar WebView.
@@ -100,6 +107,8 @@ pub struct ToolbarState {
     pub downloading_active: bool,
     pub is_private: bool,
     pub zoom_pct: u32,
+    pub profile_id: String,
+    pub profile_name: String,
     pub theme: &'static str,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
@@ -202,7 +211,30 @@ pub struct OverlayState {
     pub downloads_panel: Option<Vec<DownloadItem>>,
     pub find_bar: Option<FindBarPayload>,
     pub permission_prompt: Option<PermissionPromptPayload>,
+    pub profile_wheel: Option<ProfileWheelPayload>,
     pub frame_stats: FrameStatsPayload,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileCardPayload {
+    pub id: String,
+    pub name: String,
+    pub subtitle: String,
+    pub color_a: String,
+    pub color_b: String,
+    pub is_incognito: bool,
+    pub is_default: bool,
+    pub is_active: bool,
+    pub open_tabs: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileWheelPayload {
+    pub hold_mode: bool,
+    pub active_id: String,
+    pub profiles: Vec<ProfileCardPayload>,
 }
 
 /// Validates that an IPC message came from our trusted UI origin and parses it into `UiCommand`.

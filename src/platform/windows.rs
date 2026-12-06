@@ -16,11 +16,12 @@ use tao::window::{Theme, Window};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
     COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
-    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
-    COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
-    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
+    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP,
+    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_PERMISSION_KIND,
+    COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
+    COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
     COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
@@ -61,9 +62,9 @@ use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegG
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_0, VK_1, VK_9, VK_ADD, VK_B, VK_CONTROL, VK_D, VK_F, VK_F5, VK_H, VK_L,
-    VK_LEFT, VK_MENU, VK_N, VK_NUMPAD0, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PLUS, VK_P, VK_R,
-    VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_T, VK_TAB, VK_W,
+    GetAsyncKeyState, GetKeyState, VK_0, VK_1, VK_9, VK_ADD, VK_B, VK_CONTROL, VK_D, VK_F, VK_F5,
+    VK_G, VK_H, VK_L, VK_LEFT, VK_MENU, VK_N, VK_NUMPAD0, VK_OEM_COMMA, VK_OEM_MINUS,
+    VK_OEM_PLUS, VK_P, VK_R, VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_T, VK_TAB, VK_W,
 };
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -331,6 +332,10 @@ impl PlatformBackend for WindowsBackend {
         }
     }
 
+    fn is_key_down_g(&self) -> bool {
+        unsafe { GetAsyncKeyState(VK_G.0 as i32) < 0 }
+    }
+
     fn install_shortcuts(
         &self,
         webview: &WebView,
@@ -345,18 +350,34 @@ impl PlatformBackend for WindowsBackend {
             unsafe {
                 let mut kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
                 args.KeyEventKind(&mut kind)?;
+                let mut vk: u32 = 0;
+                args.VirtualKey(&mut vk)?;
+
+                if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP {
+                    if vk == VK_G.0 as u32 {
+                        cb(BrowserShortcut::GKeyUp);
+                    }
+                    return Ok(());
+                }
+
                 if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
                     && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
                 {
                     return Ok(());
                 }
 
-                let mut vk: u32 = 0;
-                args.VirtualKey(&mut vk)?;
-
                 let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                 let alt = GetKeyState(VK_MENU.0 as i32) < 0;
                 let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+
+                if !ctrl && !alt && !shift && vk == VK_G.0 as u32 {
+                    let mut pks = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                    let _ = args.PhysicalKeyStatus(&mut pks);
+                    cb(BrowserShortcut::GKeyDown {
+                        is_repeat: pks.WasKeyDown.as_bool(),
+                    });
+                    return Ok(());
+                }
 
                 let shortcut = if ctrl && !alt && !shift && vk == VK_L.0 as u32 {
                     Some(BrowserShortcut::FocusAddressBar)
@@ -372,6 +393,8 @@ impl PlatformBackend for WindowsBackend {
                     Some(BrowserShortcut::ReopenClosedTab)
                 } else if ctrl && !alt && shift && vk == VK_N.0 as u32 {
                     Some(BrowserShortcut::PrivateWindow)
+                } else if ctrl && !alt && shift && vk == VK_G.0 as u32 {
+                    Some(BrowserShortcut::ToggleProfileWheel)
                 } else if ctrl && !alt && !shift && vk == VK_D.0 as u32 {
                     Some(BrowserShortcut::BookmarkToggle)
                 } else if ctrl && !alt && shift && vk == VK_B.0 as u32 {

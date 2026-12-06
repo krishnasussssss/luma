@@ -173,23 +173,23 @@
       fill: none;
     }
 
-    .shield-btn {
-      width: auto;
-      min-width: 28px;
-      padding: 0 7px;
-      gap: 5px;
-      font-size: 11px;
-      font-weight: 600;
-      font-variant-numeric: tabular-nums;
+    .brand-idle {
+      border: none;
+      background: transparent;
       color: var(--muted);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      padding: 3px 6px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: color 120ms ease, background-color 120ms ease;
     }
 
-    .shield-btn.active {
-      color: var(--accent);
-    }
-
-    .shield-count:empty {
-      display: none;
+    .brand-idle:hover {
+      color: var(--text);
+      background: var(--surface-subtle);
     }
 
     .pill-badge {
@@ -479,13 +479,7 @@
         <svg viewBox="0 0 16 16"><path d="M8 2.5v7.5M5 7.5L8 10.5l3-3M3 12.75h10"/></svg>
         <span class="dl-dot" aria-hidden="true"></span>
       </button>
-      <button class="icon-btn shield-btn active" id="btn-shield" title="Lumen Shield" aria-label="Lumen Shield">
-        <svg viewBox="0 0 16 16"><path d="M8 2.2L13 4.2v3.7c0 3-2.1 5.1-5 6-2.9-.9-5-3-5-6V4.2L8 2.2z"/></svg>
-        <span class="shield-count" id="shield-count"></span>
-      </button>
-      <button class="icon-btn" id="btn-new-tab" title="New Tab (Ctrl+T)" aria-label="New Tab">
-        <svg viewBox="0 0 16 16"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>
-      </button>
+      <button class="brand-idle" id="brand-idle" title="Hold G or click to switch profiles">LUMEN</button>
     </div>
 
     <div id="loading-bar" aria-hidden="true"></div>
@@ -500,9 +494,7 @@
       const btnBack = document.getElementById("btn-back");
       const btnForward = document.getElementById("btn-forward");
       const btnReload = document.getElementById("btn-reload");
-      const btnShield = document.getElementById("btn-shield");
-      const shieldCount = document.getElementById("shield-count");
-      const btnNewTab = document.getElementById("btn-new-tab");
+      const brandIdle = document.getElementById("brand-idle");
       const btnBookmark = document.getElementById("btn-bookmark");
       const privatePill = document.getElementById("private-pill");
       const zoomPill = document.getElementById("zoom-pill");
@@ -556,8 +548,7 @@
       btnBack.addEventListener("click", () => send({ type: "back" }));
       btnForward.addEventListener("click", () => send({ type: "forward" }));
       btnReload.addEventListener("click", () => send({ type: "reload_or_stop" }));
-      btnShield.addEventListener("click", () => send({ type: "toggle_shield_panel" }));
-      btnNewTab.addEventListener("click", () => send({ type: "new_tab", url: null }));
+      brandIdle.addEventListener("click", () => send({ type: "open_profile_wheel" }));
       btnBookmark.addEventListener("click", () => send({ type: "toggle_bookmark" }));
       zoomPill.addEventListener("click", () => send({ type: "zoom_reset" }));
       btnDownloads.addEventListener("click", () => send({ type: "toggle_downloads_panel" }));
@@ -665,13 +656,6 @@
         svgLock.style.display = showLock ? "block" : "none";
         svgSearch.style.display = showLock ? "none" : "block";
         lockIcon.classList.toggle("secure", showLock && Boolean(state.isSecure));
-
-        btnShield.classList.toggle("active", Boolean(state.shieldActive));
-        if (typeof state.blockedCount === "number" && state.blockedCount > 0) {
-          shieldCount.textContent = String(state.blockedCount);
-        } else {
-          shieldCount.textContent = "";
-        }
 
         btnBookmark.classList.toggle("active", Boolean(state.isBookmarked));
         btnBookmark.style.display = state.isNewTab ? "none" : "inline-flex";

@@ -288,6 +288,40 @@
       color: var(--muted);
       font-size: 12.5px;
     }
+    .prof-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 16px;
+      border-top: 1px solid var(--sep);
+    }
+    .prof-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .prof-swatch {
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      font-size: 12px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+    .prof-badge {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(0, 122, 255, 0.14);
+      color: var(--accent);
+    }
     .toast {
       position: fixed;
       bottom: 20px;
@@ -310,6 +344,18 @@
   <div class="wrap">
     <h1>Settings</h1>
     <p class="sub">Preferences are saved locally in JSON and SQLite. Zero telemetry.</p>
+
+    <div class="card">
+      <div class="card-title">Profiles (Hold G anywhere for 3D Wheel)</div>
+      <div class="hist-controls">
+        <input id="p-name" type="text" placeholder="New profile name (e.g. Gaming, School)…" spellcheck="false" />
+        <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);white-space:nowrap;cursor:pointer;">
+          <input type="checkbox" id="p-incog" /> Private
+        </label>
+        <button class="btn primary" id="p-add">Create</button>
+      </div>
+      <div id="p-list"></div>
+    </div>
 
     <div class="card">
       <div class="card-title">Search &amp; Address Bar</div>
@@ -670,6 +716,92 @@
 
       load();
       loadHistory();
+      loadProfiles();
+
+      async function loadProfiles() {
+        const res = await fetch("/api/profiles");
+        const data = await res.json();
+        const pList = document.getElementById("p-list");
+        pList.replaceChildren();
+        (data.profiles || []).forEach((prof) => {
+          const row = document.createElement("div");
+          row.className = "prof-row";
+
+          const left = document.createElement("div");
+          left.className = "prof-left";
+          const sw = document.createElement("div");
+          sw.className = "prof-swatch";
+          sw.style.background = `linear-gradient(135deg, ${prof.colorA}, ${prof.colorB})`;
+          sw.textContent = (prof.name || "P").charAt(0).toUpperCase();
+
+          const info = document.createElement("div");
+          const nm = document.createElement("div");
+          nm.style.fontWeight = "500";
+          nm.textContent = prof.name;
+          const sub = document.createElement("div");
+          sub.className = "row-desc";
+          sub.textContent = prof.isIncognito ? "Private isolated session" : (prof.subtitle || "Isolated cookies & history");
+          info.appendChild(nm);
+          info.appendChild(sub);
+
+          left.appendChild(sw);
+          left.appendChild(info);
+
+          const right = document.createElement("div");
+          right.style.display = "flex";
+          right.style.alignItems = "center";
+          right.style.gap = "6px";
+
+          if (prof.id === data.activeId) {
+            const active = document.createElement("span");
+            active.className = "prof-badge";
+            active.textContent = "Active";
+            right.appendChild(active);
+          } else {
+            const swBtn = document.createElement("button");
+            swBtn.className = "btn";
+            swBtn.textContent = "Switch";
+            swBtn.addEventListener("click", async () => {
+              await fetch("/api/profiles/switch?id=" + encodeURIComponent(prof.id), { method: "POST" });
+              loadProfiles();
+            });
+            right.appendChild(swBtn);
+          }
+
+          if (!prof.isDefault) {
+            const delBtn = document.createElement("button");
+            delBtn.className = "hist-del";
+            delBtn.title = "Delete profile";
+            delBtn.textContent = "×";
+            delBtn.addEventListener("click", async () => {
+              await fetch("/api/profiles/delete?id=" + encodeURIComponent(prof.id), { method: "POST" });
+              loadProfiles();
+              showToast("Profile deleted");
+            });
+            right.appendChild(delBtn);
+          }
+
+          row.appendChild(left);
+          row.appendChild(right);
+          pList.appendChild(row);
+        });
+      }
+
+      document.getElementById("p-add").addEventListener("click", async () => {
+        const nameEl = document.getElementById("p-name");
+        const incogEl = document.getElementById("p-incog");
+        const name = nameEl.value.trim();
+        if (!name) return;
+        await fetch("/api/profiles", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, isIncognito: incogEl.checked })
+        });
+        nameEl.value = "";
+        incogEl.checked = false;
+        loadProfiles();
+        showToast("Profile created");
+      });
     })();
   </script>
 </body>

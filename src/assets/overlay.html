@@ -609,6 +609,235 @@
       background: var(--surface-subtle);
     }
 
+    /* 3D Drum / Bulge Profile Switcher Wheel (Hold G) */
+    #profile-wheel {
+      position: fixed;
+      inset: 0;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 18px;
+      padding: 24px;
+      background: rgba(242, 242, 246, 0.58);
+      backdrop-filter: blur(26px) saturate(1.25);
+      -webkit-backdrop-filter: blur(26px) saturate(1.25);
+      opacity: 0;
+      transition: opacity 180ms var(--spring);
+      z-index: 40;
+    }
+
+    html[data-theme="dark"] #profile-wheel {
+      background: rgba(14, 14, 18, 0.56);
+    }
+
+    #profile-wheel.open {
+      display: flex;
+      opacity: 1;
+    }
+
+    .pw-header {
+      text-align: center;
+      pointer-events: none;
+    }
+
+    .pw-eyebrow {
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    .pw-selected-name {
+      margin-top: 4px;
+      font-size: 22px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+
+    #pw-stage {
+      position: relative;
+      width: min(860px, 94vw);
+      height: 300px;
+      perspective: 1150px;
+      perspective-origin: 50% 50%;
+      transform-style: preserve-3d;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: grab;
+      touch-action: none;
+    }
+
+    #pw-stage:active {
+      cursor: grabbing;
+    }
+
+    .pw-card {
+      position: absolute;
+      width: 214px;
+      height: 274px;
+      border-radius: 22px;
+      padding: 18px;
+      color: #FFFFFF;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      box-shadow: 0 22px 48px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.30);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      transform-style: preserve-3d;
+      backface-visibility: hidden;
+      will-change: transform, opacity;
+      user-select: none;
+      overflow: hidden;
+      cursor: pointer;
+    }
+
+    .pw-card.is-center {
+      box-shadow: 0 26px 60px rgba(0, 0, 0, 0.44), 0 0 0 2px rgba(255, 255, 255, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.38);
+    }
+
+    .pw-card::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(circle at 22% 18%, rgba(255, 255, 255, 0.24), transparent 58%);
+      pointer-events: none;
+    }
+
+    .pw-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 600;
+      opacity: 0.92;
+    }
+
+    .pw-chip {
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.20);
+      backdrop-filter: blur(8px);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+
+    .pw-mono {
+      font-size: 58px;
+      font-weight: 700;
+      line-height: 1;
+      letter-spacing: -0.04em;
+      text-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+    }
+
+    .pw-bars {
+      display: flex;
+      align-items: flex-end;
+      gap: 4px;
+      height: 30px;
+      margin: 6px 0;
+      opacity: 0.85;
+    }
+
+    .pw-bars span {
+      flex: 1 1 0;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.65);
+    }
+
+    .pw-card-name {
+      font-size: 17px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .pw-card-sub {
+      font-size: 11.5px;
+      opacity: 0.82;
+      margin-top: 2px;
+    }
+
+    .pw-hint {
+      font-size: 11.5px;
+      color: var(--muted);
+      letter-spacing: 0.01em;
+    }
+
+    .pw-dock {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      padding: 5px;
+      border-radius: 14px;
+      background: var(--panel);
+      box-shadow: var(--shadow-panel);
+      backdrop-filter: blur(18px);
+    }
+
+    .pw-pill {
+      height: 28px;
+      padding: 0 11px;
+      border: none;
+      border-radius: 9px;
+      background: transparent;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: background-color 120ms ease, color 120ms ease, transform 120ms var(--spring);
+    }
+
+    .pw-pill:hover {
+      background: var(--surface-subtle);
+    }
+
+    .pw-pill.active {
+      background: #1D1D1F;
+      color: #FFFFFF;
+    }
+
+    html[data-theme="dark"] .pw-pill.active {
+      background: #FFFFFF;
+      color: #1D1D1F;
+    }
+
+    .pw-create-row {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 12px;
+      background: var(--panel);
+      box-shadow: var(--shadow-panel);
+    }
+
+    .pw-create-row.open {
+      display: flex;
+    }
+
+    .pw-create-row input[type="text"] {
+      height: 28px;
+      width: 190px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid var(--separator);
+      background: var(--surface-subtle);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12.5px;
+      outline: none;
+    }
+
     .hud-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -736,6 +965,23 @@
     <div class="hud-bars" id="hud-bars"></div>
   </div>
 
+  <section id="profile-wheel" aria-label="Profile Switcher">
+    <div class="pw-header">
+      <div class="pw-eyebrow">Profile Switcher</div>
+      <div class="pw-selected-name" id="pw-selected-name">Personal</div>
+    </div>
+    <div id="pw-stage"></div>
+    <div class="pw-hint" id="pw-hint">Release G or click to switch · Drag, scroll or use ← →</div>
+    <div class="pw-dock" id="pw-dock"></div>
+    <form class="pw-create-row" id="pw-create-form">
+      <input type="text" id="pw-new-name" placeholder="New profile name…" maxlength="28" spellcheck="false" />
+      <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--muted);cursor:pointer;">
+        <input type="checkbox" id="pw-new-incog" /> Private
+      </label>
+      <button type="submit" class="sp-btn primary" style="flex:0 0 auto;padding:0 12px;height:28px;">Create</button>
+    </form>
+  </section>
+
   <script>
     (function () {
       const backdrop = document.getElementById("backdrop");
@@ -770,11 +1016,31 @@
       const findInput = document.getElementById("find-input");
       const permPrompt = document.getElementById("perm-prompt");
       const permText = document.getElementById("perm-text");
+      const profileWheel = document.getElementById("profile-wheel");
+      const pwSelectedName = document.getElementById("pw-selected-name");
+      const pwStage = document.getElementById("pw-stage");
+      const pwHint = document.getElementById("pw-hint");
+      const pwDock = document.getElementById("pw-dock");
+      const pwCreateForm = document.getElementById("pw-create-form");
+      const pwNewName = document.getElementById("pw-new-name");
+      const pwNewIncog = document.getElementById("pw-new-incog");
 
       let currentShield = null;
       let currentPerm = null;
       let customDirty = false;
       let wasFindOpen = false;
+      let pwData = null;
+      let pwCards = [];
+      let pwPills = [];
+      let pwScroll = 0;
+      let pwTarget = 0;
+      let pwVel = 0;
+      let pwLastTs = 0;
+      let pwRaf = 0;
+      let pwDragging = false;
+      let pwDragMoved = false;
+      let pwLastX = 0;
+      let pwOpenFingerprint = "";
 
       function send(cmd) {
         if (window.ipc && typeof window.ipc.postMessage === "function") {
@@ -1140,6 +1406,303 @@
         permPrompt.classList.add("open");
       }
 
+      function pwNearestIdx() {
+        if (!pwData || !pwData.profiles.length) return 0;
+        return Math.max(0, Math.min(pwData.profiles.length - 1, Math.round(pwTarget)));
+      }
+
+      function pwCommitIndex(idx) {
+        if (!pwData || !pwData.profiles.length) return;
+        const clamped = Math.max(0, Math.min(pwData.profiles.length - 1, idx));
+        const prof = pwData.profiles[clamped];
+        if (prof) {
+          send({ type: "switch_profile", id: prof.id });
+        }
+      }
+
+      function pwSelectIndex(idx) {
+        if (!pwData || !pwData.profiles.length) return;
+        pwTarget = Math.max(0, Math.min(pwData.profiles.length - 1, idx));
+        pwStartAnim();
+        pwUpdateLabels();
+      }
+
+      function pwUpdateLabels() {
+        if (!pwData || !pwData.profiles.length) return;
+        const idx = pwNearestIdx();
+        const prof = pwData.profiles[idx];
+        if (prof) {
+          pwSelectedName.textContent = prof.name;
+        }
+        pwPills.forEach((pill, i) => pill.classList.toggle("active", i === idx));
+      }
+
+      function pwStepFrame(now) {
+        pwRaf = 0;
+        if (!pwData || !profileWheel.classList.contains("open")) return;
+        const dt = pwLastTs ? Math.min(0.05, (now - pwLastTs) / 1000) : 0.0167;
+        pwLastTs = now;
+
+        const force = (pwTarget - pwScroll) * 190;
+        pwVel = (pwVel + force * dt) * Math.exp(-15 * dt);
+        pwScroll += pwVel * dt;
+
+        if (!pwDragging && Math.abs(pwTarget - pwScroll) < 0.002 && Math.abs(pwVel) < 0.004) {
+          pwScroll = pwTarget;
+          pwVel = 0;
+        }
+
+        const n = pwCards.length;
+        const centerIdx = Math.round(pwScroll);
+        for (let i = 0; i < n; i++) {
+          const delta = i - pwScroll;
+          const theta = delta * 0.44;
+          const absD = Math.abs(delta);
+          const tx = Math.sin(theta) * 410;
+          const tz = (Math.cos(theta) - 1) * 320 + Math.max(0, 1 - absD) * 42;
+          const ry = (-theta * 180 / Math.PI) * 0.82;
+          const scale = Math.max(0.70, 1 - absD * 0.085);
+          const stretchX = 1 + Math.min(0.09, Math.abs(pwVel) * 0.016);
+          const opacity = Math.max(0, 1 - absD * 0.27);
+          const card = pwCards[i];
+          card.style.transform = `translate3d(${tx.toFixed(2)}px, 0px, ${tz.toFixed(2)}px) rotateY(${ry.toFixed(2)}deg) scale(${(scale * stretchX).toFixed(4)}, ${scale.toFixed(4)})`;
+          card.style.opacity = opacity.toFixed(3);
+          card.style.zIndex = String(100 - Math.round(absD * 10));
+          card.classList.toggle("is-center", i === centerIdx);
+        }
+
+        if (pwDragging || Math.abs(pwTarget - pwScroll) >= 0.002 || Math.abs(pwVel) >= 0.004) {
+          pwRaf = requestAnimationFrame(pwStepFrame);
+        } else {
+          pwLastTs = 0;
+        }
+      }
+
+      function pwStartAnim() {
+        if (!pwRaf) {
+          pwLastTs = 0;
+          pwRaf = requestAnimationFrame(pwStepFrame);
+        }
+      }
+
+      pwStage.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        pwDragging = true;
+        pwDragMoved = false;
+        pwLastX = e.clientX;
+        pwStage.setPointerCapture(e.pointerId);
+        pwStartAnim();
+      });
+
+      pwStage.addEventListener("pointermove", (e) => {
+        if (pwDragging) {
+          const dx = e.clientX - pwLastX;
+          if (Math.abs(dx) > 2) pwDragMoved = true;
+          pwLastX = e.clientX;
+          const maxIdx = Math.max(0, pwCards.length - 1);
+          pwTarget = Math.max(-0.25, Math.min(maxIdx + 0.25, pwTarget - dx / 215));
+          pwScroll = pwTarget;
+          pwVel = -dx * 0.6;
+          pwStartAnim();
+          pwUpdateLabels();
+        } else if (pwData && pwData.holdMode && pwCards.length > 1) {
+          const rect = pwStage.getBoundingClientRect();
+          const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+          const mapped = Math.round(ratio * (pwCards.length - 1));
+          if (mapped !== pwTarget) pwSelectIndex(mapped);
+        }
+      });
+
+      function pwEndDrag() {
+        if (!pwDragging) return;
+        pwDragging = false;
+        pwTarget = pwNearestIdx();
+        pwStartAnim();
+        pwUpdateLabels();
+      }
+      pwStage.addEventListener("pointerup", pwEndDrag);
+      pwStage.addEventListener("pointercancel", pwEndDrag);
+
+      profileWheel.addEventListener("wheel", (e) => {
+        if (!pwData || !pwData.profiles.length) return;
+        e.preventDefault();
+        const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        const step = delta > 0 ? 1 : -1;
+        pwSelectIndex(pwNearestIdx() + step);
+      }, { passive: false });
+
+      window.addEventListener("keydown", (e) => {
+        if (!profileWheel.classList.contains("open")) return;
+        if (document.activeElement === pwNewName) {
+          if (e.key === "Escape") {
+            pwCreateForm.classList.remove("open");
+            pwNewName.blur();
+          }
+          return;
+        }
+        if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+          e.preventDefault();
+          pwSelectIndex(pwNearestIdx() + 1);
+        } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+          e.preventDefault();
+          pwSelectIndex(pwNearestIdx() - 1);
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          pwCommitIndex(pwNearestIdx());
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          send({ type: "dismiss_overlay" });
+        } else if (/^[1-9]$/.test(e.key)) {
+          const num = Number(e.key) - 1;
+          if (pwData && num < pwData.profiles.length) {
+            pwCommitIndex(num);
+          }
+        }
+      });
+
+      window.addEventListener("keyup", (e) => {
+        if (pwData && pwData.holdMode && (e.key === "g" || e.key === "G")) {
+          pwCommitIndex(pwNearestIdx());
+        }
+      });
+
+      pwCreateForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const name = pwNewName.value.trim();
+        if (!name) return;
+        send({ type: "create_profile", name, is_incognito: Boolean(pwNewIncog.checked) });
+        pwNewName.value = "";
+        pwNewIncog.checked = false;
+        pwCreateForm.classList.remove("open");
+      });
+
+      window.__lumenCommitProfileWheel = function () {
+        if (profileWheel.classList.contains("open")) {
+          pwCommitIndex(pwNearestIdx());
+        }
+      };
+
+      function renderProfileWheel(pw) {
+        if (!pw) {
+          pwData = null;
+          pwOpenFingerprint = "";
+          profileWheel.classList.remove("open");
+          pwCreateForm.classList.remove("open");
+          if (pwRaf) {
+            cancelAnimationFrame(pwRaf);
+            pwRaf = 0;
+          }
+          return;
+        }
+        const fp = pw.profiles.map((p) => `${p.id}:${p.name}:${p.openTabs}:${p.isActive ? 1 : 0}`).join("|");
+        pwData = pw;
+        pwHint.textContent = pw.holdMode
+          ? "Hold G + move / scroll / ← → · Release G to switch · Esc cancels"
+          : "Drag, scroll or use ← → · Click card or press Enter to switch";
+
+        const wasClosed = !profileWheel.classList.contains("open");
+        profileWheel.classList.add("open");
+
+        if (fp !== pwOpenFingerprint) {
+          pwOpenFingerprint = fp;
+          pwCards = [];
+          pwPills = [];
+          const fragStage = document.createDocumentFragment();
+          const fragDock = document.createDocumentFragment();
+
+          const barHeights = [0.35, 0.55, 0.82, 1.0, 0.72, 0.48, 0.90, 0.60, 0.40];
+          pw.profiles.forEach((p, idx) => {
+            const card = document.createElement("div");
+            card.className = "pw-card";
+            card.style.background = `linear-gradient(150deg, ${p.colorA}, ${p.colorB})`;
+
+            const top = document.createElement("div");
+            top.className = "pw-card-top";
+            const num = document.createElement("span");
+            num.textContent = `#${idx + 1}`;
+            const chip = document.createElement("span");
+            chip.className = "pw-chip";
+            chip.textContent = p.isActive ? "Active" : (p.isIncognito ? "Private" : "Profile");
+            top.appendChild(num);
+            top.appendChild(chip);
+
+            const mid = document.createElement("div");
+            const mono = document.createElement("div");
+            mono.className = "pw-mono";
+            mono.textContent = (p.name || "P").trim().charAt(0).toUpperCase();
+            const bars = document.createElement("div");
+            bars.className = "pw-bars";
+            barHeights.forEach((h, bi) => {
+              const b = document.createElement("span");
+              const mod = ((idx + bi) % 3) * 0.12;
+              b.style.height = `${Math.round(Math.max(0.25, Math.min(1, h - mod)) * 100)}%`;
+              bars.appendChild(b);
+            });
+            mid.appendChild(mono);
+            mid.appendChild(bars);
+
+            const foot = document.createElement("div");
+            const nm = document.createElement("div");
+            nm.className = "pw-card-name";
+            nm.textContent = p.name;
+            const sub = document.createElement("div");
+            sub.className = "pw-card-sub";
+            const tabLabel = `${p.openTabs} tab${p.openTabs === 1 ? "" : "s"}`;
+            sub.textContent = p.isIncognito ? `${tabLabel} · Ephemeral` : `${tabLabel} · ${p.subtitle || "Isolated"}`;
+            foot.appendChild(nm);
+            foot.appendChild(sub);
+
+            card.appendChild(top);
+            card.appendChild(mid);
+            card.appendChild(foot);
+
+            card.addEventListener("click", () => {
+              if (pwDragMoved) return;
+              if (pwNearestIdx() === idx) {
+                pwCommitIndex(idx);
+              } else {
+                pwSelectIndex(idx);
+              }
+            });
+            pwCards.push(card);
+            fragStage.appendChild(card);
+
+            const pill = document.createElement("button");
+            pill.className = "pw-pill";
+            pill.textContent = `${idx + 1} ${p.name}`;
+            pill.addEventListener("click", () => {
+              pwSelectIndex(idx);
+            });
+            pwPills.push(pill);
+            fragDock.appendChild(pill);
+          });
+
+          const addPill = document.createElement("button");
+          addPill.className = "pw-pill";
+          addPill.textContent = "+ New";
+          addPill.addEventListener("click", () => {
+            pwCreateForm.classList.toggle("open");
+            if (pwCreateForm.classList.contains("open")) {
+              pwNewName.focus();
+            }
+          });
+          fragDock.appendChild(addPill);
+
+          pwStage.replaceChildren(fragStage);
+          pwDock.replaceChildren(fragDock);
+
+          const activeIdx = Math.max(0, pw.profiles.findIndex((p) => p.id === pw.activeId));
+          if (wasClosed) {
+            pwScroll = activeIdx;
+            pwTarget = activeIdx;
+          } else {
+            pwTarget = activeIdx;
+          }
+        }
+        pwUpdateLabels();
+        pwStartAnim();
+      }
+
       window.__lumenApplyOverlay = function (state) {
         document.documentElement.setAttribute("data-theme", state.theme);
         document.documentElement.classList.toggle("reduce-motion", Boolean(state.reduceMotion));
@@ -1150,6 +1713,7 @@
           Boolean(state.shieldPanel) ||
           Boolean(state.downloadsPanel) ||
           Boolean(state.permissionPrompt) ||
+          Boolean(state.profileWheel) ||
           (state.suggestions && state.suggestions.length > 0);
         backdrop.classList.toggle("active", hasModal);
 
@@ -1159,6 +1723,7 @@
         renderDownloads(state.downloadsPanel);
         renderFindBar(state.findBar);
         renderPermPrompt(state.permissionPrompt);
+        renderProfileWheel(state.profileWheel);
         renderFrameHud(state.frameStats);
       };
 

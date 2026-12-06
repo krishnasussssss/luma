@@ -4,12 +4,13 @@ use crate::platform::{
     BrowserShortcut, PageLifecycleCallbacks, PermissionPromptRequest, PlatformBackend,
     PlatformDownloadEvent, SystemAccessibility, current_backend,
 };
+use crate::profiles::ProfileManager;
 use crate::storage::{BrowserSettings, SavedSessionTab, StorageService, ThemePreference};
 use crate::tabs::{CloseResult, Tab, TabId, TabManager};
 use crate::ui_bridge::{
     ContextMenuPayload, FindBarPayload, FrameStatsPayload, OverlayState, PermissionPromptPayload,
-    ShieldListInfo, ShieldPanelPayload, SidebarState, SuggestionItem, TabSnapshot, ToolbarState,
-    UiCommand, WindowAction, parse_ui_command,
+    ProfileCardPayload, ProfileWheelPayload, ShieldListInfo, ShieldPanelPayload, SidebarState,
+    SuggestionItem, TabSnapshot, ToolbarState, UiCommand, WindowAction, parse_ui_command,
 };
 use crate::url_util::{
     INTERNAL_HISTORY_URL, INTERNAL_NEWTAB_URL, INTERNAL_SETTINGS_URL, SearchEngine,
@@ -18,10 +19,10 @@ use crate::url_util::{
 use crate::youtube;
 use serde::Deserialize;
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use tao::event::{Event, WindowEvent};
@@ -103,23 +104,35 @@ const COLLECT_CLASSES_IDS_JS: &str = r#"(function(){
   return { classes: Array.from(classes), ids: Array.from(ids) };
 })()"#;
 
+const IS_EDITABLE_JS: &str = r#"(function(){
+  var e = document.activeElement;
+  if (!e) return false;
+  if (e.isContentEditable) return true;
+  var t = (e.tagName || '').toUpperCase();
+  return t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT';
+})()"#;
+
 #[derive(Debug)]
 enum AppEvent {
     Ui(UiCommand),
     PageLoad {
+        profile_id: String,
         tab_id: TabId,
         started: bool,
         url: String,
     },
     TitleChanged {
+        profile_id: String,
         tab_id: TabId,
         title: String,
     },
     FaviconChanged {
+        profile_id: String,
         tab_id: TabId,
         favicon: Option<String>,
     },
     AudioChanged {
+        profile_id: String,
         tab_id: TabId,
         playing: bool,
     },
@@ -128,15 +141,18 @@ enum AppEvent {
     },
     PopupBlocked,
     FullscreenChanged {
+        profile_id: String,
         tab_id: TabId,
         fullscreen: bool,
     },
     NavigationError {
+        profile_id: String,
         tab_id: TabId,
         url: String,
         error: String,
     },
     ProcessFailed {
+        profile_id: String,
         tab_id: TabId,
         reason: String,
     },
@@ -144,26 +160,42 @@ enum AppEvent {
     PermissionRequest(PermissionPromptRequest),
     SettingsUpdated(BrowserSettings),
     ClearBrowsingData,
+    SwitchProfile {
+        id: String,
+    },
+    DeleteProfileRuntime {
+        id: String,
+    },
+    ProfilesChanged,
+    GHoldTimer {
+        seq: u64,
+        from_probe: bool,
+        is_editable: bool,
+    },
     OnlineSuggestions {
         seq: u64,
         terms: Vec<String>,
     },
     Shortcut(BrowserShortcut),
     AdBlocked {
+        profile_id: String,
         tab_id: TabId,
     },
     AdblockUpdated,
     CosmeticProbeResult {
+        profile_id: String,
         tab_id: TabId,
         url: String,
         raw_json: String,
     },
     YoutubeLogProbeResult {
+        profile_id: String,
         tab_id: TabId,
         raw_json: String,
     },
     SleepTick,
     SleepProbeResult {
+        profile_id: String,
         tab_id: TabId,
         raw_json: String,
     },
@@ -190,6 +222,12 @@ struct AppUiState {
     downloads_panel_open: bool,
     find_bar_visible: bool,
     permission_queue: VecDeque<PermissionPromptPayload>,
+    profile_wheel_open: bool,
+    profile_wheel_hold_mode: bool,
+    address_bar_focused: bool,
+    g_key_down: bool,
+    g_hold_seq: u64,
+    g_probe_editable: Option<bool>,
     is_fullscreen: bool,
     frame_hud_visible: bool,
     frame_samples: VecDeque<f64>,
@@ -211,6 +249,12 @@ impl AppUiState {
             downloads_panel_open: false,
             find_bar_visible: false,
             permission_queue: VecDeque::new(),
+            profile_wheel_open: false,
+            profile_wheel_hold_mode: false,
+            address_bar_focused: false,
+            g_key_down: false,
+            g_hold_seq: 0,
+            g_probe_editable: None,
             is_fullscreen: false,
             frame_hud_visible: false,
             frame_samples: VecDeque::with_capacity(240),
@@ -283,6 +327,7 @@ impl AppUiState {
             || self.shield_panel_open
             || self.downloads_panel_open
             || !self.permission_queue.is_empty()
+            || self.profile_wheel_open
             || self.suggestions.as_ref().is_some_and(|s| !s.is_empty())
     }
 
@@ -291,8 +336,18 @@ impl AppUiState {
     }
 }
 
+struct ProfileRuntime {
+    storage: Arc<StorageService>,
+    settings: BrowserSettings,
+    block_popups: Arc<AtomicBool>,
+    tabs: TabManager,
+}
+
 struct BrowserEnv {
     is_private: bool,
+    profiles: Arc<Mutex<ProfileManager>>,
+    active_profile_id: String,
+    inactive_profiles: HashMap<String, ProfileRuntime>,
     storage: Arc<StorageService>,
     settings: BrowserSettings,
     block_popups: Arc<AtomicBool>,
@@ -301,13 +356,71 @@ struct BrowserEnv {
     proxy: EventLoopProxy<AppEvent>,
 }
 
+impl BrowserEnv {
+    fn is_effective_private(&self) -> bool {
+        if self.is_private {
+            return true;
+        }
+        self.profiles
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&self.active_profile_id).map(|p| p.is_incognito))
+            .unwrap_or(false)
+    }
+
+    fn active_profile_webview_name(&self) -> Option<String> {
+        if self.is_private {
+            return None;
+        }
+        self.profiles
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&self.active_profile_id).and_then(|p| p.webview_profile_name()))
+    }
+
+    fn active_profile_display_name(&self) -> Option<String> {
+        if self.is_private {
+            return Some("Private".to_string());
+        }
+        self.profiles.lock().ok().and_then(|g| {
+            let p = g.get(&self.active_profile_id)?;
+            if p.is_default {
+                None
+            } else {
+                Some(p.name.clone())
+            }
+        })
+    }
+
+    fn tabs_for_profile_mut<'a>(
+        &'a mut self,
+        profile_id: &str,
+        active_tabs: &'a mut TabManager,
+    ) -> Option<&'a mut TabManager> {
+        if profile_id == self.active_profile_id {
+            Some(active_tabs)
+        } else {
+            self.inactive_profiles
+                .get_mut(profile_id)
+                .map(|r| &mut r.tabs)
+        }
+    }
+}
+
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let is_private = std::env::args().any(|a| a == "--private");
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let platform = current_backend();
 
-    let storage = Arc::new(StorageService::open(app_data_root(), is_private)?);
+    let profiles_mgr = ProfileManager::load(app_data_root());
+    let active_profile = profiles_mgr.active_profile().clone();
+    let active_profile_id = active_profile.id.clone();
+    let profiles = Arc::new(Mutex::new(profiles_mgr));
+
+    let effective_private = is_private || active_profile.is_incognito;
+    let profile_dir = active_profile.storage_dir(&app_data_root());
+    let storage = Arc::new(StorageService::open(profile_dir, effective_private)?);
     let settings = storage.load_settings();
     let block_popups = Arc::new(AtomicBool::new(settings.block_popups));
 
@@ -340,7 +453,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut web_context = WebContext::new(Some(data_dir));
 
     let mut tabs = TabManager::new(INTERNAL_NEWTAB_URL.to_string());
-    if !is_private && settings.restore_session {
+    if !effective_private && settings.restore_session {
         let saved = storage.load_session();
         if !saved.is_empty() {
             tabs.restore_session_tabs(&saved);
@@ -349,6 +462,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut env = BrowserEnv {
         is_private,
+        profiles,
+        active_profile_id,
+        inactive_profiles: HashMap::new(),
         storage,
         settings,
         block_popups,
@@ -498,10 +614,26 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
                 AppEvent::PageLoad {
+                    profile_id,
                     tab_id,
                     started,
                     url,
                 } => {
+                    if profile_id != env.active_profile_id {
+                        if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs) {
+                            if let Some(tab) = target_tabs.tab_mut(tab_id) {
+                                tab.is_loading = started;
+                                if !url.is_empty()
+                                    && !url.starts_with("data:")
+                                    && !(url == "about:blank" && tab.url != "about:blank")
+                                {
+                                    tab.url = url;
+                                }
+                            }
+                        }
+                        return;
+                    }
+
                     let mut restore_scroll: Option<(f64, f64)> = None;
                     let mut run_generic_cosmetic = false;
                     let mut finished_url = String::new();
@@ -566,7 +698,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         let page_host = host_from_url(&finished_url);
                         if youtube::is_youtube_host(&page_host) {
                             if let Some(wv) = tabs.tab(tab_id).and_then(|t| t.webview.as_ref()) {
-                                probe_youtube_logs(tab_id, wv, &env.proxy);
+                                probe_youtube_logs(&profile_id, tab_id, wv, &env.proxy);
                             }
                         }
                         if let Some((res, _)) = env.adblock.cosmetic_for_url(&finished_url, &page_host) {
@@ -574,10 +706,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 if let Some(wv) = tabs.tab(tab_id).and_then(|t| t.webview.as_ref()) {
                                     let p = env.proxy.clone();
                                     let url_copy = finished_url.clone();
+                                    let pid = profile_id.clone();
                                     let _ = wv.evaluate_script_with_callback(
                                         COLLECT_CLASSES_IDS_JS,
                                         move |raw_json| {
                                             let _ = p.send_event(AppEvent::CosmeticProbeResult {
+                                                profile_id: pid.clone(),
                                                 tab_id,
                                                 url: url_copy.clone(),
                                                 raw_json,
@@ -597,7 +731,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         ));
                         platform.bring_to_front(&sidebar_wv);
                     }
-                    update_window_title(&window, tabs.active_tab(), env.is_private);
+                    update_window_title(&window, tabs.active_tab(), env.active_profile_display_name().as_deref());
                     push_all_ui(
                         &window,
                         &tabs,
@@ -611,10 +745,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
                 AppEvent::CosmeticProbeResult {
+                    profile_id,
                     tab_id,
                     url,
                     raw_json,
                 } => {
+                    if profile_id != env.active_profile_id {
+                        return;
+                    }
                     let Ok(probe) = serde_json::from_str::<CosmeticProbe>(&raw_json) else {
                         return;
                     };
@@ -641,7 +779,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                 }
-                AppEvent::YoutubeLogProbeResult { tab_id, raw_json } => {
+                AppEvent::YoutubeLogProbeResult {
+                    profile_id,
+                    tab_id,
+                    raw_json,
+                } => {
+                    if profile_id != env.active_profile_id {
+                        return;
+                    }
                     let Ok(entries) = serde_json::from_str::<Vec<String>>(&raw_json) else {
                         return;
                     };
@@ -664,7 +809,21 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }
                 }
-                AppEvent::TitleChanged { tab_id, title } => {
+                AppEvent::TitleChanged {
+                    profile_id,
+                    tab_id,
+                    title,
+                } => {
+                    if profile_id != env.active_profile_id {
+                        if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs) {
+                            if let Some(tab) = target_tabs.tab_mut(tab_id) {
+                                if !title.is_empty() {
+                                    tab.title = title;
+                                }
+                            }
+                        }
+                        return;
+                    }
                     let mut visit: Option<(String, String)> = None;
                     if let Some(tab) = tabs.tab_mut(tab_id) {
                         if !title.is_empty() {
@@ -678,7 +837,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         env.storage.record_visit(&u, &t);
                     }
                     if tabs.active_id() == tab_id {
-                        update_window_title(&window, tabs.active_tab(), env.is_private);
+                        update_window_title(&window, tabs.active_tab(), env.active_profile_display_name().as_deref());
                     }
                     push_all_ui(
                         &window,
@@ -692,55 +851,86 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         platform.as_ref(),
                     );
                 }
-                AppEvent::FaviconChanged { tab_id, favicon } => {
-                    if let Some(tab) = tabs.tab_mut(tab_id) {
-                        tab.favicon = favicon;
+                AppEvent::FaviconChanged {
+                    profile_id,
+                    tab_id,
+                    favicon,
+                } => {
+                    let is_curr = profile_id == env.active_profile_id;
+                    if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs) {
+                        if let Some(tab) = target_tabs.tab_mut(tab_id) {
+                            tab.favicon = favicon;
+                        }
                     }
-                    push_sidebar_state(
-                        &tabs,
-                        &ui_state,
-                        &env.settings,
-                        &sidebar_wv,
-                        current_theme,
-                        platform.as_ref(),
-                    );
-                }
-                AppEvent::AudioChanged { tab_id, playing } => {
-                    if let Some(tab) = tabs.tab_mut(tab_id) {
-                        tab.is_playing_audio = playing;
-                    }
-                    push_sidebar_state(
-                        &tabs,
-                        &ui_state,
-                        &env.settings,
-                        &sidebar_wv,
-                        current_theme,
-                        platform.as_ref(),
-                    );
-                }
-                AppEvent::AdBlocked { tab_id } => {
-                    if let Some(tab) = tabs.tab_mut(tab_id) {
-                        tab.blocked_count = tab.blocked_count.saturating_add(1);
-                    }
-                    if tabs.active_id() == tab_id {
-                        push_toolbar_state(
-                            &window,
+                    if is_curr {
+                        push_sidebar_state(
                             &tabs,
                             &ui_state,
                             &env,
-                            &toolbar_wv,
+                            &sidebar_wv,
                             current_theme,
                             platform.as_ref(),
                         );
-                        if ui_state.shield_panel_open {
-                            push_overlay_state(
+                    }
+                }
+                AppEvent::AudioChanged {
+                    profile_id,
+                    tab_id,
+                    playing,
+                } => {
+                    let is_curr = profile_id == env.active_profile_id;
+                    if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs) {
+                        if let Some(tab) = target_tabs.tab_mut(tab_id) {
+                            tab.is_playing_audio = playing;
+                        }
+                    }
+                    if is_curr {
+                        push_sidebar_state(
+                            &tabs,
+                            &ui_state,
+                            &env,
+                            &sidebar_wv,
+                            current_theme,
+                            platform.as_ref(),
+                        );
+                    }
+                }
+                AppEvent::AdBlocked { profile_id, tab_id } => {
+                    let is_curr = profile_id == env.active_profile_id;
+                    if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs) {
+                        if let Some(tab) = target_tabs.tab_mut(tab_id) {
+                            tab.blocked_count = tab.blocked_count.saturating_add(1);
+                        }
+                    }
+                    if is_curr {
+                        push_sidebar_state(
+                            &tabs,
+                            &ui_state,
+                            &env,
+                            &sidebar_wv,
+                            current_theme,
+                            platform.as_ref(),
+                        );
+                        if tabs.active_id() == tab_id {
+                            push_toolbar_state(
+                                &window,
                                 &tabs,
                                 &ui_state,
                                 &env,
-                                &overlay_wv,
+                                &toolbar_wv,
                                 current_theme,
                                 platform.as_ref(),
                             );
+                            if ui_state.shield_panel_open {
+                                push_overlay_state(
+                                    &tabs,
+                                    &ui_state,
+                                    &env,
+                                    &overlay_wv,
+                                    current_theme,
+                                    platform.as_ref(),
+                                );
+                            }
                         }
                     }
                 }
@@ -751,6 +941,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         &ui_state,
                         &env,
                         &toolbar_wv,
+                        current_theme,
+                        platform.as_ref(),
+                    );
+                    push_sidebar_state(
+                        &tabs,
+                        &ui_state,
+                        &env,
+                        &sidebar_wv,
                         current_theme,
                         platform.as_ref(),
                     );
@@ -782,7 +980,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         platform.as_ref(),
                     );
                     persist_session(&env, &tabs);
-                    update_window_title(&window, tabs.active_tab(), env.is_private);
+                    update_window_title(&window, tabs.active_tab(), env.active_profile_display_name().as_deref());
                     push_all_ui(
                         &window,
                         &tabs,
@@ -798,8 +996,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 AppEvent::PopupBlocked => {
                     eprintln!("[Lumen] Blocked unrequested popup window");
                 }
-                AppEvent::FullscreenChanged { tab_id, fullscreen } => {
-                    if tabs.active_id() == tab_id {
+                AppEvent::FullscreenChanged {
+                    profile_id,
+                    tab_id,
+                    fullscreen,
+                } => {
+                    if profile_id == env.active_profile_id && tabs.active_id() == tab_id {
                         ui_state.is_fullscreen = fullscreen;
                         if fullscreen {
                             window.set_fullscreen(Some(Fullscreen::Borderless(None)));
@@ -822,15 +1024,23 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }
                 }
-                AppEvent::NavigationError { tab_id, url, error } => {
-                    if let Some(tab) = tabs.tab_mut(tab_id) {
-                        tab.is_loading = false;
-                        tab.url = url.clone();
-                        if let Some(wv) = tab.webview.as_ref() {
-                            let _ = wv.load_html(&render_error_html(&url, &error));
+                AppEvent::NavigationError {
+                    profile_id,
+                    tab_id,
+                    url,
+                    error,
+                } => {
+                    let is_curr = profile_id == env.active_profile_id;
+                    if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs) {
+                        if let Some(tab) = target_tabs.tab_mut(tab_id) {
+                            tab.is_loading = false;
+                            tab.url = url.clone();
+                            if let Some(wv) = tab.webview.as_ref() {
+                                let _ = wv.load_html(&render_error_html(&url, &error));
+                            }
                         }
                     }
-                    if tabs.active_id() == tab_id {
+                    if is_curr && tabs.active_id() == tab_id {
                         push_all_ui(
                             &window,
                             &tabs,
@@ -844,28 +1054,37 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }
                 }
-                AppEvent::ProcessFailed { tab_id, reason } => {
-                    let target_url = tabs
-                        .tab(tab_id)
-                        .map(|t| t.url.clone())
-                        .unwrap_or_else(|| INTERNAL_NEWTAB_URL.to_string());
-                    if let Some(tab) = tabs.tab_mut(tab_id) {
-                        tab.is_loading = false;
-                        if let Some(wv) = tab.webview.as_ref() {
-                            let _ = wv.load_html(&render_crash_html(&target_url, &reason));
+                AppEvent::ProcessFailed {
+                    profile_id,
+                    tab_id,
+                    reason,
+                } => {
+                    let is_curr = profile_id == env.active_profile_id;
+                    if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs) {
+                        let target_url = target_tabs
+                            .tab(tab_id)
+                            .map(|t| t.url.clone())
+                            .unwrap_or_else(|| INTERNAL_NEWTAB_URL.to_string());
+                        if let Some(tab) = target_tabs.tab_mut(tab_id) {
+                            tab.is_loading = false;
+                            if let Some(wv) = tab.webview.as_ref() {
+                                let _ = wv.load_html(&render_crash_html(&target_url, &reason));
+                            }
                         }
                     }
-                    push_all_ui(
-                        &window,
-                        &tabs,
-                        &ui_state,
-                        &env,
-                        &toolbar_wv,
-                        &sidebar_wv,
-                        &overlay_wv,
-                        current_theme,
-                        platform.as_ref(),
-                    );
+                    if is_curr {
+                        push_all_ui(
+                            &window,
+                            &tabs,
+                            &ui_state,
+                            &env,
+                            &toolbar_wv,
+                            &sidebar_wv,
+                            &overlay_wv,
+                            current_theme,
+                            platform.as_ref(),
+                        );
+                    }
                 }
                 AppEvent::DownloadEvent(ev) => {
                     match ev {
@@ -1018,6 +1237,96 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }
                 }
+                AppEvent::SwitchProfile { id } => {
+                    switch_active_profile(
+                        &id,
+                        &window,
+                        &mut web_context,
+                        &mut tabs,
+                        &mut ui_state,
+                        &mut env,
+                        &toolbar_wv,
+                        &sidebar_wv,
+                        &overlay_wv,
+                        os_theme,
+                        &mut current_theme,
+                        platform.as_ref(),
+                    );
+                }
+                AppEvent::DeleteProfileRuntime { id } => {
+                    if id != env.active_profile_id {
+                        env.inactive_profiles.remove(&id);
+                        platform.trim_process_memory();
+                    }
+                    if ui_state.profile_wheel_open {
+                        push_overlay_state(
+                            &tabs,
+                            &ui_state,
+                            &env,
+                            &overlay_wv,
+                            current_theme,
+                            platform.as_ref(),
+                        );
+                    }
+                }
+                AppEvent::ProfilesChanged => {
+                    if ui_state.profile_wheel_open {
+                        push_overlay_state(
+                            &tabs,
+                            &ui_state,
+                            &env,
+                            &overlay_wv,
+                            current_theme,
+                            platform.as_ref(),
+                        );
+                    }
+                }
+                AppEvent::GHoldTimer {
+                    seq,
+                    from_probe,
+                    is_editable,
+                } => {
+                    if seq != ui_state.g_hold_seq || !ui_state.g_key_down {
+                        return;
+                    }
+                    if from_probe {
+                        ui_state.g_probe_editable = Some(is_editable);
+                        if is_editable {
+                            ui_state.g_key_down = false;
+                        }
+                        return;
+                    }
+                    if ui_state.g_probe_editable == Some(true)
+                        || ui_state.address_bar_focused
+                        || ui_state.find_bar_visible
+                        || !platform.is_key_down_g()
+                    {
+                        ui_state.g_key_down = false;
+                        return;
+                    }
+                    ui_state.profile_wheel_open = true;
+                    ui_state.profile_wheel_hold_mode = true;
+                    ui_state.context_menu = None;
+                    ui_state.shield_panel_open = false;
+                    ui_state.downloads_panel_open = false;
+                    ui_state.suggestions = None;
+                    sync_overlay_visibility(
+                        &window,
+                        &ui_state,
+                        &env.settings,
+                        &overlay_wv,
+                        platform.as_ref(),
+                    );
+                    push_overlay_state(
+                        &tabs,
+                        &ui_state,
+                        &env,
+                        &overlay_wv,
+                        current_theme,
+                        platform.as_ref(),
+                    );
+                    let _ = overlay_wv.focus();
+                }
                 AppEvent::Shortcut(sc) => {
                     handle_shortcut(
                         sc,
@@ -1029,7 +1338,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         &toolbar_wv,
                         &sidebar_wv,
                         &overlay_wv,
-                        current_theme,
+                        os_theme,
+                        &mut current_theme,
                         platform.as_ref(),
                         control_flow,
                     );
@@ -1037,6 +1347,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 AppEvent::SleepTick => {
                     let timeout = Duration::from_secs(env.settings.tab_sleep_minutes.saturating_mul(60));
                     let candidates = tabs.sleep_candidates(Instant::now(), timeout);
+                    let pid = env.active_profile_id.clone();
                     for id in candidates {
                         if let Some(tab) = tabs.tab_mut(id) {
                             if let Some(wv) = tab.webview.as_ref() {
@@ -1045,10 +1356,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     continue;
                                 }
                                 let p = env.proxy.clone();
+                                let pid_c = pid.clone();
                                 let _ = wv.evaluate_script_with_callback(
                                     PROBE_DIRTY_AND_SCROLL_JS,
                                     move |raw_json| {
                                         let _ = p.send_event(AppEvent::SleepProbeResult {
+                                            profile_id: pid_c.clone(),
                                             tab_id: id,
                                             raw_json,
                                         });
@@ -1058,8 +1371,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                 }
-                AppEvent::SleepProbeResult { tab_id, raw_json } => {
-                    if tab_id == tabs.active_id() {
+                AppEvent::SleepProbeResult {
+                    profile_id,
+                    tab_id,
+                    raw_json,
+                } => {
+                    if profile_id != env.active_profile_id || tab_id == tabs.active_id() {
                         return;
                     }
                     let Ok(probe) = serde_json::from_str::<SleepProbe>(&raw_json) else {
@@ -1080,7 +1397,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     push_sidebar_state(
                         &tabs,
                         &ui_state,
-                        &env.settings,
+                        &env,
                         &sidebar_wv,
                         current_theme,
                         platform.as_ref(),
@@ -1124,7 +1441,7 @@ fn handle_ui_command(
         }
         UiCommand::SidebarReady => {
             ui_state.last_sidebar_json.borrow_mut().clear();
-            push_sidebar_state(tabs, ui_state, &env.settings, sidebar_wv, current_theme, platform);
+            push_sidebar_state(tabs, ui_state, env, sidebar_wv, current_theme, platform);
         }
         UiCommand::OverlayReady => {
             ui_state.last_overlay_json.borrow_mut().clear();
@@ -1135,6 +1452,8 @@ fn handle_ui_command(
             ui_state.context_menu = None;
             ui_state.shield_panel_open = false;
             ui_state.downloads_panel_open = false;
+            ui_state.profile_wheel_open = false;
+            ui_state.profile_wheel_hold_mode = false;
             if let Some(target) = resolve_omnibox_input(&input, env.settings.search_engine) {
                 let tab = tabs.active_tab_mut();
                 tab.url = target.clone();
@@ -1217,7 +1536,11 @@ fn handle_ui_command(
                 platform,
             );
             persist_session(env, tabs);
-            update_window_title(window, tabs.active_tab(), env.is_private);
+            update_window_title(
+                window,
+                tabs.active_tab(),
+                env.active_profile_display_name().as_deref(),
+            );
             push_all_ui(
                 window,
                 tabs,
@@ -1255,7 +1578,7 @@ fn handle_ui_command(
                     platform,
                 );
                 persist_session(env, tabs);
-                update_window_title(window, tabs.active_tab(), env.is_private);
+                update_window_title(window, tabs.active_tab(), env.active_profile_display_name().as_deref());
                 push_all_ui(
                     window,
                     tabs,
@@ -1303,7 +1626,7 @@ fn handle_ui_command(
                     platform,
                 );
                 persist_session(env, tabs);
-                update_window_title(window, tabs.active_tab(), env.is_private);
+                update_window_title(window, tabs.active_tab(), env.active_profile_display_name().as_deref());
                 push_all_ui(
                     window,
                     tabs,
@@ -1334,7 +1657,7 @@ fn handle_ui_command(
                     platform,
                 );
                 persist_session(env, tabs);
-                update_window_title(window, tabs.active_tab(), env.is_private);
+                update_window_title(window, tabs.active_tab(), env.active_profile_display_name().as_deref());
                 push_all_ui(
                     window,
                     tabs,
@@ -1354,7 +1677,7 @@ fn handle_ui_command(
             push_sidebar_state(
                 tabs,
                 ui_state,
-                &env.settings,
+                env,
                 sidebar_wv,
                 current_theme,
                 platform,
@@ -1379,7 +1702,11 @@ fn handle_ui_command(
                 );
             }
             persist_session(env, tabs);
-            update_window_title(window, tabs.active_tab(), env.is_private);
+            update_window_title(
+                window,
+                tabs.active_tab(),
+                env.active_profile_display_name().as_deref(),
+            );
             push_all_ui(
                 window,
                 tabs,
@@ -1398,7 +1725,7 @@ fn handle_ui_command(
                 push_sidebar_state(
                     tabs,
                     ui_state,
-                    &env.settings,
+                    env,
                     sidebar_wv,
                     current_theme,
                     platform,
@@ -1421,7 +1748,7 @@ fn handle_ui_command(
             push_sidebar_state(
                 tabs,
                 ui_state,
-                &env.settings,
+                env,
                 sidebar_wv,
                 current_theme,
                 platform,
@@ -1451,6 +1778,8 @@ fn handle_ui_command(
                 ui_state.suggestions = None;
                 ui_state.shield_panel_open = false;
                 ui_state.downloads_panel_open = false;
+                ui_state.profile_wheel_open = false;
+                ui_state.profile_wheel_hold_mode = false;
                 ui_state.context_menu = Some(ContextMenuPayload {
                     tab_id: id,
                     x,
@@ -1467,12 +1796,14 @@ fn handle_ui_command(
             ui_state.context_menu = None;
             ui_state.suggestions = None;
             ui_state.downloads_panel_open = false;
+            ui_state.profile_wheel_open = false;
+            ui_state.profile_wheel_hold_mode = false;
             ui_state.shield_panel_open = !ui_state.shield_panel_open;
             if ui_state.shield_panel_open {
                 let tab = tabs.active_tab();
                 if youtube::is_youtube_host(&host_from_url(&tab.url)) {
                     if let Some(wv) = tab.webview.as_ref() {
-                        probe_youtube_logs(tab.id, wv, &env.proxy);
+                        probe_youtube_logs(&env.active_profile_id, tab.id, wv, &env.proxy);
                     }
                 }
             }
@@ -1481,13 +1812,31 @@ fn handle_ui_command(
         }
         UiCommand::SetShieldGlobal { enabled } => {
             env.adblock.set_global_enabled(enabled);
-            push_toolbar_state(window, tabs, ui_state, env, toolbar_wv, current_theme, platform);
-            push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+            push_all_ui(
+                window,
+                tabs,
+                ui_state,
+                env,
+                toolbar_wv,
+                sidebar_wv,
+                overlay_wv,
+                current_theme,
+                platform,
+            );
         }
         UiCommand::SetShieldSite { host, enabled } => {
             env.adblock.set_site_enabled(&host, enabled);
-            push_toolbar_state(window, tabs, ui_state, env, toolbar_wv, current_theme, platform);
-            push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+            push_all_ui(
+                window,
+                tabs,
+                ui_state,
+                env,
+                toolbar_wv,
+                sidebar_wv,
+                overlay_wv,
+                current_theme,
+                platform,
+            );
         }
         UiCommand::UpdateAdblockLists => {
             let p = env.proxy.clone();
@@ -1618,18 +1967,122 @@ fn handle_ui_command(
                 platform,
             );
         }
-        UiCommand::DismissOverlay => {
+        UiCommand::OpenTabShield { id } => {
+            if id != tabs.active_id() {
+                if let Some((prev_id, next_id)) = tabs.select_tab(id) {
+                    switch_active_webview(
+                        window,
+                        web_context,
+                        tabs,
+                        ui_state,
+                        env,
+                        Some(prev_id),
+                        next_id,
+                        sidebar_wv,
+                        overlay_wv,
+                        current_theme,
+                        platform,
+                    );
+                    persist_session(env, tabs);
+                    update_window_title(
+                        window,
+                        tabs.active_tab(),
+                        env.active_profile_display_name().as_deref(),
+                    );
+                }
+                ui_state.shield_panel_open = true;
+            } else {
+                ui_state.shield_panel_open = !ui_state.shield_panel_open;
+            }
+            ui_state.context_menu = None;
+            ui_state.suggestions = None;
+            ui_state.downloads_panel_open = false;
+            ui_state.profile_wheel_open = false;
+            ui_state.profile_wheel_hold_mode = false;
+            if ui_state.shield_panel_open {
+                let tab = tabs.active_tab();
+                if youtube::is_youtube_host(&host_from_url(&tab.url)) {
+                    if let Some(wv) = tab.webview.as_ref() {
+                        probe_youtube_logs(&env.active_profile_id, tab.id, wv, &env.proxy);
+                    }
+                }
+            }
+            sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+            push_all_ui(
+                window,
+                tabs,
+                ui_state,
+                env,
+                toolbar_wv,
+                sidebar_wv,
+                overlay_wv,
+                current_theme,
+                platform,
+            );
+        }
+        UiCommand::OpenProfileWheel => {
+            ui_state.profile_wheel_open = !ui_state.profile_wheel_open;
+            ui_state.profile_wheel_hold_mode = false;
             ui_state.context_menu = None;
             ui_state.suggestions = None;
             ui_state.shield_panel_open = false;
             ui_state.downloads_panel_open = false;
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
             push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+            if ui_state.profile_wheel_open {
+                let _ = overlay_wv.focus();
+            }
+        }
+        UiCommand::SwitchProfile { id } => {
+            ui_state.profile_wheel_open = false;
+            ui_state.profile_wheel_hold_mode = false;
+            sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+            let _ = env.proxy.send_event(AppEvent::SwitchProfile { id });
+        }
+        UiCommand::CreateProfile { name, is_incognito } => {
+            let created_id = env
+                .profiles
+                .lock()
+                .ok()
+                .map(|mut g| g.create_profile(&name, None, None, is_incognito).id);
+            ui_state.profile_wheel_open = false;
+            ui_state.profile_wheel_hold_mode = false;
+            sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+            if let Some(new_id) = created_id {
+                let _ = env.proxy.send_event(AppEvent::SwitchProfile { id: new_id });
+            }
+        }
+        UiCommand::DeleteProfile { id } => {
+            let (deleted, fallback_id) = env
+                .profiles
+                .lock()
+                .ok()
+                .map(|mut g| {
+                    let ok = g.delete_profile(&id);
+                    (ok, g.active_profile().id.clone())
+                })
+                .unwrap_or((false, "default".to_string()));
+            if deleted {
+                if id == env.active_profile_id {
+                    let _ = env.proxy.send_event(AppEvent::SwitchProfile { id: fallback_id });
+                }
+                let _ = env.proxy.send_event(AppEvent::DeleteProfileRuntime { id });
+            }
+        }
+        UiCommand::DismissOverlay => {
+            ui_state.context_menu = None;
+            ui_state.suggestions = None;
+            ui_state.shield_panel_open = false;
+            ui_state.downloads_panel_open = false;
+            ui_state.profile_wheel_open = false;
+            ui_state.profile_wheel_hold_mode = false;
+            sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+            push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
             if !ui_state.is_sidebar_expanded(tabs) {
                 push_sidebar_state(
                     tabs,
                     ui_state,
-                    &env.settings,
+                    env,
                     sidebar_wv,
                     current_theme,
                     platform,
@@ -1637,9 +2090,12 @@ fn handle_ui_command(
             }
         }
         UiCommand::AddressBarInput { query, focused } => {
+            ui_state.address_bar_focused = focused;
             ui_state.context_menu = None;
             ui_state.shield_panel_open = false;
             ui_state.downloads_panel_open = false;
+            ui_state.profile_wheel_open = false;
+            ui_state.profile_wheel_hold_mode = false;
             if !focused {
                 ui_state.suggestions = None;
                 ui_state.online_sug_terms.clear();
@@ -1687,6 +2143,9 @@ fn handle_ui_command(
             }
         },
         UiCommand::ReturnFocusToPage => {
+            ui_state.address_bar_focused = false;
+            ui_state.profile_wheel_open = false;
+            ui_state.profile_wheel_hold_mode = false;
             ui_state.suggestions = None;
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
             push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
@@ -1759,6 +2218,8 @@ fn open_or_navigate_internal(
     ui_state.context_menu = None;
     ui_state.shield_panel_open = false;
     ui_state.downloads_panel_open = false;
+    ui_state.profile_wheel_open = false;
+    ui_state.profile_wheel_hold_mode = false;
     ui_state.suggestions = None;
     if let Some(existing_id) = tabs.tabs().iter().find(|t| t.url == target_url).map(|t| t.id) {
         if let Some((prev_id, next_id)) = tabs.select_tab(existing_id) {
@@ -1795,7 +2256,7 @@ fn open_or_navigate_internal(
     }
     sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
     persist_session(env, tabs);
-    update_window_title(window, tabs.active_tab(), env.is_private);
+    update_window_title(window, tabs.active_tab(), env.active_profile_display_name().as_deref());
     push_all_ui(
         window,
         tabs,
@@ -1820,7 +2281,8 @@ fn handle_shortcut(
     toolbar_wv: &WebView,
     sidebar_wv: &WebView,
     overlay_wv: &WebView,
-    current_theme: Theme,
+    os_theme: Theme,
+    current_theme: &mut Theme,
     platform: &dyn PlatformBackend,
     control_flow: &mut ControlFlow,
 ) {
@@ -1846,7 +2308,7 @@ fn handle_shortcut(
                 toolbar_wv,
                 sidebar_wv,
                 overlay_wv,
-                current_theme,
+                *current_theme,
                 platform,
             );
         }
@@ -1875,7 +2337,7 @@ fn handle_shortcut(
                 toolbar_wv,
                 sidebar_wv,
                 overlay_wv,
-                current_theme,
+                *current_theme,
                 platform,
                 control_flow,
             );
@@ -1893,7 +2355,7 @@ fn handle_shortcut(
                 toolbar_wv,
                 sidebar_wv,
                 overlay_wv,
-                current_theme,
+                *current_theme,
                 platform,
                 control_flow,
             );
@@ -1909,7 +2371,7 @@ fn handle_shortcut(
                 toolbar_wv,
                 sidebar_wv,
                 overlay_wv,
-                current_theme,
+                *current_theme,
                 platform,
                 control_flow,
             );
@@ -1925,7 +2387,7 @@ fn handle_shortcut(
                 toolbar_wv,
                 sidebar_wv,
                 overlay_wv,
-                current_theme,
+                *current_theme,
                 platform,
                 control_flow,
             );
@@ -1941,7 +2403,7 @@ fn handle_shortcut(
                 toolbar_wv,
                 sidebar_wv,
                 overlay_wv,
-                current_theme,
+                *current_theme,
                 platform,
                 control_flow,
             );
@@ -1967,7 +2429,7 @@ fn handle_shortcut(
                 toolbar_wv,
                 sidebar_wv,
                 overlay_wv,
-                current_theme,
+                *current_theme,
                 platform,
             );
         }
@@ -1975,10 +2437,12 @@ fn handle_shortcut(
             ui_state.context_menu = None;
             ui_state.shield_panel_open = false;
             ui_state.downloads_panel_open = false;
+            ui_state.profile_wheel_open = false;
+            ui_state.profile_wheel_hold_mode = false;
             ui_state.suggestions = None;
             ui_state.find_bar_visible = true;
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
-            push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+            push_overlay_state(tabs, ui_state, env, overlay_wv, *current_theme, platform);
             let _ = overlay_wv.focus();
         }
         BrowserShortcut::ZoomIn => apply_zoom_action(
@@ -1988,7 +2452,7 @@ fn handle_shortcut(
             ui_state,
             env,
             toolbar_wv,
-            current_theme,
+            *current_theme,
             platform,
         ),
         BrowserShortcut::ZoomOut => apply_zoom_action(
@@ -1998,7 +2462,7 @@ fn handle_shortcut(
             ui_state,
             env,
             toolbar_wv,
-            current_theme,
+            *current_theme,
             platform,
         ),
         BrowserShortcut::ZoomReset => apply_zoom_action(
@@ -2008,7 +2472,7 @@ fn handle_shortcut(
             ui_state,
             env,
             toolbar_wv,
-            current_theme,
+            *current_theme,
             platform,
         ),
         BrowserShortcut::Print => {
@@ -2027,7 +2491,7 @@ fn handle_shortcut(
                 toolbar_wv,
                 sidebar_wv,
                 overlay_wv,
-                current_theme,
+                *current_theme,
                 platform,
             );
         }
@@ -2042,7 +2506,7 @@ fn handle_shortcut(
                 toolbar_wv,
                 sidebar_wv,
                 overlay_wv,
-                current_theme,
+                *current_theme,
                 platform,
             );
         }
@@ -2058,11 +2522,15 @@ fn handle_shortcut(
                     next_id,
                     sidebar_wv,
                     overlay_wv,
-                    current_theme,
+                    *current_theme,
                     platform,
                 );
                 persist_session(env, tabs);
-                update_window_title(window, tabs.active_tab(), env.is_private);
+                update_window_title(
+                    window,
+                    tabs.active_tab(),
+                    env.active_profile_display_name().as_deref(),
+                );
                 push_all_ui(
                     window,
                     tabs,
@@ -2071,7 +2539,7 @@ fn handle_shortcut(
                     toolbar_wv,
                     sidebar_wv,
                     overlay_wv,
-                    current_theme,
+                    *current_theme,
                     platform,
                 );
             }
@@ -2088,11 +2556,15 @@ fn handle_shortcut(
                     next_id,
                     sidebar_wv,
                     overlay_wv,
-                    current_theme,
+                    *current_theme,
                     platform,
                 );
                 persist_session(env, tabs);
-                update_window_title(window, tabs.active_tab(), env.is_private);
+                update_window_title(
+                    window,
+                    tabs.active_tab(),
+                    env.active_profile_display_name().as_deref(),
+                );
                 push_all_ui(
                     window,
                     tabs,
@@ -2101,7 +2573,7 @@ fn handle_shortcut(
                     toolbar_wv,
                     sidebar_wv,
                     overlay_wv,
-                    current_theme,
+                    *current_theme,
                     platform,
                 );
             }
@@ -2119,11 +2591,15 @@ fn handle_shortcut(
                         next_id,
                         sidebar_wv,
                         overlay_wv,
-                        current_theme,
+                        *current_theme,
                         platform,
                     );
                     persist_session(env, tabs);
-                    update_window_title(window, tabs.active_tab(), env.is_private);
+                    update_window_title(
+                        window,
+                        tabs.active_tab(),
+                        env.active_profile_display_name().as_deref(),
+                    );
                     push_all_ui(
                         window,
                         tabs,
@@ -2132,7 +2608,7 @@ fn handle_shortcut(
                         toolbar_wv,
                         sidebar_wv,
                         overlay_wv,
-                        current_theme,
+                        *current_theme,
                         platform,
                     );
                 }
@@ -2141,9 +2617,236 @@ fn handle_shortcut(
         BrowserShortcut::ToggleFrameOverlay => {
             ui_state.frame_hud_visible = !ui_state.frame_hud_visible;
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
-            push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+            push_overlay_state(tabs, ui_state, env, overlay_wv, *current_theme, platform);
+        }
+        BrowserShortcut::ToggleProfileWheel => {
+            ui_state.profile_wheel_open = !ui_state.profile_wheel_open;
+            ui_state.profile_wheel_hold_mode = false;
+            ui_state.context_menu = None;
+            ui_state.shield_panel_open = false;
+            ui_state.downloads_panel_open = false;
+            ui_state.suggestions = None;
+            sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+            push_overlay_state(tabs, ui_state, env, overlay_wv, *current_theme, platform);
+            if ui_state.profile_wheel_open {
+                let _ = overlay_wv.focus();
+            }
+        }
+        BrowserShortcut::GKeyDown { is_repeat } => {
+            if is_repeat
+                || ui_state.g_key_down
+                || ui_state.profile_wheel_open
+                || ui_state.address_bar_focused
+                || ui_state.find_bar_visible
+            {
+                return;
+            }
+            ui_state.g_key_down = true;
+            ui_state.g_hold_seq = ui_state.g_hold_seq.wrapping_add(1);
+            ui_state.g_probe_editable = None;
+            let seq = ui_state.g_hold_seq;
+
+            if let Some(wv) = tabs.active_tab().webview.as_ref() {
+                let p_probe = env.proxy.clone();
+                let _ = wv.evaluate_script_with_callback(IS_EDITABLE_JS, move |raw| {
+                    let is_ed = raw.trim() == "true";
+                    let _ = p_probe.send_event(AppEvent::GHoldTimer {
+                        seq,
+                        from_probe: true,
+                        is_editable: is_ed,
+                    });
+                });
+            }
+
+            let p_timer = env.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                let _ = p_timer.send_event(AppEvent::GHoldTimer {
+                    seq,
+                    from_probe: false,
+                    is_editable: false,
+                });
+            });
+        }
+        BrowserShortcut::GKeyUp => {
+            ui_state.g_key_down = false;
+            ui_state.g_hold_seq = ui_state.g_hold_seq.wrapping_add(1);
+            if ui_state.profile_wheel_open && ui_state.profile_wheel_hold_mode {
+                let _ = overlay_wv.evaluate_script(
+                    "window.__lumenCommitProfileWheel && window.__lumenCommitProfileWheel();",
+                );
+            }
         }
     }
+    let _ = os_theme;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn switch_active_profile(
+    target_id: &str,
+    window: &Window,
+    web_context: &mut WebContext,
+    tabs: &mut TabManager,
+    ui_state: &mut AppUiState,
+    env: &mut BrowserEnv,
+    toolbar_wv: &WebView,
+    sidebar_wv: &WebView,
+    overlay_wv: &WebView,
+    os_theme: Theme,
+    current_theme: &mut Theme,
+    platform: &dyn PlatformBackend,
+) {
+    ui_state.profile_wheel_open = false;
+    ui_state.profile_wheel_hold_mode = false;
+    ui_state.context_menu = None;
+    ui_state.shield_panel_open = false;
+    ui_state.downloads_panel_open = false;
+    ui_state.suggestions = None;
+
+    if target_id == env.active_profile_id {
+        sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+        push_overlay_state(tabs, ui_state, env, overlay_wv, *current_theme, platform);
+        return;
+    }
+
+    let target_profile = {
+        let Ok(mut mgr) = env.profiles.lock() else {
+            return;
+        };
+        let Some(p) = mgr.get(target_id).cloned() else {
+            return;
+        };
+        mgr.set_active(target_id);
+        p
+    };
+
+    persist_session(env, tabs);
+    for tab in tabs.tabs() {
+        if let Some(wv) = tab.webview.as_ref() {
+            let _ = wv.set_visible(false);
+            platform.set_low_memory_mode(wv, true);
+            if !tab.is_playing_audio && !tab.is_loading {
+                platform.set_suspended(wv, true);
+            }
+        }
+    }
+
+    let outgoing_id = env.active_profile_id.clone();
+    let placeholder_tabs = TabManager::new(INTERNAL_NEWTAB_URL.to_string());
+    let outgoing_tabs = std::mem::replace(tabs, placeholder_tabs);
+    let outgoing_runtime = ProfileRuntime {
+        storage: Arc::clone(&env.storage),
+        settings: env.settings.clone(),
+        block_popups: Arc::clone(&env.block_popups),
+        tabs: outgoing_tabs,
+    };
+    env.inactive_profiles.insert(outgoing_id, outgoing_runtime);
+
+    if let Some(incoming) = env.inactive_profiles.remove(target_id) {
+        env.storage = incoming.storage;
+        env.settings = incoming.settings;
+        env.block_popups = incoming.block_popups;
+        *tabs = incoming.tabs;
+    } else {
+        let profile_dir = target_profile.storage_dir(&app_data_root());
+        let effective_private = env.is_private || target_profile.is_incognito;
+        let storage = match StorageService::open(profile_dir, effective_private) {
+            Ok(s) => Arc::new(s),
+            Err(err) => {
+                eprintln!("[Lumen] Failed opening profile storage ({target_id}): {err}");
+                Arc::clone(&env.storage)
+            }
+        };
+        let settings = storage.load_settings();
+        let block_popups = Arc::new(AtomicBool::new(settings.block_popups));
+        let incoming_tabs = build_tabs_for_profile(&storage, effective_private, settings.restore_session);
+        env.storage = storage;
+        env.settings = settings;
+        env.block_popups = block_popups;
+        *tabs = incoming_tabs;
+    }
+
+    env.active_profile_id = target_id.to_string();
+
+    *current_theme = resolve_theme(os_theme, &env.settings.theme);
+    let acc = resolve_accessibility(platform, &env.settings);
+    platform.update_window_theme(window, *current_theme, acc.reduce_transparency);
+
+    let active_id = tabs.active_id();
+    switch_active_webview(
+        window,
+        web_context,
+        tabs,
+        ui_state,
+        env,
+        None,
+        active_id,
+        sidebar_wv,
+        overlay_wv,
+        *current_theme,
+        platform,
+    );
+    sync_all_bounds(
+        window,
+        tabs,
+        ui_state,
+        &env.settings,
+        toolbar_wv,
+        sidebar_wv,
+        overlay_wv,
+        platform,
+    );
+    update_window_title(
+        window,
+        tabs.active_tab(),
+        env.active_profile_display_name().as_deref(),
+    );
+    push_all_ui(
+        window,
+        tabs,
+        ui_state,
+        env,
+        toolbar_wv,
+        sidebar_wv,
+        overlay_wv,
+        *current_theme,
+        platform,
+    );
+}
+
+fn build_tabs_for_profile(
+    storage: &StorageService,
+    effective_private: bool,
+    restore_session: bool,
+) -> TabManager {
+    if !effective_private && restore_session {
+        let saved = storage.load_session();
+        if !saved.is_empty() {
+            let mut mgr = TabManager::new(saved[0].url.clone());
+            if let Some(t) = mgr.tab_mut(1) {
+                t.title = saved[0].title.clone();
+                t.is_pinned = saved[0].is_pinned;
+            }
+            let mut active_id = if saved[0].is_active { 1 } else { 0 };
+            for entry in saved.iter().skip(1) {
+                let id = mgr.new_tab(entry.url.clone(), false);
+                if let Some(t) = mgr.tab_mut(id) {
+                    t.title = entry.title.clone();
+                }
+                if entry.is_pinned {
+                    mgr.toggle_pin(id);
+                }
+                if entry.is_active {
+                    active_id = id;
+                }
+            }
+            if active_id != 0 {
+                let _ = mgr.select_tab(active_id);
+            }
+            return mgr;
+        }
+    }
+    TabManager::new(INTERNAL_NEWTAB_URL.to_string())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2213,7 +2916,7 @@ fn close_tab_and_sync(
     }
 
     persist_session(env, tabs);
-    update_window_title(window, tabs.active_tab(), env.is_private);
+    update_window_title(window, tabs.active_tab(), env.active_profile_display_name().as_deref());
     push_all_ui(
         window,
         tabs,
@@ -2378,22 +3081,34 @@ fn create_page_webview(
     let perm_proxy = env.proxy.clone();
     let blk_proxy = env.proxy.clone();
     let proto_storage = Arc::clone(&env.storage);
+    let proto_profiles = Arc::clone(&env.profiles);
     let proto_proxy = env.proxy.clone();
+    let pid_load = env.active_profile_id.clone();
+    let pid_title = env.active_profile_id.clone();
+    let pid_fav = env.active_profile_id.clone();
+    let pid_audio = env.active_profile_id.clone();
+    let pid_fs = env.active_profile_id.clone();
+    let pid_err = env.active_profile_id.clone();
+    let pid_crash = env.active_profile_id.clone();
+    let pid_blk = env.active_profile_id.clone();
 
     let mut builder = WebViewBuilder::new_with_web_context(web_context)
         .with_bounds(bounds)
-        .with_incognito(env.is_private);
+        .with_incognito(env.is_effective_private());
 
     #[cfg(target_os = "windows")]
     {
         builder = builder
             .with_theme(to_wry_theme(theme))
             .with_additional_browser_args(LOW_RESOURCE_BROWSER_ARGS);
+        if let Some(pname) = env.active_profile_webview_name() {
+            builder = builder.with_profile_name(pname);
+        }
     }
 
     let webview = builder
         .with_custom_protocol("lumen".into(), move |_id, req| {
-            serve_internal_page(req, &proto_storage, &proto_proxy)
+            serve_internal_page(req, &proto_storage, &proto_profiles, &proto_proxy)
         })
         .with_url(initial_url)
         .with_navigation_handler(|target_url| {
@@ -2407,13 +3122,18 @@ fn create_page_webview(
         .with_on_page_load_handler(move |event, url| {
             let started = matches!(event, PageLoadEvent::Started);
             let _ = load_proxy.send_event(AppEvent::PageLoad {
+                profile_id: pid_load.clone(),
                 tab_id,
                 started,
                 url,
             });
         })
         .with_document_title_changed_handler(move |title| {
-            let _ = title_proxy.send_event(AppEvent::TitleChanged { tab_id, title });
+            let _ = title_proxy.send_event(AppEvent::TitleChanged {
+                profile_id: pid_title.clone(),
+                tab_id,
+                title,
+            });
         })
         .with_devtools(cfg!(debug_assertions))
         .build_as_child(window)?;
@@ -2429,10 +3149,18 @@ fn create_page_webview(
 
     let callbacks = PageLifecycleCallbacks {
         on_favicon: Box::new(move |favicon| {
-            let _ = fav_proxy.send_event(AppEvent::FaviconChanged { tab_id, favicon });
+            let _ = fav_proxy.send_event(AppEvent::FaviconChanged {
+                profile_id: pid_fav.clone(),
+                tab_id,
+                favicon,
+            });
         }),
         on_audio_changed: Box::new(move |playing| {
-            let _ = audio_proxy.send_event(AppEvent::AudioChanged { tab_id, playing });
+            let _ = audio_proxy.send_event(AppEvent::AudioChanged {
+                profile_id: pid_audio.clone(),
+                tab_id,
+                playing,
+            });
         }),
         on_open_in_new_tab: Box::new(move |url| {
             let _ = newtab_proxy.send_event(AppEvent::OpenInNewTab { url });
@@ -2441,17 +3169,26 @@ fn create_page_webview(
             let _ = popup_proxy.send_event(AppEvent::PopupBlocked);
         }),
         on_fullscreen_changed: Box::new(move |fullscreen| {
-            let _ = fs_proxy.send_event(AppEvent::FullscreenChanged { tab_id, fullscreen });
+            let _ = fs_proxy.send_event(AppEvent::FullscreenChanged {
+                profile_id: pid_fs.clone(),
+                tab_id,
+                fullscreen,
+            });
         }),
         on_navigation_error: Box::new(move |url, error| {
             let _ = err_proxy.send_event(AppEvent::NavigationError {
+                profile_id: pid_err.clone(),
                 tab_id,
                 url,
                 error,
             });
         }),
         on_process_failed: Box::new(move |reason| {
-            let _ = crash_proxy.send_event(AppEvent::ProcessFailed { tab_id, reason });
+            let _ = crash_proxy.send_event(AppEvent::ProcessFailed {
+                profile_id: pid_crash.clone(),
+                tab_id,
+                reason,
+            });
         }),
         on_download_event: Box::new(move |ev| {
             let _ = dl_proxy.send_event(AppEvent::DownloadEvent(ev));
@@ -2467,7 +3204,10 @@ fn create_page_webview(
         Arc::clone(&env.storage),
         Arc::clone(&env.block_popups),
         Box::new(move || {
-            let _ = blk_proxy.send_event(AppEvent::AdBlocked { tab_id });
+            let _ = blk_proxy.send_event(AppEvent::AdBlocked {
+                profile_id: pid_blk.clone(),
+                tab_id,
+            });
         }),
         callbacks,
     ) {
@@ -2480,6 +3220,7 @@ fn create_page_webview(
 fn serve_internal_page(
     req: Request<Vec<u8>>,
     storage: &StorageService,
+    profiles: &Arc<Mutex<ProfileManager>>,
     proxy: &EventLoopProxy<AppEvent>,
 ) -> Response<Cow<'static, [u8]>> {
     let path = req.uri().path();
@@ -2569,6 +3310,97 @@ fn serve_internal_page(
         storage.clear_history();
         let _ = proxy.send_event(AppEvent::ClearBrowsingData);
         return json_response(200, br#"{"ok":true}"#.to_vec());
+    }
+
+    if path == "/api/profiles" && method == Method::GET {
+        let Ok(mgr) = profiles.lock() else {
+            return json_response(500, br#"{"ok":false}"#.to_vec());
+        };
+        let payload = serde_json::json!({
+            "activeId": mgr.active_id(),
+            "profiles": mgr.profiles(),
+        });
+        return json_response(200, payload.to_string().into_bytes());
+    }
+
+    if path == "/api/profiles" && method == Method::POST {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct CreateProfileReq {
+            name: String,
+            #[serde(default)]
+            is_incognito: bool,
+            #[serde(default)]
+            color_a: Option<String>,
+            #[serde(default)]
+            color_b: Option<String>,
+        }
+        return match serde_json::from_slice::<CreateProfileReq>(req.body()) {
+            Ok(parsed) => {
+                let Ok(mut mgr) = profiles.lock() else {
+                    return json_response(500, br#"{"ok":false}"#.to_vec());
+                };
+                let created = mgr.create_profile(
+                    &parsed.name,
+                    parsed.color_a,
+                    parsed.color_b,
+                    parsed.is_incognito,
+                );
+                let _ = proxy.send_event(AppEvent::ProfilesChanged);
+                let bytes = serde_json::to_vec(&created).unwrap_or_else(|_| b"{}".to_vec());
+                json_response(200, bytes)
+            }
+            Err(_) => json_response(400, br#"{"ok":false,"error":"invalid json"}"#.to_vec()),
+        };
+    }
+
+    if path == "/api/profiles/switch" && method == Method::POST {
+        let id = req
+            .uri()
+            .query()
+            .and_then(|qs| {
+                url::form_urlencoded::parse(qs.as_bytes())
+                    .find(|(k, _)| k == "id")
+                    .map(|(_, v)| v.into_owned())
+            })
+            .unwrap_or_default();
+        if id.is_empty() {
+            return json_response(400, br#"{"ok":false,"error":"missing id"}"#.to_vec());
+        }
+        let _ = proxy.send_event(AppEvent::SwitchProfile { id });
+        return json_response(200, br#"{"ok":true}"#.to_vec());
+    }
+
+    if path == "/api/profiles/delete" && method == Method::POST {
+        let id = req
+            .uri()
+            .query()
+            .and_then(|qs| {
+                url::form_urlencoded::parse(qs.as_bytes())
+                    .find(|(k, _)| k == "id")
+                    .map(|(_, v)| v.into_owned())
+            })
+            .unwrap_or_default();
+        if id.is_empty() {
+            return json_response(400, br#"{"ok":false,"error":"missing id"}"#.to_vec());
+        }
+        let Ok(mut mgr) = profiles.lock() else {
+            return json_response(500, br#"{"ok":false}"#.to_vec());
+        };
+        let prev_active = mgr.active_id().to_string();
+        let ok = mgr.delete_profile(&id);
+        let next_active = mgr.active_id().to_string();
+        drop(mgr);
+        if ok {
+            if prev_active == id && next_active != id {
+                let _ = proxy.send_event(AppEvent::SwitchProfile { id: next_active });
+            }
+            let _ = proxy.send_event(AppEvent::DeleteProfileRuntime { id });
+        }
+        return json_response(
+            200,
+            serde_json::json!({ "ok": ok }).to_string().into_bytes(),
+        );
     }
 
     let body: &'static [u8] = match path {
@@ -2753,7 +3585,7 @@ fn push_all_ui(
     platform: &dyn PlatformBackend,
 ) {
     push_toolbar_state(window, tabs, ui_state, env, toolbar_wv, theme, platform);
-    push_sidebar_state(tabs, ui_state, &env.settings, sidebar_wv, theme, platform);
+    push_sidebar_state(tabs, ui_state, env, sidebar_wv, theme, platform);
     push_overlay_state(tabs, ui_state, env, overlay_wv, theme, platform);
 }
 
@@ -2775,6 +3607,12 @@ fn push_toolbar_state(
     } else {
         Vec::new()
     };
+    let profile_name = env
+        .profiles
+        .lock()
+        .ok()
+        .and_then(|g| g.get(&env.active_profile_id).map(|p| p.name.clone()))
+        .unwrap_or_else(|| "Personal".to_string());
     let state = ToolbarState {
         url: display_url,
         is_new_tab,
@@ -2795,8 +3633,10 @@ fn push_toolbar_state(
         bookmarks,
         has_downloads: !env.downloads.items().is_empty(),
         downloading_active: env.downloads.has_active(),
-        is_private: env.is_private,
+        is_private: env.is_effective_private(),
         zoom_pct: (tab.zoom_factor * 100.0).round() as u32,
+        profile_id: env.active_profile_id.clone(),
+        profile_name,
         theme: theme_str(theme),
         reduce_motion: acc.reduce_motion,
         reduce_transparency: acc.reduce_transparency,
@@ -2816,17 +3656,17 @@ fn push_toolbar_state(
 fn push_sidebar_state(
     tabs: &TabManager,
     ui_state: &AppUiState,
-    settings: &BrowserSettings,
+    env: &BrowserEnv,
     sidebar_wv: &WebView,
     theme: Theme,
     platform: &dyn PlatformBackend,
 ) {
-    let acc = resolve_accessibility(platform, settings);
+    let acc = resolve_accessibility(platform, &env.settings);
     let active_id = tabs.active_id();
     let snapshots = tabs
         .tabs()
         .iter()
-        .map(|tab| tab_snapshot(tab, tab.id == active_id))
+        .map(|tab| tab_snapshot(tab, tab.id == active_id, &env.adblock))
         .collect();
 
     let state = SidebarState {
@@ -2906,6 +3746,41 @@ fn push_overlay_state(
         None
     };
 
+    let profile_wheel = if ui_state.profile_wheel_open {
+        env.profiles.lock().ok().map(|mgr| ProfileWheelPayload {
+            hold_mode: ui_state.profile_wheel_hold_mode,
+            active_id: env.active_profile_id.clone(),
+            profiles: mgr
+                .profiles()
+                .iter()
+                .map(|p| {
+                    let is_active = p.id == env.active_profile_id;
+                    let open_tabs = if is_active {
+                        tabs.tabs().len()
+                    } else {
+                        env.inactive_profiles
+                            .get(&p.id)
+                            .map(|r| r.tabs.tabs().len())
+                            .unwrap_or(0)
+                    };
+                    ProfileCardPayload {
+                        id: p.id.clone(),
+                        name: p.name.clone(),
+                        subtitle: p.subtitle.clone(),
+                        color_a: p.color_a.clone(),
+                        color_b: p.color_b.clone(),
+                        is_incognito: p.is_incognito,
+                        is_default: p.is_default,
+                        is_active,
+                        open_tabs,
+                    }
+                })
+                .collect(),
+        })
+    } else {
+        None
+    };
+
     let state = OverlayState {
         theme: theme_str(theme),
         reduce_motion: acc.reduce_motion,
@@ -2916,6 +3791,7 @@ fn push_overlay_state(
         downloads_panel,
         find_bar,
         permission_prompt: ui_state.permission_queue.front().cloned(),
+        profile_wheel,
         frame_stats: ui_state.frame_stats(),
     };
 
@@ -2934,10 +3810,20 @@ fn push_overlay_state(
     }
 }
 
-fn probe_youtube_logs(tab_id: TabId, wv: &WebView, proxy: &EventLoopProxy<AppEvent>) {
+fn probe_youtube_logs(
+    profile_id: &str,
+    tab_id: TabId,
+    wv: &WebView,
+    proxy: &EventLoopProxy<AppEvent>,
+) {
     let p = proxy.clone();
+    let pid = profile_id.to_string();
     let _ = wv.evaluate_script_with_callback("window.__lumenYtLog || []", move |raw_json| {
-        let _ = p.send_event(AppEvent::YoutubeLogProbeResult { tab_id, raw_json });
+        let _ = p.send_event(AppEvent::YoutubeLogProbeResult {
+            profile_id: pid.clone(),
+            tab_id,
+            raw_json,
+        });
     });
 }
 
@@ -3060,7 +3946,7 @@ fn fetch_online_suggestions(query: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn tab_snapshot(tab: &Tab, is_active: bool) -> TabSnapshot {
+fn tab_snapshot(tab: &Tab, is_active: bool, adblock: &AdblockService) -> TabSnapshot {
     let (clean_url, is_new_tab) = tab.display_url();
     let host = Url::parse(&clean_url)
         .ok()
@@ -3085,11 +3971,13 @@ fn tab_snapshot(tab: &Tab, is_active: bool) -> TabSnapshot {
         is_playing_audio: tab.is_playing_audio,
         is_sleeping: tab.is_sleeping,
         is_new_tab,
+        blocked_count: tab.blocked_count,
+        shield_active: is_new_tab || adblock.is_enabled_for_host(&host),
     }
 }
 
 fn persist_session(env: &BrowserEnv, tabs: &TabManager) {
-    if env.is_private || !env.settings.restore_session {
+    if env.is_effective_private() || !env.settings.restore_session {
         return;
     }
     let active_id = tabs.active_id();
@@ -3178,10 +4066,13 @@ fn html_escape(raw: &str) -> String {
     out
 }
 
-fn update_window_title(window: &Window, tab: &Tab, is_private: bool) {
-    let suffix = if is_private { "Lumen (Private)" } else { "Lumen" };
+fn update_window_title(window: &Window, tab: &Tab, profile_label: Option<&str>) {
+    let suffix = match profile_label {
+        Some(label) if !label.is_empty() => format!("Lumen ({label})"),
+        _ => "Lumen".to_string(),
+    };
     let title_text = if tab.title.is_empty() {
-        suffix.to_string()
+        suffix
     } else {
         format!("{} — {suffix}", tab.title)
     };

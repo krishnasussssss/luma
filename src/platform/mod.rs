@@ -35,6 +35,9 @@ pub enum BrowserShortcut {
     Print,
     OpenSettings,
     OpenHistory,
+    ToggleProfileWheel,
+    GKeyDown { is_repeat: bool },
+    GKeyUp,
     NextTab,
     PrevTab,
     SelectTab(usize),
@@ -92,6 +95,7 @@ pub trait PlatformBackend {
     fn set_low_memory_mode(&self, webview: &WebView, low: bool);
     fn set_suspended(&self, webview: &WebView, suspended: bool);
     fn trim_process_memory(&self);
+    fn is_key_down_g(&self) -> bool;
 
     fn install_shortcuts(
         &self,

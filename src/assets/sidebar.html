@@ -403,6 +403,65 @@
       stroke-linecap: round;
     }
 
+    .tab-shield {
+      height: 20px;
+      min-width: 20px;
+      padding: 0 4px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      cursor: pointer;
+      font-family: inherit;
+      font-size: 10px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      opacity: 0;
+      flex-shrink: 0;
+      transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease, transform 140ms var(--spring);
+    }
+
+    .tab-shield.active {
+      color: var(--accent);
+    }
+
+    .tab-shield.has-blocks,
+    .tab-row:hover .tab-shield,
+    .tab-row.active .tab-shield {
+      opacity: 0.9;
+    }
+
+    .tab-shield:hover {
+      opacity: 1 !important;
+      background: var(--surface-subtle);
+    }
+
+    .tab-shield:active {
+      transform: scale(0.88);
+    }
+
+    .tab-shield svg {
+      width: 12px;
+      height: 12px;
+      stroke: currentColor;
+      stroke-width: 1.75;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      fill: none;
+    }
+
+    .tab-shield-count:empty {
+      display: none;
+    }
+
+    .newtab-btn.shield-active {
+      color: var(--accent);
+    }
+
     /* Bottom + New Tab action */
     .sidebar-footer {
       position: relative;
@@ -497,6 +556,18 @@
     <div class="sidebar-inner">
       <div id="tab-list" role="tablist"></div>
       <div class="sidebar-footer">
+        <button class="newtab-btn" id="btn-adblock" title="Lumen Ad Blocker Checker">
+          <span class="newtab-icon">
+            <svg viewBox="0 0 16 16" fill="none"><path d="M8 2.2L13 4.2v3.7c0 3-2.1 5.1-5 6-2.9-.9-5-3-5-6V4.2L8 2.2z"/></svg>
+          </span>
+          <span class="newtab-label" id="adblock-label">Ad Blocker</span>
+        </button>
+        <button class="newtab-btn" id="btn-profiles" title="Switch Profile (Hold G)">
+          <span class="newtab-icon">
+            <svg viewBox="0 0 16 16" fill="none"><circle cx="8" cy="5.5" r="2.5"/><path d="M3.2 13.5c.6-2.3 2.5-3.5 4.8-3.5s4.2 1.2 4.8 3.5"/></svg>
+          </span>
+          <span class="newtab-label">Profiles (Hold G)</span>
+        </button>
         <button class="newtab-btn" id="btn-private" title="New Private Window (Ctrl+Shift+N)">
           <span class="newtab-icon">
             <svg viewBox="0 0 16 16" fill="none"><path d="M2.5 8.5c1.5-2.6 3.6-4 5.5-4s4 1.4 5.5 4c-1.5 2.6-3.6 4-5.5 4s-4-1.4-5.5-4z"/><circle cx="8" cy="8.5" r="1.5"/></svg>
@@ -613,6 +684,12 @@
       btnNewTab.addEventListener("click", () => {
         send({ type: "new_tab", url: null });
       });
+      document.getElementById("btn-adblock").addEventListener("click", () => {
+        send({ type: "toggle_shield_panel" });
+      });
+      document.getElementById("btn-profiles").addEventListener("click", () => {
+        send({ type: "open_profile_wheel" });
+      });
       document.getElementById("btn-private").addEventListener("click", () => {
         send({ type: "open_private_window" });
       });
@@ -688,11 +765,34 @@
         titleEl.className = "tab-title";
         titleEl.textContent = tab.title || tab.hostLabel || "New Tab";
 
+        const shieldBtn = document.createElement("button");
+        shieldBtn.className = "tab-shield";
+        if (tab.shieldActive) shieldBtn.classList.add("active");
+        if (tab.blockedCount > 0) shieldBtn.classList.add("has-blocks");
+        shieldBtn.title = tab.blockedCount > 0
+          ? `Ad Blocker: ${tab.blockedCount} blocked`
+          : "Ad Blocker Checker";
+        shieldBtn.setAttribute("aria-label", "Ad Blocker Checker");
+        const svgNS = "http://www.w3.org/2000/svg";
+        const sSvg = document.createElementNS(svgNS, "svg");
+        sSvg.setAttribute("viewBox", "0 0 16 16");
+        const sPath = document.createElementNS(svgNS, "path");
+        sPath.setAttribute("d", "M8 2.2L13 4.2v3.7c0 3-2.1 5.1-5 6-2.9-.9-5-3-5-6V4.2L8 2.2z");
+        sSvg.appendChild(sPath);
+        const sCount = document.createElement("span");
+        sCount.className = "tab-shield-count";
+        sCount.textContent = tab.blockedCount > 0 ? String(tab.blockedCount) : "";
+        shieldBtn.appendChild(sSvg);
+        shieldBtn.appendChild(sCount);
+        shieldBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          send({ type: "open_tab_shield", id: tab.id });
+        });
+
         const closeBtn = document.createElement("button");
         closeBtn.className = "tab-close";
         closeBtn.title = "Close Tab (Ctrl+W)";
         closeBtn.setAttribute("aria-label", "Close Tab");
-        const svgNS = "http://www.w3.org/2000/svg";
         const xSvg = document.createElementNS(svgNS, "svg");
         xSvg.setAttribute("viewBox", "0 0 12 12");
         const p = document.createElementNS(svgNS, "path");
@@ -706,6 +806,7 @@
         });
 
         meta.appendChild(titleEl);
+        meta.appendChild(shieldBtn);
         meta.appendChild(closeBtn);
         row.appendChild(meta);
 
@@ -730,7 +831,7 @@
 
         // Pointer drag reorder with FLIP animation
         row.addEventListener("pointerdown", (e) => {
-          if (e.button !== 0 || e.target.closest(".tab-close")) return;
+          if (e.button !== 0 || e.target.closest(".tab-close, .tab-shield")) return;
           const startY = e.clientY;
           let startedDrag = false;
           let currentTargetIdx = index;
@@ -798,6 +899,8 @@
           t.isPlayingAudio ? 1 : 0,
           t.isSleeping ? 1 : 0,
           t.isNewTab ? 1 : 0,
+          t.blockedCount || 0,
+          t.shieldActive ? 1 : 0,
           t.favicon ? t.favicon.length : 0
         ].join("|")).join(";");
       }
@@ -813,6 +916,16 @@
         row.title = tab.title || tab.hostLabel || "Tab";
         const titleEl = row.querySelector(".tab-title");
         if (titleEl) titleEl.textContent = tab.title || tab.hostLabel || "New Tab";
+        const shieldBtn = row.querySelector(".tab-shield");
+        if (shieldBtn) {
+          shieldBtn.classList.toggle("active", Boolean(tab.shieldActive));
+          shieldBtn.classList.toggle("has-blocks", tab.blockedCount > 0);
+          shieldBtn.title = tab.blockedCount > 0
+            ? `Ad Blocker: ${tab.blockedCount} blocked`
+            : "Ad Blocker Checker";
+          const sc = shieldBtn.querySelector(".tab-shield-count");
+          if (sc) sc.textContent = tab.blockedCount > 0 ? String(tab.blockedCount) : "";
+        }
       }
 
       function renderTabsWithFlip(tabs) {
@@ -895,6 +1008,16 @@
         document.documentElement.classList.toggle("reduce-transparency", Boolean(state.reduceTransparency));
 
         renderTabsWithFlip(state.tabs || []);
+
+        const activeTab = (state.tabs || []).find((t) => t.isActive);
+        const adBtn = document.getElementById("btn-adblock");
+        const adLbl = document.getElementById("adblock-label");
+        if (adBtn && adLbl && activeTab) {
+          adBtn.classList.toggle("shield-active", Boolean(activeTab.shieldActive));
+          adLbl.textContent = activeTab.blockedCount > 0
+            ? `Ad Blocker · ${activeTab.blockedCount}`
+            : (activeTab.shieldActive ? "Ad Blocker · On" : "Ad Blocker · Off");
+        }
 
         if (state.expanded !== wasExpanded) {
           sidebar.classList.add("animating");

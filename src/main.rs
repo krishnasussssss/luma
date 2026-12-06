@@ -5,6 +5,7 @@ mod adblock_resources;
 mod app;
 mod downloads;
 mod platform;
+mod profiles;
 mod storage;
 mod tabs;
 mod ui_bridge;
