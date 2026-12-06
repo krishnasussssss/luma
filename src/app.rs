@@ -9,8 +9,9 @@ use crate::storage::{BrowserSettings, SavedSessionTab, StorageService, ThemePref
 use crate::tabs::{CloseResult, Tab, TabId, TabManager};
 use crate::ui_bridge::{
     ContextMenuPayload, FindBarPayload, FrameStatsPayload, OverlayState, PermissionPromptPayload,
-    ProfileCardPayload, ProfileWheelPayload, ShieldListInfo, ShieldPanelPayload, SidebarState,
-    SuggestionItem, TabSnapshot, ToolbarState, UiCommand, WindowAction, parse_ui_command,
+    ProfileCardPayload, ProfileTransitionPayload, ProfileWheelPayload, ShieldListInfo,
+    ShieldPanelPayload, SidebarState, SuggestionItem, TabSnapshot, ToolbarState, UiCommand,
+    WindowAction, parse_ui_command,
 };
 use crate::url_util::{
     INTERNAL_HISTORY_URL, INTERNAL_NEWTAB_URL, INTERNAL_SETTINGS_URL, SearchEngine,
@@ -105,6 +106,7 @@ const COLLECT_CLASSES_IDS_JS: &str = r#"(function(){
 })()"#;
 
 const IS_EDITABLE_JS: &str = r#"(function(){
+  if (!document.hasFocus()) return false;
   var e = document.activeElement;
   if (!e) return false;
   if (e.isContentEditable) return true;
@@ -167,10 +169,15 @@ enum AppEvent {
         id: String,
     },
     ProfilesChanged,
-    GHoldTimer {
+    ShiftGToggleProbe {
         seq: u64,
-        from_probe: bool,
         is_editable: bool,
+    },
+    ProfileTransitionEnd {
+        seq: u64,
+    },
+    ProfileTransitionCleanup {
+        seq: u64,
     },
     OnlineSuggestions {
         seq: u64,
@@ -223,11 +230,11 @@ struct AppUiState {
     find_bar_visible: bool,
     permission_queue: VecDeque<PermissionPromptPayload>,
     profile_wheel_open: bool,
-    profile_wheel_hold_mode: bool,
+    profile_transition: Option<ProfileTransitionPayload>,
+    profile_transition_fading: bool,
     address_bar_focused: bool,
-    g_key_down: bool,
-    g_hold_seq: u64,
-    g_probe_editable: Option<bool>,
+    shift_g_seq: u64,
+    transition_seq: u64,
     is_fullscreen: bool,
     frame_hud_visible: bool,
     frame_samples: VecDeque<f64>,
@@ -250,11 +257,11 @@ impl AppUiState {
             find_bar_visible: false,
             permission_queue: VecDeque::new(),
             profile_wheel_open: false,
-            profile_wheel_hold_mode: false,
+            profile_transition: None,
+            profile_transition_fading: false,
             address_bar_focused: false,
-            g_key_down: false,
-            g_hold_seq: 0,
-            g_probe_editable: None,
+            shift_g_seq: 0,
+            transition_seq: 0,
             is_fullscreen: false,
             frame_hud_visible: false,
             frame_samples: VecDeque::with_capacity(240),
@@ -328,6 +335,8 @@ impl AppUiState {
             || self.downloads_panel_open
             || !self.permission_queue.is_empty()
             || self.profile_wheel_open
+            || self.profile_transition.is_some()
+            || self.profile_transition_fading
             || self.suggestions.as_ref().is_some_and(|s| !s.is_empty())
     }
 
@@ -1281,35 +1290,20 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }
                 }
-                AppEvent::GHoldTimer {
-                    seq,
-                    from_probe,
-                    is_editable,
-                } => {
-                    if seq != ui_state.g_hold_seq || !ui_state.g_key_down {
-                        return;
-                    }
-                    if from_probe {
-                        ui_state.g_probe_editable = Some(is_editable);
-                        if is_editable {
-                            ui_state.g_key_down = false;
-                        }
-                        return;
-                    }
-                    if ui_state.g_probe_editable == Some(true)
+                AppEvent::ShiftGToggleProbe { seq, is_editable } => {
+                    if seq != ui_state.shift_g_seq
+                        || is_editable
                         || ui_state.address_bar_focused
                         || ui_state.find_bar_visible
-                        || !platform.is_key_down_g()
                     {
-                        ui_state.g_key_down = false;
                         return;
                     }
-                    ui_state.profile_wheel_open = true;
-                    ui_state.profile_wheel_hold_mode = true;
+                    ui_state.profile_wheel_open = !ui_state.profile_wheel_open;
                     ui_state.context_menu = None;
                     ui_state.shield_panel_open = false;
                     ui_state.downloads_panel_open = false;
                     ui_state.suggestions = None;
+                    set_background_blur(&tabs, &sidebar_wv, ui_state.profile_wheel_open);
                     sync_overlay_visibility(
                         &window,
                         &ui_state,
@@ -1325,7 +1319,59 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         current_theme,
                         platform.as_ref(),
                     );
-                    let _ = overlay_wv.focus();
+                    if ui_state.profile_wheel_open {
+                        let _ = overlay_wv.focus();
+                    } else if let Some(wv) = tabs.active_tab().webview.as_ref() {
+                        let _ = wv.focus();
+                    }
+                }
+                AppEvent::ProfileTransitionEnd { seq } => {
+                    if ui_state
+                        .profile_transition
+                        .as_ref()
+                        .is_some_and(|t| t.seq == seq)
+                    {
+                        ui_state.profile_transition = None;
+                        ui_state.profile_transition_fading = true;
+                        push_overlay_state(
+                            &tabs,
+                            &ui_state,
+                            &env,
+                            &overlay_wv,
+                            current_theme,
+                            platform.as_ref(),
+                        );
+                        let p_clean = env.proxy.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(230));
+                            let _ = p_clean.send_event(AppEvent::ProfileTransitionCleanup { seq });
+                        });
+                    }
+                }
+                AppEvent::ProfileTransitionCleanup { seq } => {
+                    if seq == ui_state.transition_seq && ui_state.profile_transition.is_none() {
+                        ui_state.profile_transition_fading = false;
+                        sync_overlay_visibility(
+                            &window,
+                            &ui_state,
+                            &env.settings,
+                            &overlay_wv,
+                            platform.as_ref(),
+                        );
+                        push_overlay_state(
+                            &tabs,
+                            &ui_state,
+                            &env,
+                            &overlay_wv,
+                            current_theme,
+                            platform.as_ref(),
+                        );
+                        if !ui_state.needs_overlay_visible() {
+                            if let Some(wv) = tabs.active_tab().webview.as_ref() {
+                                let _ = wv.focus();
+                            }
+                        }
+                    }
                 }
                 AppEvent::Shortcut(sc) => {
                     handle_shortcut(
@@ -1448,12 +1494,13 @@ fn handle_ui_command(
             push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
         }
         UiCommand::Navigate { input } => {
+            ui_state.address_bar_focused = false;
             ui_state.suggestions = None;
             ui_state.context_menu = None;
             ui_state.shield_panel_open = false;
             ui_state.downloads_panel_open = false;
             ui_state.profile_wheel_open = false;
-            ui_state.profile_wheel_hold_mode = false;
+            set_background_blur(tabs, sidebar_wv, false);
             if let Some(target) = resolve_omnibox_input(&input, env.settings.search_engine) {
                 let tab = tabs.active_tab_mut();
                 tab.url = target.clone();
@@ -1779,7 +1826,7 @@ fn handle_ui_command(
                 ui_state.shield_panel_open = false;
                 ui_state.downloads_panel_open = false;
                 ui_state.profile_wheel_open = false;
-                ui_state.profile_wheel_hold_mode = false;
+                set_background_blur(tabs, sidebar_wv, false);
                 ui_state.context_menu = Some(ContextMenuPayload {
                     tab_id: id,
                     x,
@@ -1797,7 +1844,7 @@ fn handle_ui_command(
             ui_state.suggestions = None;
             ui_state.downloads_panel_open = false;
             ui_state.profile_wheel_open = false;
-            ui_state.profile_wheel_hold_mode = false;
+            set_background_blur(tabs, sidebar_wv, false);
             ui_state.shield_panel_open = !ui_state.shield_panel_open;
             if ui_state.shield_panel_open {
                 let tab = tabs.active_tab();
@@ -1874,6 +1921,8 @@ fn handle_ui_command(
             ui_state.context_menu = None;
             ui_state.suggestions = None;
             ui_state.shield_panel_open = false;
+            ui_state.profile_wheel_open = false;
+            set_background_blur(tabs, sidebar_wv, false);
             ui_state.downloads_panel_open = !ui_state.downloads_panel_open;
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
             push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
@@ -1998,7 +2047,7 @@ fn handle_ui_command(
             ui_state.suggestions = None;
             ui_state.downloads_panel_open = false;
             ui_state.profile_wheel_open = false;
-            ui_state.profile_wheel_hold_mode = false;
+            set_background_blur(tabs, sidebar_wv, false);
             if ui_state.shield_panel_open {
                 let tab = tabs.active_tab();
                 if youtube::is_youtube_host(&host_from_url(&tab.url)) {
@@ -2022,34 +2071,42 @@ fn handle_ui_command(
         }
         UiCommand::OpenProfileWheel => {
             ui_state.profile_wheel_open = !ui_state.profile_wheel_open;
-            ui_state.profile_wheel_hold_mode = false;
             ui_state.context_menu = None;
             ui_state.suggestions = None;
             ui_state.shield_panel_open = false;
             ui_state.downloads_panel_open = false;
+            set_background_blur(tabs, sidebar_wv, ui_state.profile_wheel_open);
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
             push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
             if ui_state.profile_wheel_open {
                 let _ = overlay_wv.focus();
+            } else if let Some(wv) = tabs.active_tab().webview.as_ref() {
+                let _ = wv.focus();
             }
         }
         UiCommand::SwitchProfile { id } => {
             ui_state.profile_wheel_open = false;
-            ui_state.profile_wheel_hold_mode = false;
-            sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+            set_background_blur(tabs, sidebar_wv, false);
             let _ = env.proxy.send_event(AppEvent::SwitchProfile { id });
         }
-        UiCommand::CreateProfile { name, is_incognito } => {
+        UiCommand::CreateProfile {
+            name,
+            is_incognito,
+            color_a,
+            color_b,
+        } => {
             let created_id = env
                 .profiles
                 .lock()
                 .ok()
-                .map(|mut g| g.create_profile(&name, None, None, is_incognito).id);
+                .map(|mut g| g.create_profile(&name, color_a, color_b, is_incognito).id);
             ui_state.profile_wheel_open = false;
-            ui_state.profile_wheel_hold_mode = false;
-            sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+            set_background_blur(tabs, sidebar_wv, false);
             if let Some(new_id) = created_id {
                 let _ = env.proxy.send_event(AppEvent::SwitchProfile { id: new_id });
+            } else {
+                sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+                push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
             }
         }
         UiCommand::DeleteProfile { id } => {
@@ -2070,14 +2127,22 @@ fn handle_ui_command(
             }
         }
         UiCommand::DismissOverlay => {
+            let had_wheel = ui_state.profile_wheel_open;
             ui_state.context_menu = None;
             ui_state.suggestions = None;
             ui_state.shield_panel_open = false;
             ui_state.downloads_panel_open = false;
             ui_state.profile_wheel_open = false;
-            ui_state.profile_wheel_hold_mode = false;
+            if had_wheel {
+                set_background_blur(tabs, sidebar_wv, false);
+            }
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
             push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+            if had_wheel && !ui_state.needs_overlay_visible() {
+                if let Some(wv) = tabs.active_tab().webview.as_ref() {
+                    let _ = wv.focus();
+                }
+            }
             if !ui_state.is_sidebar_expanded(tabs) {
                 push_sidebar_state(
                     tabs,
@@ -2094,8 +2159,10 @@ fn handle_ui_command(
             ui_state.context_menu = None;
             ui_state.shield_panel_open = false;
             ui_state.downloads_panel_open = false;
-            ui_state.profile_wheel_open = false;
-            ui_state.profile_wheel_hold_mode = false;
+            if ui_state.profile_wheel_open {
+                ui_state.profile_wheel_open = false;
+                set_background_blur(tabs, sidebar_wv, false);
+            }
             if !focused {
                 ui_state.suggestions = None;
                 ui_state.online_sug_terms.clear();
@@ -2144,8 +2211,10 @@ fn handle_ui_command(
         },
         UiCommand::ReturnFocusToPage => {
             ui_state.address_bar_focused = false;
-            ui_state.profile_wheel_open = false;
-            ui_state.profile_wheel_hold_mode = false;
+            if ui_state.profile_wheel_open {
+                ui_state.profile_wheel_open = false;
+                set_background_blur(tabs, sidebar_wv, false);
+            }
             ui_state.suggestions = None;
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
             push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
@@ -2218,8 +2287,10 @@ fn open_or_navigate_internal(
     ui_state.context_menu = None;
     ui_state.shield_panel_open = false;
     ui_state.downloads_panel_open = false;
-    ui_state.profile_wheel_open = false;
-    ui_state.profile_wheel_hold_mode = false;
+    if ui_state.profile_wheel_open {
+        ui_state.profile_wheel_open = false;
+        set_background_blur(tabs, sidebar_wv, false);
+    }
     ui_state.suggestions = None;
     if let Some(existing_id) = tabs.tabs().iter().find(|t| t.url == target_url).map(|t| t.id) {
         if let Some((prev_id, next_id)) = tabs.select_tab(existing_id) {
@@ -2437,8 +2508,10 @@ fn handle_shortcut(
             ui_state.context_menu = None;
             ui_state.shield_panel_open = false;
             ui_state.downloads_panel_open = false;
-            ui_state.profile_wheel_open = false;
-            ui_state.profile_wheel_hold_mode = false;
+            if ui_state.profile_wheel_open {
+                ui_state.profile_wheel_open = false;
+                set_background_blur(tabs, sidebar_wv, false);
+            }
             ui_state.suggestions = None;
             ui_state.find_bar_visible = true;
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
@@ -2621,60 +2694,44 @@ fn handle_shortcut(
         }
         BrowserShortcut::ToggleProfileWheel => {
             ui_state.profile_wheel_open = !ui_state.profile_wheel_open;
-            ui_state.profile_wheel_hold_mode = false;
             ui_state.context_menu = None;
             ui_state.shield_panel_open = false;
             ui_state.downloads_panel_open = false;
             ui_state.suggestions = None;
+            set_background_blur(tabs, sidebar_wv, ui_state.profile_wheel_open);
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
             push_overlay_state(tabs, ui_state, env, overlay_wv, *current_theme, platform);
             if ui_state.profile_wheel_open {
                 let _ = overlay_wv.focus();
+            } else if let Some(wv) = tabs.active_tab().webview.as_ref() {
+                let _ = wv.focus();
             }
         }
-        BrowserShortcut::GKeyDown { is_repeat } => {
-            if is_repeat
-                || ui_state.g_key_down
-                || ui_state.profile_wheel_open
-                || ui_state.address_bar_focused
-                || ui_state.find_bar_visible
-            {
+        BrowserShortcut::ShiftToggleProfileWheel => {
+            if ui_state.address_bar_focused || ui_state.find_bar_visible {
                 return;
             }
-            ui_state.g_key_down = true;
-            ui_state.g_hold_seq = ui_state.g_hold_seq.wrapping_add(1);
-            ui_state.g_probe_editable = None;
-            let seq = ui_state.g_hold_seq;
-
-            if let Some(wv) = tabs.active_tab().webview.as_ref() {
-                let p_probe = env.proxy.clone();
+            ui_state.shift_g_seq = ui_state.shift_g_seq.wrapping_add(1);
+            let seq = ui_state.shift_g_seq;
+            let probe_wv = if ui_state.profile_wheel_open {
+                Some(overlay_wv)
+            } else {
+                tabs.active_tab().webview.as_ref()
+            };
+            if let Some(wv) = probe_wv {
+                let p = env.proxy.clone();
                 let _ = wv.evaluate_script_with_callback(IS_EDITABLE_JS, move |raw| {
                     let is_ed = raw.trim() == "true";
-                    let _ = p_probe.send_event(AppEvent::GHoldTimer {
+                    let _ = p.send_event(AppEvent::ShiftGToggleProbe {
                         seq,
-                        from_probe: true,
                         is_editable: is_ed,
                     });
                 });
-            }
-
-            let p_timer = env.proxy.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(200));
-                let _ = p_timer.send_event(AppEvent::GHoldTimer {
+            } else {
+                let _ = env.proxy.send_event(AppEvent::ShiftGToggleProbe {
                     seq,
-                    from_probe: false,
                     is_editable: false,
                 });
-            });
-        }
-        BrowserShortcut::GKeyUp => {
-            ui_state.g_key_down = false;
-            ui_state.g_hold_seq = ui_state.g_hold_seq.wrapping_add(1);
-            if ui_state.profile_wheel_open && ui_state.profile_wheel_hold_mode {
-                let _ = overlay_wv.evaluate_script(
-                    "window.__lumenCommitProfileWheel && window.__lumenCommitProfileWheel();",
-                );
             }
         }
     }
@@ -2697,11 +2754,11 @@ fn switch_active_profile(
     platform: &dyn PlatformBackend,
 ) {
     ui_state.profile_wheel_open = false;
-    ui_state.profile_wheel_hold_mode = false;
     ui_state.context_menu = None;
     ui_state.shield_panel_open = false;
     ui_state.downloads_panel_open = false;
     ui_state.suggestions = None;
+    set_background_blur(tabs, sidebar_wv, false);
 
     if target_id == env.active_profile_id {
         sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
@@ -2719,6 +2776,19 @@ fn switch_active_profile(
         mgr.set_active(target_id);
         p
     };
+
+    ui_state.transition_seq = ui_state.transition_seq.wrapping_add(1);
+    let tr_seq = ui_state.transition_seq;
+    ui_state.profile_transition_fading = false;
+    ui_state.profile_transition = Some(ProfileTransitionPayload {
+        seq: tr_seq,
+        name: target_profile.name.clone(),
+        color_a: target_profile.color_a.clone(),
+        color_b: target_profile.color_b.clone(),
+        is_incognito: target_profile.is_incognito,
+    });
+    sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+    push_overlay_state(tabs, ui_state, env, overlay_wv, *current_theme, platform);
 
     persist_session(env, tabs);
     for tab in tabs.tabs() {
@@ -2796,6 +2866,7 @@ fn switch_active_profile(
         overlay_wv,
         platform,
     );
+    platform.bring_to_front(overlay_wv);
     update_window_title(
         window,
         tabs.active_tab(),
@@ -2812,6 +2883,12 @@ fn switch_active_profile(
         *current_theme,
         platform,
     );
+
+    let p_end = env.proxy.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(160));
+        let _ = p_end.send_event(AppEvent::ProfileTransitionEnd { seq: tr_seq });
+    });
 }
 
 fn build_tabs_for_profile(
@@ -3748,7 +3825,7 @@ fn push_overlay_state(
 
     let profile_wheel = if ui_state.profile_wheel_open {
         env.profiles.lock().ok().map(|mgr| ProfileWheelPayload {
-            hold_mode: ui_state.profile_wheel_hold_mode,
+            hold_mode: false,
             active_id: env.active_profile_id.clone(),
             profiles: mgr
                 .profiles()
@@ -3792,6 +3869,7 @@ fn push_overlay_state(
         find_bar,
         permission_prompt: ui_state.permission_queue.front().cloned(),
         profile_wheel,
+        profile_transition: ui_state.profile_transition.clone(),
         frame_stats: ui_state.frame_stats(),
     };
 
@@ -3919,13 +3997,22 @@ fn build_suggestions(
     items
 }
 
+fn set_background_blur(tabs: &TabManager, sidebar_wv: &WebView, blurred: bool) {
+    let script = if blurred {
+        "(function(){var p=document.head||document.documentElement;if(!p)return;var s=document.getElementById('lumen-wheel-blur');if(!s){s=document.createElement('style');s.id='lumen-wheel-blur';p.appendChild(s);}s.textContent='html{filter:blur(14px) saturate(1.15) brightness(0.86)!important;transform:scale(1.015)!important;transform-origin:center center!important;transition:filter 180ms cubic-bezier(0.22,1,0.36,1),transform 180ms cubic-bezier(0.22,1,0.36,1)!important;overflow:hidden!important;}';})();"
+    } else {
+        "(function(){var s=document.getElementById('lumen-wheel-blur');if(s)s.remove();})();"
+    };
+    let _ = sidebar_wv.evaluate_script(script);
+    if let Some(wv) = tabs.active_tab().webview.as_ref() {
+        let _ = wv.evaluate_script(script);
+    }
+}
+
 fn fetch_online_suggestions(query: &str) -> Vec<String> {
     let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
     let req_url = format!("https://duckduckgo.com/ac/?q={encoded}&type=list");
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(3)))
-        .build();
-    let agent: ureq::Agent = config.into();
+    let agent = build_suggestions_agent();
     let Ok(mut resp) = agent.get(&req_url).call() else {
         return Vec::new();
     };
@@ -4108,6 +4195,30 @@ fn webview_data_dir() -> PathBuf {
     app_data_root().join("WebView2")
 }
 
+fn build_suggestions_agent() -> ureq::Agent {
+    let tls_config = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
+    ureq::Agent::config_builder()
+        .tls_config(tls_config)
+        .timeout_connect(Some(Duration::from_millis(1500)))
+        .timeout_global(Some(Duration::from_millis(2500)))
+        .user_agent("Lumen/0.1")
+        .build()
+        .into()
+}
+
 fn adblock_data_dir() -> PathBuf {
     app_data_root().join("adblock")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggestions_agent_builds_with_native_tls() {
+        let _agent = build_suggestions_agent();
+    }
 }

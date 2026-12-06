@@ -609,7 +609,7 @@
       background: var(--surface-subtle);
     }
 
-    /* 3D Drum / Bulge Profile Switcher Wheel (Hold G) */
+    /* 3D Drum / Bulge Profile Switcher Wheel (Shift+G) */
     #profile-wheel {
       position: fixed;
       inset: 0;
@@ -619,21 +619,100 @@
       justify-content: center;
       gap: 18px;
       padding: 24px;
-      background: rgba(242, 242, 246, 0.58);
+      background: rgba(242, 244, 248, 0.44);
       backdrop-filter: blur(26px) saturate(1.25);
       -webkit-backdrop-filter: blur(26px) saturate(1.25);
       opacity: 0;
-      transition: opacity 180ms var(--spring);
+      transform: scale(1.025);
+      transition: opacity 200ms var(--spring), transform 220ms var(--spring);
       z-index: 40;
     }
 
     html[data-theme="dark"] #profile-wheel {
-      background: rgba(14, 14, 18, 0.56);
+      background: rgba(12, 12, 16, 0.48);
     }
 
     #profile-wheel.open {
       display: flex;
       opacity: 1;
+      transform: scale(1);
+    }
+
+    /* Smooth 60fps in-window profile switch veil */
+    #profile-transition {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      z-index: 60;
+      opacity: 0;
+      transform: scale(1.03);
+      background: rgba(242, 244, 248, 0.78);
+      transition: opacity 210ms var(--spring), transform 240ms var(--spring);
+      overflow: hidden;
+    }
+
+    html[data-theme="dark"] #profile-transition {
+      background: rgba(14, 14, 18, 0.80);
+    }
+
+    #profile-transition.visible {
+      display: flex;
+    }
+
+    #profile-transition.active {
+      opacity: 1;
+      transform: scale(1);
+    }
+
+    .pt-orb {
+      position: absolute;
+      width: 440px;
+      height: 440px;
+      border-radius: 50%;
+      filter: blur(64px);
+      opacity: 0.42;
+      pointer-events: none;
+      transform: translate3d(0, 0, 0) scale(0.95);
+      transition: transform 260ms var(--spring);
+    }
+
+    #profile-transition.active .pt-orb {
+      transform: translate3d(0, 0, 0) scale(1.08);
+    }
+
+    .pt-pill {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 20px 12px 14px;
+      border-radius: 18px;
+      background: var(--panel);
+      box-shadow: var(--shadow-panel);
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      transform: translate3d(0, 8px, 0) scale(0.94);
+      transition: transform 240ms var(--spring);
+    }
+
+    #profile-transition.active .pt-pill {
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+
+    .pt-swatch {
+      width: 30px;
+      height: 30px;
+      border-radius: 9px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: #FFFFFF;
+      font-size: 14px;
+      font-weight: 700;
     }
 
     .pw-header {
@@ -696,6 +775,38 @@
 
     .pw-card.is-center {
       box-shadow: 0 26px 60px rgba(0, 0, 0, 0.44), 0 0 0 2px rgba(255, 255, 255, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.38);
+    }
+
+    .pw-card.pw-create-card {
+      background: rgba(255, 255, 255, 0.14);
+      border: 1.5px dashed rgba(255, 255, 255, 0.42);
+      color: var(--text);
+    }
+
+    html[data-theme="dark"] .pw-card.pw-create-card {
+      background: rgba(255, 255, 255, 0.08);
+      color: #F5F5F7;
+    }
+
+    .pw-del-btn {
+      width: 22px;
+      height: 22px;
+      border: none;
+      border-radius: 50%;
+      background: rgba(0, 0, 0, 0.28);
+      color: #FFFFFF;
+      font-size: 13px;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background-color 120ms ease, transform 120ms var(--spring);
+    }
+
+    .pw-del-btn:hover {
+      background: rgba(255, 69, 58, 0.88);
+      transform: scale(1.08);
     }
 
     .pw-card::after {
@@ -838,6 +949,16 @@
       outline: none;
     }
 
+    .pw-create-row input[type="color"] {
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border: 1px solid var(--separator);
+      border-radius: 7px;
+      background: transparent;
+      cursor: pointer;
+    }
+
     .hud-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -968,19 +1089,29 @@
   <section id="profile-wheel" aria-label="Profile Switcher">
     <div class="pw-header">
       <div class="pw-eyebrow">Profile Switcher</div>
-      <div class="pw-selected-name" id="pw-selected-name">Personal</div>
+      <div class="pw-selected-name" id="pw-selected-name">Default</div>
     </div>
     <div id="pw-stage"></div>
-    <div class="pw-hint" id="pw-hint">Release G or click to switch · Drag, scroll or use ← →</div>
+    <div class="pw-hint" id="pw-hint">Click any profile card or dock pill to switch · Drag, scroll or use ← → · Shift+G toggles</div>
     <div class="pw-dock" id="pw-dock"></div>
     <form class="pw-create-row" id="pw-create-form">
       <input type="text" id="pw-new-name" placeholder="New profile name…" maxlength="28" spellcheck="false" />
+      <input type="color" id="pw-color-a" value="#0EA5E9" title="Accent Start Color" aria-label="Accent Start Color" />
+      <input type="color" id="pw-color-b" value="#1E3A8A" title="Accent End Color" aria-label="Accent End Color" />
       <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--muted);cursor:pointer;">
         <input type="checkbox" id="pw-new-incog" /> Private
       </label>
       <button type="submit" class="sp-btn primary" style="flex:0 0 auto;padding:0 12px;height:28px;">Create</button>
     </form>
   </section>
+
+  <div id="profile-transition" aria-hidden="true">
+    <div class="pt-orb" id="pt-orb"></div>
+    <div class="pt-pill" id="pt-pill">
+      <span class="pt-swatch" id="pt-swatch">D</span>
+      <span id="pt-label">Switching profile…</span>
+    </div>
+  </div>
 
   <script>
     (function () {
@@ -1023,7 +1154,13 @@
       const pwDock = document.getElementById("pw-dock");
       const pwCreateForm = document.getElementById("pw-create-form");
       const pwNewName = document.getElementById("pw-new-name");
+      const pwColorA = document.getElementById("pw-color-a");
+      const pwColorB = document.getElementById("pw-color-b");
       const pwNewIncog = document.getElementById("pw-new-incog");
+      const profileTransition = document.getElementById("profile-transition");
+      const ptOrb = document.getElementById("pt-orb");
+      const ptSwatch = document.getElementById("pt-swatch");
+      const ptLabel = document.getElementById("pt-label");
 
       let currentShield = null;
       let currentPerm = null;
@@ -1039,8 +1176,10 @@
       let pwRaf = 0;
       let pwDragging = false;
       let pwDragMoved = false;
+      let pwStartX = 0;
       let pwLastX = 0;
       let pwOpenFingerprint = "";
+      let ptHideTimer = null;
 
       function send(cmd) {
         if (window.ipc && typeof window.ipc.postMessage === "function") {
@@ -1406,6 +1545,10 @@
         permPrompt.classList.add("open");
       }
 
+      function pwMaxCardIdx() {
+        return Math.max(0, pwCards.length - 1);
+      }
+
       function pwNearestIdx() {
         if (!pwData || !pwData.profiles.length) return 0;
         return Math.max(0, Math.min(pwData.profiles.length - 1, Math.round(pwTarget)));
@@ -1416,25 +1559,32 @@
         const clamped = Math.max(0, Math.min(pwData.profiles.length - 1, idx));
         const prof = pwData.profiles[clamped];
         if (prof) {
+          pwTarget = clamped;
+          pwStartAnim();
           send({ type: "switch_profile", id: prof.id });
         }
       }
 
       function pwSelectIndex(idx) {
-        if (!pwData || !pwData.profiles.length) return;
-        pwTarget = Math.max(0, Math.min(pwData.profiles.length - 1, idx));
+        if (!pwCards.length) return;
+        pwTarget = Math.max(0, Math.min(pwMaxCardIdx(), idx));
         pwStartAnim();
         pwUpdateLabels();
       }
 
       function pwUpdateLabels() {
         if (!pwData || !pwData.profiles.length) return;
-        const idx = pwNearestIdx();
-        const prof = pwData.profiles[idx];
+        const rounded = Math.max(0, Math.min(pwMaxCardIdx(), Math.round(pwTarget)));
+        if (rounded >= pwData.profiles.length) {
+          pwSelectedName.textContent = "Create New Profile";
+          pwPills.forEach((pill, i) => pill.classList.toggle("active", i === pwData.profiles.length));
+          return;
+        }
+        const prof = pwData.profiles[rounded];
         if (prof) {
           pwSelectedName.textContent = prof.name;
         }
-        pwPills.forEach((pill, i) => pill.classList.toggle("active", i === idx));
+        pwPills.forEach((pill, i) => pill.classList.toggle("active", i === rounded));
       }
 
       function pwStepFrame(now) {
@@ -1487,48 +1637,54 @@
 
       pwStage.addEventListener("pointerdown", (e) => {
         if (e.button !== 0) return;
+        if (e.target && e.target.closest && e.target.closest(".pw-del-btn")) return;
         pwDragging = true;
         pwDragMoved = false;
+        pwStartX = e.clientX;
         pwLastX = e.clientX;
-        pwStage.setPointerCapture(e.pointerId);
         pwStartAnim();
       });
 
-      pwStage.addEventListener("pointermove", (e) => {
-        if (pwDragging) {
-          const dx = e.clientX - pwLastX;
-          if (Math.abs(dx) > 2) pwDragMoved = true;
-          pwLastX = e.clientX;
-          const maxIdx = Math.max(0, pwCards.length - 1);
-          pwTarget = Math.max(-0.25, Math.min(maxIdx + 0.25, pwTarget - dx / 215));
-          pwScroll = pwTarget;
-          pwVel = -dx * 0.6;
-          pwStartAnim();
-          pwUpdateLabels();
-        } else if (pwData && pwData.holdMode && pwCards.length > 1) {
-          const rect = pwStage.getBoundingClientRect();
-          const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-          const mapped = Math.round(ratio * (pwCards.length - 1));
-          if (mapped !== pwTarget) pwSelectIndex(mapped);
+      window.addEventListener("pointermove", (e) => {
+        if (!pwDragging) return;
+        const totalDx = e.clientX - pwStartX;
+        if (Math.abs(totalDx) > 6) {
+          pwDragMoved = true;
         }
+        const dx = e.clientX - pwLastX;
+        pwLastX = e.clientX;
+        if (!pwDragMoved) return;
+        const maxIdx = pwMaxCardIdx();
+        pwTarget = Math.max(-0.25, Math.min(maxIdx + 0.25, pwTarget - dx / 215));
+        pwScroll = pwTarget;
+        pwVel = -dx * 0.6;
+        pwStartAnim();
+        pwUpdateLabels();
       });
 
       function pwEndDrag() {
         if (!pwDragging) return;
         pwDragging = false;
-        pwTarget = pwNearestIdx();
+        pwTarget = Math.max(0, Math.min(pwMaxCardIdx(), Math.round(pwTarget)));
         pwStartAnim();
         pwUpdateLabels();
+        setTimeout(() => { pwDragMoved = false; }, 0);
       }
-      pwStage.addEventListener("pointerup", pwEndDrag);
-      pwStage.addEventListener("pointercancel", pwEndDrag);
+      window.addEventListener("pointerup", pwEndDrag);
+      window.addEventListener("pointercancel", pwEndDrag);
+
+      profileWheel.addEventListener("mousedown", (e) => {
+        if (e.target === profileWheel) {
+          send({ type: "dismiss_overlay" });
+        }
+      });
 
       profileWheel.addEventListener("wheel", (e) => {
-        if (!pwData || !pwData.profiles.length) return;
+        if (!pwData || !pwCards.length) return;
         e.preventDefault();
         const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
         const step = delta > 0 ? 1 : -1;
-        pwSelectIndex(pwNearestIdx() + step);
+        pwSelectIndex(Math.round(pwTarget) + step);
       }, { passive: false });
 
       window.addEventListener("keydown", (e) => {
@@ -1542,13 +1698,18 @@
         }
         if (e.key === "ArrowRight" || e.key === "ArrowDown") {
           e.preventDefault();
-          pwSelectIndex(pwNearestIdx() + 1);
+          pwSelectIndex(Math.round(pwTarget) + 1);
         } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
           e.preventDefault();
-          pwSelectIndex(pwNearestIdx() - 1);
+          pwSelectIndex(Math.round(pwTarget) - 1);
         } else if (e.key === "Enter") {
           e.preventDefault();
-          pwCommitIndex(pwNearestIdx());
+          if (pwData && Math.round(pwTarget) >= pwData.profiles.length) {
+            pwCreateForm.classList.add("open");
+            pwNewName.focus();
+          } else {
+            pwCommitIndex(pwNearestIdx());
+          }
         } else if (e.key === "Escape") {
           e.preventDefault();
           send({ type: "dismiss_overlay" });
@@ -1560,17 +1721,17 @@
         }
       });
 
-      window.addEventListener("keyup", (e) => {
-        if (pwData && pwData.holdMode && (e.key === "g" || e.key === "G")) {
-          pwCommitIndex(pwNearestIdx());
-        }
-      });
-
       pwCreateForm.addEventListener("submit", (e) => {
         e.preventDefault();
         const name = pwNewName.value.trim();
         if (!name) return;
-        send({ type: "create_profile", name, is_incognito: Boolean(pwNewIncog.checked) });
+        send({
+          type: "create_profile",
+          name,
+          is_incognito: Boolean(pwNewIncog.checked),
+          color_a: pwColorA.value,
+          color_b: pwColorB.value
+        });
         pwNewName.value = "";
         pwNewIncog.checked = false;
         pwCreateForm.classList.remove("open");
@@ -1594,11 +1755,9 @@
           }
           return;
         }
-        const fp = pw.profiles.map((p) => `${p.id}:${p.name}:${p.openTabs}:${p.isActive ? 1 : 0}`).join("|");
+        const fp = pw.profiles.map((p) => `${p.id}:${p.name}:${p.colorA}:${p.colorB}:${p.openTabs}:${p.isActive ? 1 : 0}`).join("|");
         pwData = pw;
-        pwHint.textContent = pw.holdMode
-          ? "Hold G + move / scroll / ← → · Release G to switch · Esc cancels"
-          : "Drag, scroll or use ← → · Click card or press Enter to switch";
+        pwHint.textContent = "Click any profile card or dock pill to switch · Drag, scroll or use ← → · Shift+G toggles";
 
         const wasClosed = !profileWheel.classList.contains("open");
         profileWheel.classList.add("open");
@@ -1620,11 +1779,28 @@
             top.className = "pw-card-top";
             const num = document.createElement("span");
             num.textContent = `#${idx + 1}`;
+            const topRight = document.createElement("div");
+            topRight.style.display = "inline-flex";
+            topRight.style.alignItems = "center";
+            topRight.style.gap = "6px";
             const chip = document.createElement("span");
             chip.className = "pw-chip";
             chip.textContent = p.isActive ? "Active" : (p.isIncognito ? "Private" : "Profile");
+            topRight.appendChild(chip);
+            if (!p.isDefault) {
+              const del = document.createElement("button");
+              del.type = "button";
+              del.className = "pw-del-btn";
+              del.title = "Delete profile";
+              del.textContent = "×";
+              del.addEventListener("click", (e) => {
+                e.stopPropagation();
+                send({ type: "delete_profile", id: p.id });
+              });
+              topRight.appendChild(del);
+            }
             top.appendChild(num);
-            top.appendChild(chip);
+            top.appendChild(topRight);
 
             const mid = document.createElement("div");
             const mono = document.createElement("div");
@@ -1658,11 +1834,7 @@
 
             card.addEventListener("click", () => {
               if (pwDragMoved) return;
-              if (pwNearestIdx() === idx) {
-                pwCommitIndex(idx);
-              } else {
-                pwSelectIndex(idx);
-              }
+              pwCommitIndex(idx);
             });
             pwCards.push(card);
             fragStage.appendChild(card);
@@ -1671,11 +1843,47 @@
             pill.className = "pw-pill";
             pill.textContent = `${idx + 1} ${p.name}`;
             pill.addEventListener("click", () => {
-              pwSelectIndex(idx);
+              pwCommitIndex(idx);
             });
             pwPills.push(pill);
             fragDock.appendChild(pill);
           });
+
+          const createCard = document.createElement("div");
+          createCard.className = "pw-card pw-create-card";
+          const cTop = document.createElement("div");
+          cTop.className = "pw-card-top";
+          const cNum = document.createElement("span");
+          cNum.textContent = "NEW";
+          const cChip = document.createElement("span");
+          cChip.className = "pw-chip";
+          cChip.textContent = "Custom";
+          cTop.appendChild(cNum);
+          cTop.appendChild(cChip);
+          const cMid = document.createElement("div");
+          cMid.className = "pw-mono";
+          cMid.style.textAlign = "center";
+          cMid.textContent = "+";
+          const cFoot = document.createElement("div");
+          const cTitle = document.createElement("div");
+          cTitle.className = "pw-card-name";
+          cTitle.textContent = "Create Profile";
+          const cSub = document.createElement("div");
+          cSub.className = "pw-card-sub";
+          cSub.textContent = "Custom name, colors & space";
+          cFoot.appendChild(cTitle);
+          cFoot.appendChild(cSub);
+          createCard.appendChild(cTop);
+          createCard.appendChild(cMid);
+          createCard.appendChild(cFoot);
+          createCard.addEventListener("click", () => {
+            if (pwDragMoved) return;
+            pwSelectIndex(pw.profiles.length);
+            pwCreateForm.classList.add("open");
+            pwNewName.focus();
+          });
+          pwCards.push(createCard);
+          fragStage.appendChild(createCard);
 
           const addPill = document.createElement("button");
           addPill.className = "pw-pill";
@@ -1686,6 +1894,7 @@
               pwNewName.focus();
             }
           });
+          pwPills.push(addPill);
           fragDock.appendChild(addPill);
 
           pwStage.replaceChildren(fragStage);
@@ -1701,6 +1910,27 @@
         }
         pwUpdateLabels();
         pwStartAnim();
+      }
+
+      function renderProfileTransition(tr) {
+        if (ptHideTimer) {
+          clearTimeout(ptHideTimer);
+          ptHideTimer = null;
+        }
+        if (tr) {
+          ptOrb.style.background = `radial-gradient(circle, ${tr.colorA}, ${tr.colorB})`;
+          ptSwatch.style.background = `linear-gradient(135deg, ${tr.colorA}, ${tr.colorB})`;
+          ptSwatch.textContent = (tr.name || "P").trim().charAt(0).toUpperCase();
+          ptLabel.textContent = tr.isIncognito ? `${tr.name} · Private` : tr.name;
+          profileTransition.classList.add("visible");
+          requestAnimationFrame(() => profileTransition.classList.add("active"));
+        } else if (profileTransition.classList.contains("visible")) {
+          profileTransition.classList.remove("active");
+          ptHideTimer = setTimeout(() => {
+            profileTransition.classList.remove("visible");
+            ptHideTimer = null;
+          }, 220);
+        }
       }
 
       window.__lumenApplyOverlay = function (state) {
@@ -1724,6 +1954,7 @@
         renderFindBar(state.findBar);
         renderPermPrompt(state.permissionPrompt);
         renderProfileWheel(state.profileWheel);
+        renderProfileTransition(state.profileTransition);
         renderFrameHud(state.frameStats);
       };
 

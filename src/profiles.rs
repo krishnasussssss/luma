@@ -55,46 +55,27 @@ impl Default for ProfileRegistry {
     fn default() -> Self {
         Self {
             active_id: "default".to_string(),
-            profiles: vec![
-                BrowserProfile {
-                    id: "default".to_string(),
-                    name: "Personal".to_string(),
-                    subtitle: "Main space".to_string(),
-                    color_a: "#FF6B2C".to_string(),
-                    color_b: "#7A1C1C".to_string(),
-                    is_incognito: false,
-                    is_default: true,
-                },
-                BrowserProfile {
-                    id: "work".to_string(),
-                    name: "Work".to_string(),
-                    subtitle: "Focus & Projects".to_string(),
-                    color_a: "#17B890".to_string(),
-                    color_b: "#0A4F6E".to_string(),
-                    is_incognito: false,
-                    is_default: false,
-                },
-                BrowserProfile {
-                    id: "studio".to_string(),
-                    name: "Studio".to_string(),
-                    subtitle: "Media & Research".to_string(),
-                    color_a: "#8B5CF6".to_string(),
-                    color_b: "#2E1065".to_string(),
-                    is_incognito: false,
-                    is_default: false,
-                },
-                BrowserProfile {
-                    id: "guest".to_string(),
-                    name: "Guest".to_string(),
-                    subtitle: "Ephemeral session".to_string(),
-                    color_a: "#EC4899".to_string(),
-                    color_b: "#500724".to_string(),
-                    is_incognito: true,
-                    is_default: false,
-                },
-            ],
+            profiles: vec![BrowserProfile {
+                id: "default".to_string(),
+                name: "Default".to_string(),
+                subtitle: "Main profile".to_string(),
+                color_a: "#3B82F6".to_string(),
+                color_b: "#1E3A8A".to_string(),
+                is_incognito: false,
+                is_default: true,
+            }],
         }
     }
+}
+
+fn is_stock_legacy_preset(p: &BrowserProfile) -> bool {
+    !p.is_default
+        && matches!(
+            (p.id.as_str(), p.subtitle.as_str()),
+            ("work", "Focus & Projects")
+                | ("studio", "Media & Research")
+                | ("guest", "Ephemeral session")
+        )
 }
 
 pub struct ProfileManager {
@@ -111,6 +92,7 @@ impl ProfileManager {
             .and_then(|s| serde_json::from_str::<ProfileRegistry>(&s).ok())
             .unwrap_or_default();
 
+        registry.profiles.retain(|p| !is_stock_legacy_preset(p));
         if registry.profiles.is_empty() {
             registry = ProfileRegistry::default();
         }
@@ -261,6 +243,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let mut mgr = ProfileManager::load(dir.clone());
         assert_eq!(mgr.active_id(), "default");
+        assert_eq!(mgr.profiles().len(), 1);
         assert!(mgr.active_profile().webview_profile_name().is_none());
 
         let created = mgr.create_profile("Study Lab", None, None, false);

@@ -479,7 +479,7 @@
         <svg viewBox="0 0 16 16"><path d="M8 2.5v7.5M5 7.5L8 10.5l3-3M3 12.75h10"/></svg>
         <span class="dl-dot" aria-hidden="true"></span>
       </button>
-      <button class="brand-idle" id="brand-idle" title="Hold G or click to switch profiles">LUMEN</button>
+      <button class="brand-idle" id="brand-idle" title="Shift+G or click to switch profiles">LUMEN</button>
     </div>
 
     <div id="loading-bar" aria-hidden="true"></div>
@@ -510,6 +510,8 @@
       let currentCommittedUrl = "";
       let isInputFocused = false;
       let shouldSelectAllOnFocus = false;
+      let blurTimer = null;
+      let lastProfileId = "";
 
       function send(cmd) {
         if (window.ipc && typeof window.ipc.postMessage === "function") {
@@ -560,6 +562,10 @@
       });
 
       addressInput.addEventListener("focus", () => {
+        if (blurTimer) {
+          clearTimeout(blurTimer);
+          blurTimer = null;
+        }
         isInputFocused = true;
         addressWrap.classList.add("focused");
         measureTransition(200);
@@ -580,7 +586,9 @@
         isInputFocused = false;
         addressWrap.classList.remove("focused");
         addressInput.value = currentCommittedUrl;
-        setTimeout(() => {
+        if (blurTimer) clearTimeout(blurTimer);
+        blurTimer = setTimeout(() => {
+          blurTimer = null;
           if (!isInputFocused) {
             send({ type: "address_bar_input", query: "", focused: false });
           }
@@ -600,6 +608,12 @@
         e.preventDefault();
         const value = addressInput.value.trim();
         if (!value) return;
+        if (blurTimer) {
+          clearTimeout(blurTimer);
+          blurTimer = null;
+        }
+        isInputFocused = false;
+        addressWrap.classList.remove("focused");
         addressInput.blur();
         send({ type: "navigate", input: value });
       });
@@ -667,6 +681,11 @@
 
         btnDownloads.classList.toggle("visible", Boolean(state.hasDownloads));
         btnDownloads.classList.toggle("active", Boolean(state.downloadingActive));
+        if (state.profileId && state.profileId !== lastProfileId) {
+          lastProfileId = state.profileId;
+          brandIdle.textContent = state.profileId === "default" ? "LUMEN" : `LUMEN · ${state.profileName.toUpperCase()}`;
+          measureTransition(240);
+        }
 
         bookmarksBar.classList.toggle("visible", Boolean(state.showBookmarksBar));
         if (state.showBookmarksBar) {

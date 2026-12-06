@@ -49,7 +49,15 @@ pub enum UiCommand {
     OpenTabShield { id: TabId },
     OpenProfileWheel,
     SwitchProfile { id: String },
-    CreateProfile { name: String, is_incognito: bool },
+    CreateProfile {
+        name: String,
+        #[serde(default)]
+        is_incognito: bool,
+        #[serde(default)]
+        color_a: Option<String>,
+        #[serde(default)]
+        color_b: Option<String>,
+    },
     DeleteProfile { id: String },
     DismissOverlay,
     AddressBarInput { query: String, focused: bool },
@@ -212,7 +220,18 @@ pub struct OverlayState {
     pub find_bar: Option<FindBarPayload>,
     pub permission_prompt: Option<PermissionPromptPayload>,
     pub profile_wheel: Option<ProfileWheelPayload>,
+    pub profile_transition: Option<ProfileTransitionPayload>,
     pub frame_stats: FrameStatsPayload,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileTransitionPayload {
+    pub seq: u64,
+    pub name: String,
+    pub color_a: String,
+    pub color_b: String,
+    pub is_incognito: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -346,9 +346,11 @@
     <p class="sub">Preferences are saved locally in JSON and SQLite. Zero telemetry.</p>
 
     <div class="card">
-      <div class="card-title">Profiles (Hold G anywhere for 3D Wheel)</div>
+      <div class="card-title">Profiles (Shift+G anywhere for 3D Switcher)</div>
       <div class="hist-controls">
-        <input id="p-name" type="text" placeholder="New profile name (e.g. Gaming, School)…" spellcheck="false" />
+        <input id="p-name" type="text" placeholder="Create custom profile name…" spellcheck="false" />
+        <input id="p-color-a" type="color" value="#0EA5E9" title="Start color" style="width:32px;height:30px;padding:0;border:none;background:transparent;cursor:pointer;" />
+        <input id="p-color-b" type="color" value="#1E3A8A" title="End color" style="width:32px;height:30px;padding:0;border:none;background:transparent;cursor:pointer;" />
         <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);white-space:nowrap;cursor:pointer;">
           <input type="checkbox" id="p-incog" /> Private
         </label>
@@ -790,12 +792,19 @@
       document.getElementById("p-add").addEventListener("click", async () => {
         const nameEl = document.getElementById("p-name");
         const incogEl = document.getElementById("p-incog");
+        const colorAEl = document.getElementById("p-color-a");
+        const colorBEl = document.getElementById("p-color-b");
         const name = nameEl.value.trim();
         if (!name) return;
         await fetch("/api/profiles", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, isIncognito: incogEl.checked })
+          body: JSON.stringify({
+            name,
+            isIncognito: incogEl.checked,
+            colorA: colorAEl.value,
+            colorB: colorBEl.value
+          })
         });
         nameEl.value = "";
         incogEl.checked = false;
