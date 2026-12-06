@@ -105,15 +105,6 @@ const COLLECT_CLASSES_IDS_JS: &str = r#"(function(){
   return { classes: Array.from(classes), ids: Array.from(ids) };
 })()"#;
 
-const IS_EDITABLE_JS: &str = r#"(function(){
-  if (!document.hasFocus()) return false;
-  var e = document.activeElement;
-  if (!e) return false;
-  if (e.isContentEditable) return true;
-  var t = (e.tagName || '').toUpperCase();
-  return t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT';
-})()"#;
-
 #[derive(Debug)]
 enum AppEvent {
     Ui(UiCommand),
@@ -169,10 +160,6 @@ enum AppEvent {
         id: String,
     },
     ProfilesChanged,
-    ShiftGToggleProbe {
-        seq: u64,
-        is_editable: bool,
-    },
     ProfileTransitionEnd {
         seq: u64,
     },
@@ -233,7 +220,6 @@ struct AppUiState {
     profile_transition: Option<ProfileTransitionPayload>,
     profile_transition_fading: bool,
     address_bar_focused: bool,
-    shift_g_seq: u64,
     transition_seq: u64,
     is_fullscreen: bool,
     frame_hud_visible: bool,
@@ -260,7 +246,6 @@ impl AppUiState {
             profile_transition: None,
             profile_transition_fading: false,
             address_bar_focused: false,
-            shift_g_seq: 0,
             transition_seq: 0,
             is_fullscreen: false,
             frame_hud_visible: false,
@@ -1288,41 +1273,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                             current_theme,
                             platform.as_ref(),
                         );
-                    }
-                }
-                AppEvent::ShiftGToggleProbe { seq, is_editable } => {
-                    if seq != ui_state.shift_g_seq
-                        || is_editable
-                        || ui_state.address_bar_focused
-                        || ui_state.find_bar_visible
-                    {
-                        return;
-                    }
-                    ui_state.profile_wheel_open = !ui_state.profile_wheel_open;
-                    ui_state.context_menu = None;
-                    ui_state.shield_panel_open = false;
-                    ui_state.downloads_panel_open = false;
-                    ui_state.suggestions = None;
-                    set_background_blur(&tabs, &sidebar_wv, ui_state.profile_wheel_open);
-                    sync_overlay_visibility(
-                        &window,
-                        &ui_state,
-                        &env.settings,
-                        &overlay_wv,
-                        platform.as_ref(),
-                    );
-                    push_overlay_state(
-                        &tabs,
-                        &ui_state,
-                        &env,
-                        &overlay_wv,
-                        current_theme,
-                        platform.as_ref(),
-                    );
-                    if ui_state.profile_wheel_open {
-                        let _ = overlay_wv.focus();
-                    } else if let Some(wv) = tabs.active_tab().webview.as_ref() {
-                        let _ = wv.focus();
                     }
                 }
                 AppEvent::ProfileTransitionEnd { seq } => {
@@ -2707,33 +2657,6 @@ fn handle_shortcut(
                 let _ = wv.focus();
             }
         }
-        BrowserShortcut::ShiftToggleProfileWheel => {
-            if ui_state.address_bar_focused || ui_state.find_bar_visible {
-                return;
-            }
-            ui_state.shift_g_seq = ui_state.shift_g_seq.wrapping_add(1);
-            let seq = ui_state.shift_g_seq;
-            let probe_wv = if ui_state.profile_wheel_open {
-                Some(overlay_wv)
-            } else {
-                tabs.active_tab().webview.as_ref()
-            };
-            if let Some(wv) = probe_wv {
-                let p = env.proxy.clone();
-                let _ = wv.evaluate_script_with_callback(IS_EDITABLE_JS, move |raw| {
-                    let is_ed = raw.trim() == "true";
-                    let _ = p.send_event(AppEvent::ShiftGToggleProbe {
-                        seq,
-                        is_editable: is_ed,
-                    });
-                });
-            } else {
-                let _ = env.proxy.send_event(AppEvent::ShiftGToggleProbe {
-                    seq,
-                    is_editable: false,
-                });
-            }
-        }
     }
     let _ = os_theme;
 }
@@ -4011,14 +3934,19 @@ fn build_suggestions(
 }
 
 fn set_background_blur(tabs: &TabManager, sidebar_wv: &WebView, blurred: bool) {
-    let script = if blurred {
-        "(function(){var p=document.head||document.documentElement;if(!p)return;var s=document.getElementById('lumen-wheel-blur');if(!s){s=document.createElement('style');s.id='lumen-wheel-blur';p.appendChild(s);}s.textContent='html{filter:blur(14px) saturate(1.15) brightness(0.86)!important;transform:scale(1.015)!important;transform-origin:center center!important;transition:filter 180ms cubic-bezier(0.22,1,0.36,1),transform 180ms cubic-bezier(0.22,1,0.36,1)!important;overflow:hidden!important;}';})();"
+    let sidebar_script = if blurred {
+        "(function(){var p=document.head||document.documentElement;if(!p)return;var s=document.getElementById('lumen-wheel-blur');if(!s){s=document.createElement('style');s.id='lumen-wheel-blur';p.appendChild(s);}s.textContent='#sidebar .sidebar-inner{filter:blur(10px) brightness(0.84)!important;transition:filter 180ms cubic-bezier(0.22,1,0.36,1)!important;}';})();"
     } else {
         "(function(){var s=document.getElementById('lumen-wheel-blur');if(s)s.remove();})();"
     };
-    let _ = sidebar_wv.evaluate_script(script);
+    let page_script = if blurred {
+        "(function(){var p=document.head||document.documentElement;if(!p)return;var s=document.getElementById('lumen-wheel-blur');if(!s){s=document.createElement('style');s.id='lumen-wheel-blur';p.appendChild(s);}s.textContent='html{overflow:hidden!important;}body{filter:blur(12px) saturate(1.12) brightness(0.86)!important;transition:filter 180ms cubic-bezier(0.22,1,0.36,1)!important;}';})();"
+    } else {
+        "(function(){var s=document.getElementById('lumen-wheel-blur');if(s)s.remove();})();"
+    };
+    let _ = sidebar_wv.evaluate_script(sidebar_script);
     if let Some(wv) = tabs.active_tab().webview.as_ref() {
-        let _ = wv.evaluate_script(script);
+        let _ = wv.evaluate_script(page_script);
     }
 }
 

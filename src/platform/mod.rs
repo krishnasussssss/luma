@@ -36,7 +36,6 @@ pub enum BrowserShortcut {
     OpenSettings,
     OpenHistory,
     ToggleProfileWheel,
-    ShiftToggleProfileWheel,
     NextTab,
     PrevTab,
     SelectTab(usize),

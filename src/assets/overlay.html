@@ -48,11 +48,11 @@
     }
 
     html[data-private="true"] #profile-wheel {
-      background: rgba(26, 29, 70, 0.62);
+      background: rgba(26, 29, 70, 0.80);
     }
 
     html[data-private="true"] #profile-transition {
-      background: rgba(26, 29, 70, 0.84);
+      background: rgba(26, 29, 70, 0.88);
     }
 
     html[data-private="true"] .menu-item:hover:not(:disabled),
@@ -644,7 +644,7 @@
       background: var(--surface-subtle);
     }
 
-    /* 3D Drum / Bulge Profile Switcher Wheel (Shift+G) */
+    /* 3D Drum / Bulge Profile Switcher Wheel */
     #profile-wheel {
       position: fixed;
       inset: 0;
@@ -654,23 +654,21 @@
       justify-content: center;
       gap: 18px;
       padding: 24px;
-      background: rgba(242, 244, 248, 0.44);
+      background: rgba(242, 244, 248, 0.72);
       backdrop-filter: blur(26px) saturate(1.25);
       -webkit-backdrop-filter: blur(26px) saturate(1.25);
       opacity: 0;
-      transform: scale(1.025);
-      transition: opacity 200ms var(--spring), transform 220ms var(--spring);
+      transition: opacity 200ms var(--spring);
       z-index: 40;
     }
 
     html[data-theme="dark"] #profile-wheel {
-      background: rgba(12, 12, 16, 0.48);
+      background: rgba(18, 18, 22, 0.76);
     }
 
     #profile-wheel.open {
       display: flex;
       opacity: 1;
-      transform: scale(1);
     }
 
     /* Smooth 60fps in-window profile switch veil */
@@ -683,14 +681,13 @@
       pointer-events: none;
       z-index: 60;
       opacity: 0;
-      transform: scale(1.03);
-      background: rgba(242, 244, 248, 0.78);
-      transition: opacity 210ms var(--spring), transform 240ms var(--spring);
+      background: rgba(242, 244, 248, 0.84);
+      transition: opacity 210ms var(--spring);
       overflow: hidden;
     }
 
     html[data-theme="dark"] #profile-transition {
-      background: rgba(14, 14, 18, 0.80);
+      background: rgba(18, 18, 22, 0.86);
     }
 
     #profile-transition.visible {
@@ -699,7 +696,6 @@
 
     #profile-transition.active {
       opacity: 1;
-      transform: scale(1);
     }
 
     .pt-orb {
@@ -1127,7 +1123,7 @@
       <div class="pw-selected-name" id="pw-selected-name">Default</div>
     </div>
     <div id="pw-stage"></div>
-    <div class="pw-hint" id="pw-hint">Click any profile card or dock pill to switch · Drag, scroll or use ← → · Shift+G toggles</div>
+    <div class="pw-hint" id="pw-hint">Click any profile card or dock pill to switch · Drag, scroll or use ← →</div>
     <div class="pw-dock" id="pw-dock"></div>
     <form class="pw-create-row" id="pw-create-form">
       <input type="text" id="pw-new-name" placeholder="New profile name…" maxlength="28" spellcheck="false" />
@@ -1792,7 +1788,7 @@
         }
         const fp = pw.profiles.map((p) => `${p.id}:${p.name}:${p.colorA}:${p.colorB}:${p.openTabs}:${p.isActive ? 1 : 0}`).join("|");
         pwData = pw;
-        pwHint.textContent = "Click any profile card or dock pill to switch · Drag, scroll or use ← → · Shift+G toggles";
+        pwHint.textContent = "Click any profile card or dock pill to switch · Drag, scroll or use ← →";
 
         const wasClosed = !profileWheel.classList.contains("open");
         profileWheel.classList.add("open");

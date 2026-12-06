@@ -21,7 +21,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
     COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
     COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
-    COREWEBVIEW2_PHYSICAL_KEY_STATUS, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE, COREWEBVIEW2_WEB_ERROR_STATUS,
@@ -357,16 +357,6 @@ impl PlatformBackend for WindowsBackend {
                 let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                 let alt = GetKeyState(VK_MENU.0 as i32) < 0;
                 let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
-
-                if !ctrl && !alt && shift && vk == VK_G.0 as u32 {
-                    let mut pks = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
-                    let _ = args.PhysicalKeyStatus(&mut pks);
-                    if !pks.WasKeyDown.as_bool() {
-                        // Do not mark handled synchronously so typing capital 'G' inside inputs still works.
-                        cb(BrowserShortcut::ShiftToggleProfileWheel);
-                    }
-                    return Ok(());
-                }
 
                 let shortcut = if ctrl && !alt && !shift && vk == VK_L.0 as u32 {
                     Some(BrowserShortcut::FocusAddressBar)
