@@ -525,6 +525,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         platform.as_ref(),
     )?;
     let _ = overlay_wv.set_visible(false);
+    apply_cursor_motion_blur(
+        platform.as_ref(),
+        &tabs,
+        &toolbar_wv,
+        &sidebar_wv,
+        &overlay_wv,
+        env.settings.cursor_motion_blur,
+    );
 
     let sleep_proxy = proxy.clone();
     std::thread::spawn(move || {
@@ -1179,6 +1187,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     current_theme = resolve_effective_theme(os_theme, &env.settings.theme, env.is_effective_private());
                     let acc = resolve_accessibility(platform.as_ref(), &env.settings);
                     platform.update_window_theme(&window, current_theme, acc.reduce_transparency);
+                    apply_cursor_motion_blur(
+                        platform.as_ref(),
+                        &tabs,
+                        &toolbar_wv,
+                        &sidebar_wv,
+                        &overlay_wv,
+                        env.settings.cursor_motion_blur,
+                    );
                     #[cfg(target_os = "windows")]
                     for tab in tabs.tabs() {
                         if let Some(wv) = tab.webview.as_ref() {
@@ -2647,6 +2663,24 @@ fn handle_shortcut(
     let _ = os_theme;
 }
 
+fn apply_cursor_motion_blur(
+    platform: &dyn PlatformBackend,
+    tabs: &TabManager,
+    toolbar_wv: &WebView,
+    sidebar_wv: &WebView,
+    overlay_wv: &WebView,
+    enabled: bool,
+) {
+    platform.set_cursor_motion_blur(toolbar_wv, enabled);
+    platform.set_cursor_motion_blur(sidebar_wv, enabled);
+    platform.set_cursor_motion_blur(overlay_wv, enabled);
+    for tab in tabs.tabs() {
+        if let Some(wv) = tab.webview.as_ref() {
+            platform.set_cursor_motion_blur(wv, enabled);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn switch_active_profile(
     target_id: &str,
@@ -2756,6 +2790,14 @@ fn switch_active_profile(
     *current_theme = resolve_effective_theme(os_theme, &env.settings.theme, env.is_effective_private());
     let acc = resolve_accessibility(platform, &env.settings);
     platform.update_window_theme(window, *current_theme, acc.reduce_transparency);
+    apply_cursor_motion_blur(
+        platform,
+        tabs,
+        toolbar_wv,
+        sidebar_wv,
+        overlay_wv,
+        env.settings.cursor_motion_blur,
+    );
 
     let active_id = tabs.active_id();
     switch_active_webview(

@@ -436,6 +436,13 @@
           <option value="false">Off</option>
         </select>
       </div>
+      <div class="row">
+        <div>
+          <div>Cursor Motion Blur</div>
+          <div class="row-desc">Smooth optical trail behind the pointer</div>
+        </div>
+        <input type="checkbox" id="s-cursor-blur" />
+      </div>
     </div>
 
     <div class="card">
@@ -622,6 +629,7 @@
         settings.theme = document.getElementById("s-theme").value;
         settings.reduceMotion = valToOptBool(document.getElementById("s-reduce-motion").value);
         settings.reduceTransparency = valToOptBool(document.getElementById("s-reduce-trans").value);
+        settings.cursorMotionBlur = document.getElementById("s-cursor-blur").checked;
         settings.tabSleepMinutes = Math.max(1, Math.min(240, Number(document.getElementById("s-sleep-min").value) || 10));
         settings.restoreSession = document.getElementById("s-restore").checked;
         settings.blockPopups = document.getElementById("s-popups").checked;
@@ -642,13 +650,14 @@
         document.getElementById("s-theme").value = settings.theme || "system";
         document.getElementById("s-reduce-motion").value = optBoolToVal(settings.reduceMotion);
         document.getElementById("s-reduce-trans").value = optBoolToVal(settings.reduceTransparency);
+        document.getElementById("s-cursor-blur").checked = settings.cursorMotionBlur !== false;
         document.getElementById("s-sleep-min").value = settings.tabSleepMinutes || 10;
         document.getElementById("s-restore").checked = Boolean(settings.restoreSession);
         document.getElementById("s-popups").checked = Boolean(settings.blockPopups);
         ddControllers.forEach((c) => c.sync());
       }
 
-      ["s-engine", "s-online-sug", "s-theme", "s-reduce-motion", "s-reduce-trans", "s-sleep-min", "s-restore", "s-popups"].forEach((id) => {
+      ["s-engine", "s-online-sug", "s-theme", "s-reduce-motion", "s-reduce-trans", "s-cursor-blur", "s-sleep-min", "s-restore", "s-popups"].forEach((id) => {
         document.getElementById(id).addEventListener("change", saveSettings);
       });
 

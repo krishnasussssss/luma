@@ -99,6 +99,7 @@ pub struct WindowsBackend {
         >,
     >,
     next_perm_id: Arc<AtomicU64>,
+    cursor_blur_enabled: Arc<AtomicBool>,
 }
 
 impl WindowsBackend {
@@ -108,6 +109,7 @@ impl WindowsBackend {
             next_download_id: Arc::new(AtomicU64::new(1_000_000_000)),
             pending_permissions: Arc::new(Mutex::new(HashMap::new())),
             next_perm_id: Arc::new(AtomicU64::new(1)),
+            cursor_blur_enabled: Arc::new(AtomicBool::new(true)),
         }
     }
 }
@@ -299,8 +301,21 @@ impl PlatformBackend for WindowsBackend {
                 }
             }
         }
-        inject_cursor_motion_blur(&core);
+        inject_cursor_motion_blur(&core, Arc::clone(&self.cursor_blur_enabled));
         self.set_low_memory_mode(webview, true);
+    }
+
+    fn set_cursor_motion_blur(&self, webview: &WebView, enabled: bool) {
+        self.cursor_blur_enabled.store(enabled, Ordering::Relaxed);
+        let script = if enabled {
+            "window.__lumenCursorBlurSet&&window.__lumenCursorBlurSet(true);"
+        } else {
+            "window.__lumenCursorBlurSet&&window.__lumenCursorBlurSet(false);"
+        };
+        let h = HSTRING::from(script);
+        unsafe {
+            let _ = webview.webview().ExecuteScript(&h, None);
+        }
     }
 
     fn set_low_memory_mode(&self, webview: &WebView, low: bool) {
@@ -977,7 +992,7 @@ impl PlatformBackend for WindowsBackend {
         }
 
         // 10. Subtle 60fps cursor motion blur across all pages & frames (idle-zero CPU when resting)
-        inject_cursor_motion_blur(&core);
+        inject_cursor_motion_blur(&core, Arc::clone(&self.cursor_blur_enabled));
 
         Ok(())
     }
@@ -1104,20 +1119,34 @@ pub(super) fn extract_shell_icon_bmp_data_url(path: &Path) -> Option<String> {
     result
 }
 
-fn inject_cursor_motion_blur(core: &ICoreWebView2) {
+fn inject_cursor_motion_blur(core: &ICoreWebView2, enabled_flag: Arc<AtomicBool>) {
     let blur_h = HSTRING::from(CURSOR_MOTION_BLUR_JS);
+    let init_state = if enabled_flag.load(Ordering::Relaxed) {
+        "window.__lumenCursorBlurSet&&window.__lumenCursorBlurSet(true);"
+    } else {
+        "window.__lumenCursorBlurSet&&window.__lumenCursorBlurSet(false);"
+    };
+    let init_h = HSTRING::from(init_state);
     let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
         move |_hr, _id| Ok(()),
     ));
     unsafe {
         let _ = core.AddScriptToExecuteOnDocumentCreated(&blur_h, &done);
         let _ = core.ExecuteScript(&blur_h, None);
+        let _ = core.ExecuteScript(&init_h, None);
     }
     let core_nav = core.clone();
     let nav_done = NavigationCompletedEventHandler::create(Box::new(move |_s, _a| {
         let bh = HSTRING::from(CURSOR_MOTION_BLUR_JS);
+        let state = if enabled_flag.load(Ordering::Relaxed) {
+            "window.__lumenCursorBlurSet&&window.__lumenCursorBlurSet(true);"
+        } else {
+            "window.__lumenCursorBlurSet&&window.__lumenCursorBlurSet(false);"
+        };
+        let sh = HSTRING::from(state);
         unsafe {
             let _ = core_nav.ExecuteScript(&bh, None);
+            let _ = core_nav.ExecuteScript(&sh, None);
         }
         Ok(())
     }));
@@ -1130,8 +1159,19 @@ fn inject_cursor_motion_blur(core: &ICoreWebView2) {
 const CURSOR_MOTION_BLUR_JS: &str = r#"(function(){
 if(window.__lumenCursorBlur)return;
 window.__lumenCursorBlur=true;
-try{if(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;}catch(_){}
+var reduced=false;
+try{reduced=!!(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches);}catch(_){}
+var enabled=!reduced;
 var pts=[],raf=0,cv=null,ctx=null,dpr=1,TTL=115;
+function clearTrail(){
+  pts.length=0;
+  if(raf){cancelAnimationFrame(raf);raf=0;}
+  if(ctx&&cv){ctx.clearRect(0,0,window.innerWidth||1,window.innerHeight||1);}
+}
+window.__lumenCursorBlurSet=function(v){
+  enabled=!!v&&!reduced;
+  if(!enabled)clearTrail();
+};
 function ensureCanvas(){
   if(cv&&cv.isConnected)return true;
   var root=document.documentElement;
@@ -1222,7 +1262,7 @@ function pushSample(x,y){
   if(!raf)raf=requestAnimationFrame(draw);
 }
 function onMove(e){
-  if(document.hidden)return;
+  if(!enabled||document.hidden)return;
   if(!ensureCanvas())return;
   var list=typeof e.getCoalescedEvents==='function'?e.getCoalescedEvents():null;
   if(list&&list.length){
