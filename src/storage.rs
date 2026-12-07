@@ -86,15 +86,6 @@ pub struct HistoryEntry {
     pub last_visited: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct BookmarkEntry {
-    pub id: i64,
-    pub url: String,
-    pub title: String,
-    pub created_at: i64,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedSessionTab {
     pub url: String,
@@ -256,100 +247,6 @@ impl StorageService {
         }
     }
 
-    pub fn is_bookmarked(&self, url: &str) -> bool {
-        let Ok(conn) = self.conn.lock() else {
-            return false;
-        };
-        conn.query_row(
-            "SELECT 1 FROM bookmarks WHERE url = ?1 LIMIT 1",
-            params![url],
-            |_row| Ok(true),
-        )
-        .optional()
-        .ok()
-        .flatten()
-        .unwrap_or(false)
-    }
-
-    pub fn toggle_bookmark(&self, url: &str, title: &str) -> bool {
-        if !is_recordable_url(url) {
-            return false;
-        }
-        let Ok(conn) = self.conn.lock() else {
-            return false;
-        };
-        let exists = conn
-            .query_row(
-                "SELECT 1 FROM bookmarks WHERE url = ?1 LIMIT 1",
-                params![url],
-                |_| Ok(true),
-            )
-            .optional()
-            .ok()
-            .flatten()
-            .unwrap_or(false);
-        if exists {
-            let _ = conn.execute("DELETE FROM bookmarks WHERE url = ?1", params![url]);
-            false
-        } else {
-            let clean_title = if title.trim().is_empty() { url } else { title };
-            let _ = conn.execute(
-                "INSERT INTO bookmarks (url, title, created_at) VALUES (?1, ?2, ?3)",
-                params![url, clean_title, now_epoch_i64()],
-            );
-            true
-        }
-    }
-
-    pub fn list_bookmarks(&self) -> Vec<BookmarkEntry> {
-        let Ok(conn) = self.conn.lock() else {
-            return Vec::new();
-        };
-        let Ok(mut stmt) = conn.prepare(
-            "SELECT id, url, title, created_at FROM bookmarks ORDER BY created_at ASC",
-        ) else {
-            return Vec::new();
-        };
-        stmt.query_map([], |row| {
-            Ok(BookmarkEntry {
-                id: row.get(0)?,
-                url: row.get(1)?,
-                title: row.get(2)?,
-                created_at: row.get(3)?,
-            })
-        })
-        .map(|rows| rows.filter_map(Result::ok).collect())
-        .unwrap_or_default()
-    }
-
-    pub fn search_bookmarks(&self, query: &str, limit: usize) -> Vec<BookmarkEntry> {
-        let q = query.trim();
-        if q.is_empty() {
-            return Vec::new();
-        }
-        let Ok(conn) = self.conn.lock() else {
-            return Vec::new();
-        };
-        let like = format!("%{q}%");
-        let Ok(mut stmt) = conn.prepare(
-            "SELECT id, url, title, created_at FROM bookmarks
-             WHERE url LIKE ?1 OR title LIKE ?1
-             ORDER BY created_at DESC LIMIT ?2",
-        ) else {
-            return Vec::new();
-        };
-        stmt.query_map(params![like, limit.min(50) as i64], |row| {
-            Ok(BookmarkEntry {
-                id: row.get(0)?,
-                url: row.get(1)?,
-                title: row.get(2)?,
-                created_at: row.get(3)?,
-            })
-        })
-        .map(|rows| rows.filter_map(Result::ok).collect())
-        .unwrap_or_default()
-    }
-
     pub fn get_site_zoom(&self, host: &str) -> Option<f64> {
         if host.is_empty() {
             return None;
@@ -505,7 +402,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stores_history_bookmarks_zoom_permissions_and_session() {
+    fn stores_history_zoom_permissions_and_session() {
         let dir = std::env::temp_dir().join(format!("lumen-storage-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let svc = StorageService::open(dir.clone(), false).expect("open storage");
@@ -515,12 +412,6 @@ mod tests {
         let found = svc.search_history("rust", 10);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].visit_count, 2);
-
-        assert!(svc.toggle_bookmark("https://rust-lang.org/", "Rust"));
-        assert!(svc.is_bookmarked("https://rust-lang.org/"));
-        assert_eq!(svc.list_bookmarks().len(), 1);
-        assert!(!svc.toggle_bookmark("https://rust-lang.org/", "Rust"));
-        assert!(!svc.is_bookmarked("https://rust-lang.org/"));
 
         svc.set_site_zoom("example.com", 1.25);
         assert_eq!(svc.get_site_zoom("example.com"), Some(1.25));

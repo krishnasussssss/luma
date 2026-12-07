@@ -65,7 +65,7 @@ use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegG
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_0, VK_1, VK_9, VK_ADD, VK_B, VK_CONTROL, VK_D, VK_E, VK_F, VK_F5, VK_G, VK_H,
+    GetKeyState, VK_0, VK_1, VK_9, VK_ADD, VK_CONTROL, VK_E, VK_F, VK_F5, VK_G, VK_H,
     VK_L, VK_LEFT, VK_MENU, VK_N, VK_NUMPAD0, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PLUS, VK_P, VK_R,
     VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_T, VK_TAB, VK_W,
 };
@@ -384,10 +384,6 @@ impl PlatformBackend for WindowsBackend {
                     Some(BrowserShortcut::ToggleProfileWheel)
                 } else if ctrl && !alt && shift && vk == VK_E.0 as u32 {
                     Some(BrowserShortcut::ToggleExtensions)
-                } else if ctrl && !alt && !shift && vk == VK_D.0 as u32 {
-                    Some(BrowserShortcut::BookmarkToggle)
-                } else if ctrl && !alt && shift && vk == VK_B.0 as u32 {
-                    Some(BrowserShortcut::ToggleBookmarksBar)
                 } else if ctrl && !alt && !shift && vk == VK_F.0 as u32 {
                     Some(BrowserShortcut::FindInPage)
                 } else if ctrl && !alt && shift && vk == VK_F.0 as u32 {

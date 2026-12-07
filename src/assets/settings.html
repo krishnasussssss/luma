@@ -416,13 +416,6 @@
       </div>
       <div class="row">
         <div>
-          <div>Show Bookmarks Bar</div>
-          <div class="row-desc">Display saved bookmarks under the toolbar (Ctrl+Shift+B)</div>
-        </div>
-        <input type="checkbox" id="s-bookmarks-bar" />
-      </div>
-      <div class="row">
-        <div>
           <div>Reduce Motion</div>
           <div class="row-desc">Disable UI spring transitions</div>
         </div>
@@ -627,7 +620,6 @@
         settings.searchEngine = document.getElementById("s-engine").value;
         settings.onlineSuggestions = document.getElementById("s-online-sug").checked;
         settings.theme = document.getElementById("s-theme").value;
-        settings.showBookmarksBar = document.getElementById("s-bookmarks-bar").checked;
         settings.reduceMotion = valToOptBool(document.getElementById("s-reduce-motion").value);
         settings.reduceTransparency = valToOptBool(document.getElementById("s-reduce-trans").value);
         settings.tabSleepMinutes = Math.max(1, Math.min(240, Number(document.getElementById("s-sleep-min").value) || 10));
@@ -648,7 +640,6 @@
         document.getElementById("s-engine").value = settings.searchEngine || "duck_duck_go";
         document.getElementById("s-online-sug").checked = Boolean(settings.onlineSuggestions);
         document.getElementById("s-theme").value = settings.theme || "system";
-        document.getElementById("s-bookmarks-bar").checked = Boolean(settings.showBookmarksBar);
         document.getElementById("s-reduce-motion").value = optBoolToVal(settings.reduceMotion);
         document.getElementById("s-reduce-trans").value = optBoolToVal(settings.reduceTransparency);
         document.getElementById("s-sleep-min").value = settings.tabSleepMinutes || 10;
@@ -657,7 +648,7 @@
         ddControllers.forEach((c) => c.sync());
       }
 
-      ["s-engine", "s-online-sug", "s-theme", "s-bookmarks-bar", "s-reduce-motion", "s-reduce-trans", "s-sleep-min", "s-restore", "s-popups"].forEach((id) => {
+      ["s-engine", "s-online-sug", "s-theme", "s-reduce-motion", "s-reduce-trans", "s-sleep-min", "s-restore", "s-popups"].forEach((id) => {
         document.getElementById(id).addEventListener("change", saveSettings);
       });
 

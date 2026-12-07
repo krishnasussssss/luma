@@ -1,6 +1,5 @@
 use crate::downloads::{DownloadId, DownloadItem};
 use crate::extensions::DiscoveredBrowserExt;
-use crate::storage::BookmarkEntry;
 use crate::tabs::TabId;
 use serde::{Deserialize, Serialize};
 
@@ -31,7 +30,6 @@ pub enum UiCommand {
     SetShieldSite { host: String, enabled: bool },
     UpdateAdblockLists,
     SaveCustomRules { rules: String },
-    ToggleBookmark,
     ToggleDownloadsPanel,
     CancelDownload { id: DownloadId },
     RevealDownload { path: String },
@@ -118,9 +116,6 @@ pub struct ToolbarState {
     pub sidebar_expanded: bool,
     pub shield_active: bool,
     pub blocked_count: Option<u64>,
-    pub is_bookmarked: bool,
-    pub show_bookmarks_bar: bool,
-    pub bookmarks: Vec<BookmarkEntry>,
     pub has_downloads: bool,
     pub downloading_active: bool,
     pub ext_count: usize,

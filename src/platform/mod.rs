@@ -27,8 +27,6 @@ pub enum BrowserShortcut {
     CloseTab,
     ReopenClosedTab,
     PrivateWindow,
-    BookmarkToggle,
-    ToggleBookmarksBar,
     FindInPage,
     ZoomIn,
     ZoomOut,

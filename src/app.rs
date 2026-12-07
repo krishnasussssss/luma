@@ -60,18 +60,9 @@ const LOW_RESOURCE_BROWSER_ARGS: &str = "\
 --disable-breakpad \
 --no-pings";
 
-const TOOLBAR_BASE_HEIGHT_LOGICAL: f64 = 48.0;
-const BOOKMARKS_BAR_HEIGHT_LOGICAL: f64 = 28.0;
+const TOOLBAR_HEIGHT_LOGICAL: f64 = 48.0;
 const SIDEBAR_COLLAPSED_LOGICAL: f64 = 56.0;
 const SIDEBAR_EXPANDED_LOGICAL: f64 = 244.0;
-
-fn toolbar_height_logical(show_bookmarks_bar: bool) -> f64 {
-    if show_bookmarks_bar {
-        TOOLBAR_BASE_HEIGHT_LOGICAL + BOOKMARKS_BAR_HEIGHT_LOGICAL
-    } else {
-        TOOLBAR_BASE_HEIGHT_LOGICAL
-    }
-}
 
 const PROBE_DIRTY_AND_SCROLL_JS: &str = r#"(function(){
   var dirty = false;
@@ -517,13 +508,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut ui_state = AppUiState::new();
     let initial_expanded = ui_state.is_sidebar_expanded(&tabs);
-    let show_bm = env.settings.show_bookmarks_bar;
 
     let toolbar_wv = build_ui_webview(
         &window,
         &mut web_context,
         TOOLBAR_HTML,
-        toolbar_rect(&window, show_bm),
+        toolbar_rect(&window),
         &proxy,
         platform.as_ref(),
     )?;
@@ -535,7 +525,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         &mut web_context,
         active_id,
         &initial_url,
-        page_rect(&window, show_bm, false),
+        page_rect(&window, false),
         current_theme,
         &env,
         platform.as_ref(),
@@ -547,7 +537,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         &window,
         &mut web_context,
         SIDEBAR_HTML,
-        sidebar_rect(&window, initial_expanded, show_bm),
+        sidebar_rect(&window, initial_expanded),
         &proxy,
         platform.as_ref(),
     )?;
@@ -556,7 +546,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         &window,
         &mut web_context,
         OVERLAY_HTML,
-        overlay_modal_rect(&window, show_bm),
+        overlay_modal_rect(&window),
         &proxy,
         platform.as_ref(),
     )?;
@@ -767,11 +757,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
 
                     if tabs.active_id() == tab_id && ui_state.is_sidebar_expanded(&tabs) {
-                        let _ = sidebar_wv.set_bounds(sidebar_rect(
-                            &window,
-                            true,
-                            env.settings.show_bookmarks_bar,
-                        ));
+                        let _ = sidebar_wv.set_bounds(sidebar_rect(&window, true));
                         platform.bring_to_front(&sidebar_wv);
                     }
                     update_window_title(&window, tabs.active_tab(), env.active_profile_display_name().as_deref());
@@ -1949,11 +1935,7 @@ fn handle_ui_command(
         UiCommand::SidebarHover { expanded } => {
             ui_state.sidebar_hovered = expanded;
             if ui_state.is_sidebar_expanded(tabs) {
-                let _ = sidebar_wv.set_bounds(sidebar_rect(
-                    window,
-                    true,
-                    env.settings.show_bookmarks_bar,
-                ));
+                let _ = sidebar_wv.set_bounds(sidebar_rect(window, true));
                 platform.bring_to_front(sidebar_wv);
                 if ui_state.needs_overlay_visible() {
                     platform.bring_to_front(overlay_wv);
@@ -1979,11 +1961,7 @@ fn handle_ui_command(
         }
         UiCommand::SidebarCollapseFinished => {
             if !ui_state.is_sidebar_expanded(tabs) {
-                let _ = sidebar_wv.set_bounds(sidebar_rect(
-                    window,
-                    false,
-                    env.settings.show_bookmarks_bar,
-                ));
+                let _ = sidebar_wv.set_bounds(sidebar_rect(window, false));
             }
         }
         UiCommand::ShowTabContextMenu { id, x, y } => {
@@ -2061,21 +2039,6 @@ fn handle_ui_command(
                 }),
             );
             push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
-        }
-        UiCommand::ToggleBookmark => {
-            let tab = tabs.active_tab();
-            if !tab.is_new_tab() {
-                env.storage.toggle_bookmark(&tab.url, &tab.title);
-                push_toolbar_state(
-                    window,
-                    tabs,
-                    ui_state,
-                    env,
-                    toolbar_wv,
-                    current_theme,
-                    platform,
-                );
-            }
         }
         UiCommand::ToggleDownloadsPanel => {
             let next = !ui_state.downloads_panel_open;
@@ -2754,47 +2717,6 @@ fn handle_shortcut(
                 control_flow,
             );
         }
-        BrowserShortcut::BookmarkToggle => {
-            handle_ui_command(
-                UiCommand::ToggleBookmark,
-                window,
-                web_context,
-                tabs,
-                ui_state,
-                env,
-                toolbar_wv,
-                sidebar_wv,
-                overlay_wv,
-                *current_theme,
-                platform,
-                control_flow,
-            );
-        }
-        BrowserShortcut::ToggleBookmarksBar => {
-            env.settings.show_bookmarks_bar = !env.settings.show_bookmarks_bar;
-            env.storage.save_settings(&env.settings);
-            sync_all_bounds(
-                window,
-                tabs,
-                ui_state,
-                &env.settings,
-                toolbar_wv,
-                sidebar_wv,
-                overlay_wv,
-                platform,
-            );
-            push_all_ui(
-                window,
-                tabs,
-                ui_state,
-                env,
-                toolbar_wv,
-                sidebar_wv,
-                overlay_wv,
-                *current_theme,
-                platform,
-            );
-        }
         BrowserShortcut::FindInPage => {
             clear_transient_modals(tabs, ui_state, sidebar_wv);
             ui_state.find_bar_visible = true;
@@ -3302,7 +3224,7 @@ fn switch_active_webview(
         }
     }
 
-    let pg_rect = page_rect(window, env.settings.show_bookmarks_bar, ui_state.is_fullscreen);
+    let pg_rect = page_rect(window, ui_state.is_fullscreen);
     let needs_create = tabs.tab(next_id).is_some_and(|t| t.webview.is_none());
 
     if needs_create {
@@ -3338,11 +3260,7 @@ fn switch_active_webview(
     }
 
     if ui_state.is_sidebar_expanded(tabs) {
-        let _ = sidebar_wv.set_bounds(sidebar_rect(
-            window,
-            true,
-            env.settings.show_bookmarks_bar,
-        ));
+        let _ = sidebar_wv.set_bounds(sidebar_rect(window, true));
     }
     if !ui_state.is_fullscreen {
         platform.bring_to_front(sidebar_wv);
@@ -3786,22 +3704,22 @@ fn json_response(status: u16, body: Vec<u8>) -> Response<Cow<'static, [u8]>> {
         .expect("valid json response")
 }
 
-fn toolbar_rect(window: &Window, show_bookmarks_bar: bool) -> Rect {
+fn toolbar_rect(window: &Window) -> Rect {
     let size = window.inner_size();
     let scale = window.scale_factor();
     let toolbar_h =
-        ((toolbar_height_logical(show_bookmarks_bar) * scale).round() as u32).min(size.height);
+        ((TOOLBAR_HEIGHT_LOGICAL * scale).round() as u32).min(size.height);
     Rect {
         position: PhysicalPosition::new(0, 0).into(),
         size: PhysicalSize::new(size.width, toolbar_h).into(),
     }
 }
 
-fn sidebar_rect(window: &Window, expanded: bool, show_bookmarks_bar: bool) -> Rect {
+fn sidebar_rect(window: &Window, expanded: bool) -> Rect {
     let size = window.inner_size();
     let scale = window.scale_factor();
     let toolbar_h =
-        ((toolbar_height_logical(show_bookmarks_bar) * scale).round() as u32).min(size.height);
+        ((TOOLBAR_HEIGHT_LOGICAL * scale).round() as u32).min(size.height);
     let logical_w = if expanded {
         SIDEBAR_EXPANDED_LOGICAL
     } else {
@@ -3814,7 +3732,7 @@ fn sidebar_rect(window: &Window, expanded: bool, show_bookmarks_bar: bool) -> Re
     }
 }
 
-fn page_rect(window: &Window, show_bookmarks_bar: bool, is_fullscreen: bool) -> Rect {
+fn page_rect(window: &Window, is_fullscreen: bool) -> Rect {
     let size = window.inner_size();
     if is_fullscreen {
         return Rect {
@@ -3824,7 +3742,7 @@ fn page_rect(window: &Window, show_bookmarks_bar: bool, is_fullscreen: bool) -> 
     }
     let scale = window.scale_factor();
     let toolbar_h =
-        ((toolbar_height_logical(show_bookmarks_bar) * scale).round() as u32).min(size.height);
+        ((TOOLBAR_HEIGHT_LOGICAL * scale).round() as u32).min(size.height);
     let rail_w = ((SIDEBAR_COLLAPSED_LOGICAL * scale).round() as u32).min(size.width);
     Rect {
         position: PhysicalPosition::new(rail_w as i32, toolbar_h as i32).into(),
@@ -3836,11 +3754,11 @@ fn page_rect(window: &Window, show_bookmarks_bar: bool, is_fullscreen: bool) -> 
     }
 }
 
-fn overlay_modal_rect(window: &Window, show_bookmarks_bar: bool) -> Rect {
+fn overlay_modal_rect(window: &Window) -> Rect {
     let size = window.inner_size();
     let scale = window.scale_factor();
     let toolbar_h =
-        ((toolbar_height_logical(show_bookmarks_bar) * scale).round() as u32).min(size.height);
+        ((TOOLBAR_HEIGHT_LOGICAL * scale).round() as u32).min(size.height);
     Rect {
         position: PhysicalPosition::new(0, toolbar_h as i32).into(),
         size: PhysicalSize::new(size.width, size.height.saturating_sub(toolbar_h)).into(),
@@ -3849,14 +3767,13 @@ fn overlay_modal_rect(window: &Window, show_bookmarks_bar: bool) -> Rect {
 
 fn overlay_corner_rect(
     window: &Window,
-    show_bookmarks_bar: bool,
     find_bar_visible: bool,
     frame_hud_visible: bool,
 ) -> Rect {
     let size = window.inner_size();
     let scale = window.scale_factor();
     let toolbar_h =
-        ((toolbar_height_logical(show_bookmarks_bar) * scale).round() as u32).min(size.height);
+        ((TOOLBAR_HEIGHT_LOGICAL * scale).round() as u32).min(size.height);
     let logical_w = if find_bar_visible { 336.0 } else { 252.0 };
     let logical_h = if frame_hud_visible && find_bar_visible {
         220.0
@@ -3877,7 +3794,7 @@ fn overlay_corner_rect(
 fn sync_overlay_visibility(
     window: &Window,
     ui_state: &AppUiState,
-    settings: &BrowserSettings,
+    _settings: &BrowserSettings,
     overlay_wv: &WebView,
     platform: &dyn PlatformBackend,
 ) {
@@ -3888,11 +3805,10 @@ fn sync_overlay_visibility(
     }
     platform.set_low_memory_mode(overlay_wv, false);
     let rect = if ui_state.has_modal_overlay() {
-        overlay_modal_rect(window, settings.show_bookmarks_bar)
+        overlay_modal_rect(window)
     } else {
         overlay_corner_rect(
             window,
-            settings.show_bookmarks_bar,
             ui_state.find_bar_visible,
             ui_state.frame_hud_visible,
         )
@@ -3913,16 +3829,14 @@ fn sync_all_bounds(
     overlay_wv: &WebView,
     platform: &dyn PlatformBackend,
 ) {
-    let show_bm = settings.show_bookmarks_bar;
     if !ui_state.is_fullscreen {
-        let _ = toolbar_wv.set_bounds(toolbar_rect(window, show_bm));
+        let _ = toolbar_wv.set_bounds(toolbar_rect(window));
         let _ = sidebar_wv.set_bounds(sidebar_rect(
             window,
             ui_state.is_sidebar_expanded(tabs),
-            show_bm,
         ));
     }
-    let pg = page_rect(window, show_bm, ui_state.is_fullscreen);
+    let pg = page_rect(window, ui_state.is_fullscreen);
     if let Some(wv) = tabs.active_tab().webview.as_ref() {
         let _ = wv.set_bounds(pg);
     }
@@ -3962,11 +3876,6 @@ fn push_toolbar_state(
     let (display_url, is_new_tab) = tab.display_url();
     let acc = resolve_accessibility(platform, &env.settings);
     let host = host_from_url(&tab.url);
-    let bookmarks = if env.settings.show_bookmarks_bar {
-        env.storage.list_bookmarks()
-    } else {
-        Vec::new()
-    };
     let profile_name = env
         .profiles
         .lock()
@@ -3988,9 +3897,6 @@ fn push_toolbar_state(
         } else {
             None
         },
-        is_bookmarked: !is_new_tab && env.storage.is_bookmarked(&tab.url),
-        show_bookmarks_bar: env.settings.show_bookmarks_bar,
-        bookmarks,
         has_downloads: !env.downloads.items().is_empty(),
         downloading_active: env.downloads.has_active(),
         ext_count: env.extensions.items().iter().filter(|e| e.enabled).count(),
@@ -4269,18 +4175,6 @@ fn build_suggestions(
             if items.len() >= 2 {
                 break;
             }
-        }
-    }
-
-    for bm in storage.search_bookmarks(q, 3) {
-        if seen_targets.insert(bm.url.clone()) {
-            items.push(SuggestionItem {
-                kind: "Bookmark",
-                title: bm.title,
-                subtitle: bm.url.clone(),
-                target: bm.url,
-                tab_id: None,
-            });
         }
     }
 

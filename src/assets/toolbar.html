@@ -238,44 +238,6 @@
       cursor: default;
     }
 
-    .bookmark-star {
-      width: 24px;
-      height: 24px;
-      border: none;
-      border-radius: 6px;
-      background: transparent;
-      color: var(--muted);
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      flex-shrink: 0;
-      padding: 0;
-      margin-left: 4px;
-      transition: transform 140ms var(--spring), color 120ms ease, background-color 120ms ease;
-    }
-
-    .bookmark-star:hover {
-      background: var(--surface-subtle);
-      color: var(--text);
-    }
-
-    .bookmark-star.active {
-      color: #FF9F0A;
-    }
-
-    .bookmark-star svg {
-      width: 13px;
-      height: 13px;
-      stroke: currentColor;
-      stroke-width: 1.7;
-      fill: none;
-    }
-
-    .bookmark-star.active svg {
-      fill: currentColor;
-    }
-
     .dl-btn {
       position: relative;
       display: none;
@@ -364,52 +326,6 @@
 
     html[data-private="true"] .ext-badge {
       color: #1A1D46;
-    }
-
-    #bookmarks-bar {
-      display: none;
-      height: 28px;
-      padding: 0 12px;
-      align-items: center;
-      gap: 4px;
-      overflow-x: auto;
-      overflow-y: hidden;
-      background: var(--bg-chrome);
-      border-bottom: 1px solid var(--separator);
-    }
-
-    #bookmarks-bar.visible {
-      display: flex;
-    }
-
-    #bookmarks-bar::-webkit-scrollbar {
-      display: none;
-    }
-
-    .bm-item {
-      height: 20px;
-      max-width: 160px;
-      padding: 0 8px;
-      border: none;
-      border-radius: 5px;
-      background: transparent;
-      color: var(--text);
-      font-family: inherit;
-      font-size: 11.5px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      cursor: pointer;
-      flex-shrink: 0;
-    }
-
-    .bm-item:hover {
-      background: var(--surface-subtle);
-    }
-
-    .bm-empty {
-      font-size: 11px;
-      color: var(--muted);
     }
 
     /* Centered address bar */
@@ -552,9 +468,6 @@
         placeholder="Search or enter website name"
         aria-label="Address bar"
       />
-      <button type="button" class="bookmark-star" id="btn-bookmark" title="Bookmark this page (Ctrl+D)" aria-label="Bookmark this page">
-        <svg viewBox="0 0 16 16"><path d="M8 2.1l1.85 3.75 4.14.6-3 2.92.71 4.13L8 11.55 4.3 13.5l.71-4.13-3-2.92 4.14-.6L8 2.1z"/></svg>
-      </button>
     </form>
 
     <div class="right-cluster" data-drag="true">
@@ -573,7 +486,6 @@
 
     <div id="loading-bar" aria-hidden="true"></div>
   </header>
-  <nav id="bookmarks-bar" aria-label="Bookmarks"></nav>
 
   <script>
     (function () {
@@ -584,13 +496,11 @@
       const btnForward = document.getElementById("btn-forward");
       const btnReload = document.getElementById("btn-reload");
       const brandIdle = document.getElementById("brand-idle");
-      const btnBookmark = document.getElementById("btn-bookmark");
       const privatePill = document.getElementById("private-pill");
       const zoomPill = document.getElementById("zoom-pill");
       const btnDownloads = document.getElementById("btn-downloads");
       const btnExtensions = document.getElementById("btn-extensions");
       const extBadge = document.getElementById("ext-badge");
-      const bookmarksBar = document.getElementById("bookmarks-bar");
       const iconReload = document.getElementById("icon-reload");
       const iconStop = document.getElementById("icon-stop");
       const lockIcon = document.getElementById("lock-icon");
@@ -642,7 +552,6 @@
       btnForward.addEventListener("click", () => send({ type: "forward" }));
       btnReload.addEventListener("click", () => send({ type: "reload_or_stop" }));
       brandIdle.addEventListener("click", () => send({ type: "open_profile_wheel" }));
-      btnBookmark.addEventListener("click", () => send({ type: "toggle_bookmark" }));
       zoomPill.addEventListener("click", () => send({ type: "zoom_reset" }));
       btnDownloads.addEventListener("click", () => send({ type: "toggle_downloads_panel" }));
       btnExtensions.addEventListener("click", () => send({ type: "toggle_extensions_panel" }));
@@ -764,8 +673,6 @@
         svgSearch.style.display = showLock ? "none" : "block";
         lockIcon.classList.toggle("secure", showLock && Boolean(state.isSecure));
 
-        btnBookmark.classList.toggle("active", Boolean(state.isBookmarked));
-        btnBookmark.style.display = state.isNewTab ? "none" : "inline-flex";
         privatePill.classList.toggle("visible", Boolean(state.isPrivate));
 
         const zoomPct = typeof state.zoomPct === "number" ? state.zoomPct : 100;
@@ -781,28 +688,6 @@
           lastProfileId = state.profileId;
           brandIdle.textContent = state.profileId === "default" ? "LUMEN" : `LUMEN · ${state.profileName.toUpperCase()}`;
           measureTransition(240);
-        }
-
-        bookmarksBar.classList.toggle("visible", Boolean(state.showBookmarksBar));
-        if (state.showBookmarksBar) {
-          const items = Array.isArray(state.bookmarks) ? state.bookmarks : [];
-          if (items.length === 0) {
-            const empty = document.createElement("span");
-            empty.className = "bm-empty";
-            empty.textContent = "No bookmarks yet — press Ctrl+D on any page";
-            bookmarksBar.replaceChildren(empty);
-          } else {
-            const frag = document.createDocumentFragment();
-            for (const bm of items) {
-              const btn = document.createElement("button");
-              btn.className = "bm-item";
-              btn.textContent = bm.title || bm.url;
-              btn.title = bm.url;
-              btn.addEventListener("click", () => send({ type: "navigate", input: bm.url }));
-              frag.appendChild(btn);
-            }
-            bookmarksBar.replaceChildren(frag);
-          }
         }
       };
 
