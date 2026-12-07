@@ -4,11 +4,13 @@ use super::{
 };
 use crate::adblock::{AdblockService, NetworkDecision, host_from_url, normalize_host};
 use crate::adblock_resources::{encode_base64, parse_base64_data_url};
-use crate::downloads::{DownloadId, DownloadItem, DownloadStatus, default_download_dir};
+use crate::downloads::{
+    DownloadId, DownloadItem, DownloadStatus, default_download_dir, now_epoch_i64,
+};
 use crate::storage::StorageService;
 use crate::youtube;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tao::platform::windows::WindowExtWindows;
@@ -55,20 +57,29 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
+    GetObjectW, HGDIOBJ, ReleaseDC,
+};
+use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
 use windows::Win32::System::Com::IStream;
 use windows::Win32::System::Memory::{SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_0, VK_1, VK_9, VK_ADD, VK_CONTROL, VK_F, VK_F5, VK_G, VK_H, VK_L,
+    GetKeyState, VK_0, VK_1, VK_9, VK_ADD, VK_CONTROL, VK_F, VK_F5, VK_G, VK_H, VK_J, VK_L,
     VK_LEFT, VK_MENU, VK_N, VK_NUMPAD0, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PLUS, VK_P, VK_R,
     VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_T, VK_TAB, VK_W,
 };
-use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows::Win32::UI::Shell::{
+    SHCreateMemStream, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES,
+    SHGetFileInfoW, ShellExecuteW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    HWND_TOP, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, SystemParametersInfoW,
+    DestroyIcon, GetIconInfo, HWND_TOP, ICONINFO, SPI_GETCLIENTAREAANIMATION, SW_SHOWNORMAL,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos,
+    SystemParametersInfoW,
 };
 use windows_core::{BOOL, HSTRING, Interface, PWSTR, w};
 use wry::{WebView, WebViewExtWindows};
@@ -94,7 +105,7 @@ impl WindowsBackend {
     pub fn new() -> Self {
         Self {
             downloads: Arc::new(Mutex::new(HashMap::new())),
-            next_download_id: Arc::new(AtomicU64::new(1)),
+            next_download_id: Arc::new(AtomicU64::new(1_000_000_000)),
             pending_permissions: Arc::new(Mutex::new(HashMap::new())),
             next_perm_id: Arc::new(AtomicU64::new(1)),
         }
@@ -390,6 +401,8 @@ impl PlatformBackend for WindowsBackend {
                     Some(BrowserShortcut::OpenSettings)
                 } else if ctrl && !alt && !shift && vk == VK_H.0 as u32 {
                     Some(BrowserShortcut::OpenHistory)
+                } else if ctrl && !alt && !shift && vk == VK_J.0 as u32 {
+                    Some(BrowserShortcut::OpenDownloads)
                 } else if ctrl && !alt && !shift && vk == VK_TAB.0 as u32 {
                     Some(BrowserShortcut::NextTab)
                 } else if ctrl && !alt && shift && vk == VK_TAB.0 as u32 {
@@ -618,6 +631,7 @@ impl PlatformBackend for WindowsBackend {
                         received_bytes: 0,
                         total_bytes: total,
                         status: DownloadStatus::InProgress,
+                        created_at: now_epoch_i64(),
                     }));
 
                     let dl_cb_prog = Arc::clone(&dl_cb);
@@ -961,9 +975,211 @@ impl PlatformBackend for WindowsBackend {
                 .map_err(|e| format!("add_WebResourceRequested: {e}"))?;
         }
 
+        // 10. Subtle 60fps cursor motion blur across all pages (idle-zero CPU when resting)
+        {
+            let blur_h = HSTRING::from(CURSOR_MOTION_BLUR_JS);
+            let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+                move |_hr, _id| Ok(()),
+            ));
+            unsafe {
+                let _ = core.AddScriptToExecuteOnDocumentCreated(&blur_h, &done);
+            }
+        }
+
         Ok(())
     }
 }
+
+pub(super) fn open_path_in_shell(path: &Path) {
+    let path_h = HSTRING::from(path.to_string_lossy().as_ref());
+    unsafe {
+        let _ = ShellExecuteW(None, w!("open"), &path_h, None, None, SW_SHOWNORMAL);
+    }
+}
+
+pub(super) fn extract_shell_icon_bmp_data_url(path: &Path) -> Option<String> {
+    let path_h = HSTRING::from(path.to_string_lossy().as_ref());
+    let flags = if path.exists() {
+        SHGFI_ICON | SHGFI_LARGEICON
+    } else {
+        SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES
+    };
+    let mut sfi = SHFILEINFOW::default();
+    let res = unsafe {
+        SHGetFileInfoW(
+            &path_h,
+            FILE_ATTRIBUTE_NORMAL,
+            Some(&mut sfi),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            flags,
+        )
+    };
+    if res == 0 || sfi.hIcon.is_invalid() {
+        return None;
+    }
+
+    let mut ii = ICONINFO::default();
+    let got_info = unsafe { GetIconInfo(sfi.hIcon, &mut ii) }.is_ok();
+    unsafe {
+        let _ = DestroyIcon(sfi.hIcon);
+    }
+    if !got_info {
+        return None;
+    }
+
+    let result = if !ii.hbmColor.is_invalid() {
+        let mut bm = BITMAP::default();
+        let got_obj = unsafe {
+            GetObjectW(
+                HGDIOBJ(ii.hbmColor.0),
+                std::mem::size_of::<BITMAP>() as i32,
+                Some((&raw mut bm).cast()),
+            )
+        };
+        if got_obj > 0 && bm.bmWidth > 0 && bm.bmHeight > 0 && bm.bmWidth <= 128 && bm.bmHeight <= 128
+        {
+            let w = bm.bmWidth;
+            let h = bm.bmHeight;
+            let mut bi = BITMAPINFO::default();
+            bi.bmiHeader = BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            };
+            let pixel_bytes_len = (w as usize) * (h as usize) * 4;
+            let mut pixels = vec![0u8; pixel_bytes_len];
+            let hdc = unsafe { GetDC(None) };
+            let lines = unsafe {
+                GetDIBits(
+                    hdc,
+                    ii.hbmColor,
+                    0,
+                    h as u32,
+                    Some(pixels.as_mut_ptr().cast()),
+                    &mut bi,
+                    DIB_RGB_COLORS,
+                )
+            };
+            unsafe {
+                let _ = ReleaseDC(None, hdc);
+            }
+            if lines > 0 {
+                // Flip top-down pixels to standard bottom-up DIB for universal BMP image/bmp decoding
+                let row_stride = (w as usize) * 4;
+                let total_size = 54 + pixel_bytes_len;
+                let mut bmp = Vec::with_capacity(total_size);
+                bmp.extend_from_slice(b"BM");
+                bmp.extend_from_slice(&(total_size as u32).to_le_bytes());
+                bmp.extend_from_slice(&0u32.to_le_bytes());
+                bmp.extend_from_slice(&54u32.to_le_bytes());
+                bmp.extend_from_slice(&40u32.to_le_bytes());
+                bmp.extend_from_slice(&w.to_le_bytes());
+                bmp.extend_from_slice(&h.to_le_bytes());
+                bmp.extend_from_slice(&1u16.to_le_bytes());
+                bmp.extend_from_slice(&32u16.to_le_bytes());
+                bmp.extend_from_slice(&0u32.to_le_bytes());
+                bmp.extend_from_slice(&(pixel_bytes_len as u32).to_le_bytes());
+                bmp.extend_from_slice(&[0u8; 16]);
+                for row in (0..h as usize).rev() {
+                    let start = row * row_stride;
+                    bmp.extend_from_slice(&pixels[start..start + row_stride]);
+                }
+                let b64 = encode_base64(&bmp);
+                Some(format!("data:image/bmp;base64,{b64}"))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    unsafe {
+        if !ii.hbmColor.is_invalid() {
+            let _ = DeleteObject(HGDIOBJ(ii.hbmColor.0));
+        }
+        if !ii.hbmMask.is_invalid() {
+            let _ = DeleteObject(HGDIOBJ(ii.hbmMask.0));
+        }
+    }
+    result
+}
+
+const CURSOR_MOTION_BLUR_JS: &str = r#"(function(){
+if(window.__lumenCursorBlur)return;
+window.__lumenCursorBlur=true;
+try{if(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;}catch(_){}
+var pts=[],raf=0,cv=null,ctx=null,dpr=1;
+function ensureCanvas(){
+  if(cv)return true;
+  var root=document.documentElement;
+  if(!root)return false;
+  cv=document.createElement('canvas');
+  cv.setAttribute('aria-hidden','true');
+  cv.style.cssText='position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:2147483646;';
+  root.appendChild(cv);
+  ctx=cv.getContext('2d',{alpha:true});
+  resize();
+  window.addEventListener('resize',resize,{passive:true});
+  return !!ctx;
+}
+function resize(){
+  if(!cv||!ctx)return;
+  dpr=Math.min(window.devicePixelRatio||1,2);
+  var w=Math.max(1,window.innerWidth||1),h=Math.max(1,window.innerHeight||1);
+  if(cv.width!==Math.round(w*dpr)||cv.height!==Math.round(h*dpr)){
+    cv.width=Math.round(w*dpr);
+    cv.height=Math.round(h*dpr);
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+  }
+}
+function draw(){
+  raf=0;
+  if(!ctx)return;
+  var now=performance.now();
+  while(pts.length&&(now-pts[0].t)>95)pts.shift();
+  ctx.clearRect(0,0,window.innerWidth||1,window.innerHeight||1);
+  if(pts.length>=2){
+    ctx.lineCap='round';
+    ctx.lineJoin='round';
+    for(var i=1;i<pts.length;i++){
+      var a=pts[i-1],b=pts[i];
+      var age=(now-b.t)/95;
+      var k=Math.max(0,1-age);
+      var dx=b.x-a.x,dy=b.y-a.y;
+      if(dx*dx+dy*dy<4)continue;
+      ctx.beginPath();
+      ctx.moveTo(a.x,a.y);
+      ctx.lineTo(b.x,b.y);
+      ctx.strokeStyle='rgba(175,205,255,'+(k*0.14).toFixed(3)+')';
+      ctx.lineWidth=6.5*k+1.2;
+      ctx.stroke();
+      ctx.strokeStyle='rgba(255,255,255,'+(k*0.22).toFixed(3)+')';
+      ctx.lineWidth=2.0*k+0.5;
+      ctx.stroke();
+    }
+  }
+  if(pts.length){
+    raf=requestAnimationFrame(draw);
+  }
+}
+window.addEventListener('mousemove',function(e){
+  if(document.hidden)return;
+  if(!ensureCanvas())return;
+  var now=performance.now();
+  var last=pts[pts.length-1];
+  if(last&&Math.abs(last.x-e.clientX)+Math.abs(last.y-e.clientY)<3)return;
+  pts.push({x:e.clientX,y:e.clientY,t:now});
+  if(pts.length>6)pts.shift();
+  if(!raf)raf=requestAnimationFrame(draw);
+},{passive:true});
+})();"#;
 
 fn map_permission_kind(kind: COREWEBVIEW2_PERMISSION_KIND) -> Option<&'static str> {
     if kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA {

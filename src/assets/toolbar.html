@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none';" />
   <title>Lumen Toolbar</title>
   <style>
     :root {
@@ -240,22 +240,80 @@
 
     .dl-btn {
       position: relative;
-      display: none;
+      width: 32px;
+      height: 30px;
+      margin-right: auto;
+      margin-left: 0;
+      border-radius: 8px;
+      border: 1px solid var(--separator);
+      background: var(--surface-subtle);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      flex-shrink: 0;
+      transition: transform 160ms var(--spring), background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
     }
 
-    .dl-btn.visible {
-      display: inline-flex;
+    .dl-btn:hover {
+      background: var(--surface);
+      transform: translateY(-0.5px) scale(1.06);
+      box-shadow: var(--shadow-field);
+    }
+
+    .dl-btn:active {
+      transform: scale(0.92);
+    }
+
+    .dl-btn img {
+      width: 22px;
+      height: 22px;
+      object-fit: contain;
+      display: block;
+      pointer-events: none;
+      filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.30));
+    }
+
+    .dl-badge {
+      position: absolute;
+      right: 1px;
+      top: 1px;
+      min-width: 13px;
+      height: 13px;
+      padding: 0 3px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: #FFFFFF;
+      font-size: 9px;
+      font-weight: 700;
+      line-height: 13px;
+      text-align: center;
+      display: none;
+      pointer-events: none;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+    }
+
+    .dl-badge.visible {
+      display: block;
+    }
+
+    html[data-private="true"] .dl-badge {
+      color: #1A1D46;
     }
 
     .dl-dot {
       position: absolute;
-      right: 4px;
-      top: 4px;
+      right: 2px;
+      bottom: 2px;
       width: 6px;
       height: 6px;
       border-radius: 50%;
-      background: var(--accent);
+      background: #10B981;
       display: none;
+      pointer-events: none;
+      box-shadow: 0 0 6px rgba(16, 185, 129, 0.85);
     }
 
     .dl-btn.active .dl-dot {
@@ -405,12 +463,13 @@
     </form>
 
     <div class="right-cluster" data-drag="true">
-      <span class="pill-badge private" id="private-pill">Private</span>
-      <button class="pill-badge" id="zoom-pill" title="Reset Zoom (Ctrl+0)" aria-label="Reset Zoom">100%</button>
-      <button class="icon-btn dl-btn" id="btn-downloads" title="Downloads" aria-label="Downloads">
-        <svg viewBox="0 0 16 16"><path d="M8 2.5v7.5M5 7.5L8 10.5l3-3M3 12.75h10"/></svg>
+      <button class="dl-btn" id="btn-downloads" title="Downloads (Ctrl+J)" aria-label="Downloads">
+        <img src="data:image/png;base64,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" alt="" />
+        <span class="dl-badge" id="dl-badge">0</span>
         <span class="dl-dot" aria-hidden="true"></span>
       </button>
+      <span class="pill-badge private" id="private-pill">Private</span>
+      <button class="pill-badge" id="zoom-pill" title="Reset Zoom (Ctrl+0)" aria-label="Reset Zoom">100%</button>
       <button class="brand-idle" id="brand-idle" title="Switch profiles">LUMEN</button>
     </div>
 
@@ -429,6 +488,7 @@
       const privatePill = document.getElementById("private-pill");
       const zoomPill = document.getElementById("zoom-pill");
       const btnDownloads = document.getElementById("btn-downloads");
+      const dlBadge = document.getElementById("dl-badge");
       const iconReload = document.getElementById("icon-reload");
       const iconStop = document.getElementById("icon-stop");
       const lockIcon = document.getElementById("lock-icon");
@@ -606,8 +666,10 @@
         zoomPill.classList.toggle("visible", zoomPct !== 100);
         zoomPill.textContent = `${zoomPct}%`;
 
-        btnDownloads.classList.toggle("visible", Boolean(state.hasDownloads));
         btnDownloads.classList.toggle("active", Boolean(state.downloadingActive));
+        const dlCount = typeof state.downloadCount === "number" ? state.downloadCount : 0;
+        dlBadge.classList.toggle("visible", dlCount > 0);
+        dlBadge.textContent = String(dlCount);
         if (state.profileId && state.profileId !== lastProfileId) {
           lastProfileId = state.profileId;
           brandIdle.textContent = state.profileId === "default" ? "LUMEN" : `LUMEN · ${state.profileName.toUpperCase()}`;
@@ -616,6 +678,56 @@
       };
 
       send({ type: "ready" });
+
+      if (!window.matchMedia || !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        let pts = [], raf = 0, cv = null, ctx = null;
+        function drawBlur() {
+          raf = 0;
+          if (!ctx) return;
+          const now = performance.now();
+          while (pts.length && (now - pts[0].t) > 90) pts.shift();
+          ctx.clearRect(0, 0, window.innerWidth || 1, window.innerHeight || 1);
+          if (pts.length >= 2) {
+            ctx.lineCap = "round";
+            for (let i = 1; i < pts.length; i++) {
+              const a = pts[i - 1], b = pts[i];
+              const k = Math.max(0, 1 - (now - b.t) / 90);
+              const dx = b.x - a.x, dy = b.y - a.y;
+              if (dx * dx + dy * dy < 4) continue;
+              ctx.beginPath();
+              ctx.moveTo(a.x, a.y);
+              ctx.lineTo(b.x, b.y);
+              ctx.strokeStyle = "rgba(175,205,255," + (k * 0.14).toFixed(3) + ")";
+              ctx.lineWidth = 6 * k + 1;
+              ctx.stroke();
+              ctx.strokeStyle = "rgba(255,255,255," + (k * 0.22).toFixed(3) + ")";
+              ctx.lineWidth = 2 * k + 0.5;
+              ctx.stroke();
+            }
+          }
+          if (pts.length) raf = requestAnimationFrame(drawBlur);
+        }
+        window.addEventListener("mousemove", (e) => {
+          if (!cv) {
+            cv = document.createElement("canvas");
+            cv.style.cssText = "position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:9999;";
+            document.documentElement.appendChild(cv);
+            ctx = cv.getContext("2d", { alpha: true });
+          }
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          const w = Math.max(1, window.innerWidth || 1), h = Math.max(1, window.innerHeight || 1);
+          if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+            cv.width = Math.round(w * dpr);
+            cv.height = Math.round(h * dpr);
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          }
+          const last = pts[pts.length - 1];
+          if (last && Math.abs(last.x - e.clientX) + Math.abs(last.y - e.clientY) < 3) return;
+          pts.push({ x: e.clientX, y: e.clientY, t: performance.now() });
+          if (pts.length > 6) pts.shift();
+          if (!raf) raf = requestAnimationFrame(drawBlur);
+        }, { passive: true });
+      }
     })();
   </script>
 </body>

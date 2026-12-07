@@ -1,3 +1,4 @@
+use crate::downloads::{DownloadItem, DownloadStatus};
 use crate::url_util::SearchEngine;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -150,7 +151,19 @@ impl StorageService {
                 title TEXT NOT NULL,
                 is_pinned INTEGER NOT NULL,
                 is_active INTEGER NOT NULL
-            );",
+            );
+
+            CREATE TABLE IF NOT EXISTS downloads (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                filename TEXT NOT NULL,
+                url TEXT NOT NULL,
+                path TEXT NOT NULL UNIQUE,
+                received_bytes INTEGER NOT NULL,
+                total_bytes INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_downloads_created ON downloads(created_at DESC, id DESC);",
         )
         .map_err(|e| format!("SQLite schema error: {e}"))?;
 
@@ -239,6 +252,77 @@ impl StorageService {
         if let Ok(conn) = self.conn.lock() {
             let _ = conn.execute("DELETE FROM history", []);
         }
+    }
+
+    pub fn delete_download(&self, path: &str) {
+        let Ok(conn) = self.conn.lock() else {
+            return;
+        };
+        let _ = conn.execute("DELETE FROM downloads WHERE path = ?1", params![path]);
+    }
+
+    pub fn upsert_download(&self, item: &DownloadItem) {
+        let Ok(conn) = self.conn.lock() else {
+            return;
+        };
+        let status_str = match item.status {
+            DownloadStatus::InProgress => "in_progress",
+            DownloadStatus::Completed => "completed",
+            DownloadStatus::Cancelled => "cancelled",
+        };
+        let _ = conn.execute(
+            "INSERT INTO downloads (filename, url, path, received_bytes, total_bytes, status, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(path) DO UPDATE SET
+               filename = excluded.filename,
+               url = excluded.url,
+               received_bytes = excluded.received_bytes,
+               total_bytes = excluded.total_bytes,
+               status = excluded.status",
+            params![
+                item.filename,
+                item.url,
+                item.path,
+                item.received_bytes,
+                item.total_bytes,
+                status_str,
+                item.created_at
+            ],
+        );
+    }
+
+    pub fn list_downloads(&self) -> Vec<DownloadItem> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, filename, url, path, received_bytes, total_bytes, status, created_at
+             FROM downloads
+             ORDER BY created_at DESC, id DESC
+             LIMIT 100",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map([], |row| {
+            let status_raw: String = row.get(6)?;
+            let status = match status_raw.as_str() {
+                "completed" => DownloadStatus::Completed,
+                "cancelled" => DownloadStatus::Cancelled,
+                _ => DownloadStatus::Cancelled,
+            };
+            Ok(DownloadItem {
+                id: row.get::<_, i64>(0)? as u64,
+                filename: row.get(1)?,
+                url: row.get(2)?,
+                path: row.get(3)?,
+                received_bytes: row.get(4)?,
+                total_bytes: row.get(5)?,
+                status,
+                created_at: row.get(7)?,
+            })
+        })
+        .map(|rows| rows.filter_map(Result::ok).collect())
+        .unwrap_or_default()
     }
 
     pub fn delete_history_entry(&self, id: i64) {
@@ -444,6 +528,27 @@ mod tests {
         assert_eq!(items.len(), 2);
         svc.delete_history_entry(items[0].id);
         assert_eq!(svc.search_history("", 10).len(), 1);
+
+        let dl = DownloadItem {
+            id: 99,
+            filename: "sample.mp4".to_string(),
+            url: "https://example.com/sample.mp4".to_string(),
+            path: dir.join("sample.mp4").to_string_lossy().to_string(),
+            received_bytes: 512,
+            total_bytes: 1024,
+            status: DownloadStatus::InProgress,
+            created_at: 1700000000,
+        };
+        svc.upsert_download(&dl);
+        let mut dl_done = dl.clone();
+        dl_done.received_bytes = 1024;
+        dl_done.status = DownloadStatus::Completed;
+        svc.upsert_download(&dl_done);
+        let stored = svc.list_downloads();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].status, DownloadStatus::Completed);
+        svc.delete_download(&dl.path);
+        assert!(svc.list_downloads().is_empty());
 
         drop(svc);
         let _ = fs::remove_dir_all(&dir);

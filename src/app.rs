@@ -1,8 +1,12 @@
 use crate::adblock::{AdblockService, FILTER_LISTS, host_from_url};
-use crate::downloads::{DownloadManager, DownloadStatus, reveal_in_folder};
+use crate::downloads::{
+    DownloadId, DownloadManager, DownloadStatus, default_download_dir, extract_mp3_cover_data_url,
+    media_kind_and_mime, reveal_in_folder,
+};
 use crate::platform::{
     BrowserShortcut, PageLifecycleCallbacks, PermissionPromptRequest, PlatformBackend,
-    PlatformDownloadEvent, SystemAccessibility, current_backend,
+    PlatformDownloadEvent, SystemAccessibility, current_backend, file_icon_data_url,
+    open_path_in_os,
 };
 use crate::profiles::ProfileManager;
 use crate::storage::{BrowserSettings, SavedSessionTab, StorageService, ThemePreference};
@@ -14,23 +18,25 @@ use crate::ui_bridge::{
     WindowAction, parse_ui_command,
 };
 use crate::url_util::{
-    INTERNAL_HISTORY_URL, INTERNAL_NEWTAB_URL, INTERNAL_SETTINGS_URL, SearchEngine,
-    resolve_omnibox_input,
+    INTERNAL_DOWNLOADS_URL, INTERNAL_HISTORY_URL, INTERNAL_NEWTAB_URL, INTERNAL_SETTINGS_URL,
+    SearchEngine, resolve_omnibox_input,
 };
 use crate::youtube;
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Fullscreen, Icon, Theme, Window, WindowBuilder};
 use url::Url;
-use wry::http::{HeaderValue, Method, Request, Response, header::CONTENT_TYPE};
+use wry::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
+use wry::http::{HeaderValue, Method, Request, Response};
 use wry::{PageLoadEvent, Rect, Theme as WryTheme, WebContext, WebView, WebViewBuilder};
 
 #[cfg(target_os = "windows")]
@@ -45,6 +51,7 @@ const NEWTAB_HTML: &str = include_str!("assets/newtab.html");
 const ADBLOCK_TEST_HTML: &str = include_str!("assets/adblock_test.html");
 const SETTINGS_HTML: &str = include_str!("assets/settings.html");
 const HISTORY_HTML: &str = include_str!("assets/history.html");
+const DOWNLOADS_HTML: &str = include_str!("assets/downloads.html");
 const LUMEN_ICON_RGBA: &[u8] = include_bytes!("assets/lumen-icon-64.rgba");
 const LUMEN_ICON_PNG: &[u8] = include_bytes!("assets/lumen-icon.png");
 const LUMEN_ICON_ICO: &[u8] = include_bytes!("assets/lumen.ico");
@@ -143,6 +150,7 @@ enum AppEvent {
     DownloadEvent(PlatformDownloadEvent),
     PermissionRequest(PermissionPromptRequest),
     SettingsUpdated(BrowserSettings),
+    DownloadsChanged,
     ClearBrowsingData,
     SwitchProfile {
         id: String,
@@ -323,6 +331,7 @@ impl AppUiState {
 
 struct ProfileRuntime {
     storage: Arc<StorageService>,
+    downloads: Arc<Mutex<DownloadManager>>,
     settings: BrowserSettings,
     block_popups: Arc<AtomicBool>,
     tabs: TabManager,
@@ -336,7 +345,7 @@ struct BrowserEnv {
     storage: Arc<StorageService>,
     settings: BrowserSettings,
     block_popups: Arc<AtomicBool>,
-    downloads: DownloadManager,
+    downloads: Arc<Mutex<DownloadManager>>,
     adblock: Arc<AdblockService>,
     proxy: EventLoopProxy<AppEvent>,
 }
@@ -458,6 +467,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    let initial_downloads = Arc::new(Mutex::new(DownloadManager::load(storage.list_downloads())));
     let mut env = BrowserEnv {
         is_private,
         profiles,
@@ -466,7 +476,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         storage,
         settings,
         block_popups,
-        downloads: DownloadManager::new(),
+        downloads: initial_downloads,
         adblock,
         proxy: proxy.clone(),
     };
@@ -1082,28 +1092,29 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 AppEvent::DownloadEvent(ev) => {
                     match ev {
                         PlatformDownloadEvent::Started(item) => {
-                            env.downloads.add_or_update(item);
-                            ui_state.downloads_panel_open = true;
-                            ui_state.context_menu = None;
-                            ui_state.shield_panel_open = false;
-                            ui_state.suggestions = None;
-                            sync_overlay_visibility(
-                                &window,
-                                &ui_state,
-                                &env.settings,
-                                &overlay_wv,
-                                platform.as_ref(),
-                            );
+                            env.storage.upsert_download(&item);
+                            if let Ok(mut dl) = env.downloads.lock() {
+                                dl.add_or_update(item);
+                            }
                         }
                         PlatformDownloadEvent::Progress {
                             id,
                             received_bytes,
                             total_bytes,
                         } => {
-                            env.downloads.update_progress(id, received_bytes, total_bytes);
+                            if let Ok(mut dl) = env.downloads.lock() {
+                                dl.update_progress(id, received_bytes, total_bytes);
+                            }
                         }
                         PlatformDownloadEvent::Finished { id, status } => {
-                            env.downloads.update_status(id, status);
+                            let finished_item = env
+                                .downloads
+                                .lock()
+                                .ok()
+                                .and_then(|mut dl| dl.update_status(id, status));
+                            if let Some(item) = finished_item {
+                                env.storage.upsert_download(&item);
+                            }
                         }
                     }
                     push_toolbar_state(
@@ -1115,6 +1126,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         current_theme,
                         platform.as_ref(),
                     );
+                    refresh_downloads_tabs(&tabs);
                     if ui_state.downloads_panel_open {
                         push_overlay_state(
                             &tabs,
@@ -1125,6 +1137,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                             platform.as_ref(),
                         );
                     }
+                }
+                AppEvent::DownloadsChanged => {
+                    push_toolbar_state(
+                        &window,
+                        &tabs,
+                        &ui_state,
+                        &env,
+                        &toolbar_wv,
+                        current_theme,
+                        platform.as_ref(),
+                    );
+                    refresh_downloads_tabs(&tabs);
                 }
                 AppEvent::PermissionRequest(req) => {
                     ui_state.permission_queue.push_back(PermissionPromptPayload {
@@ -1844,18 +1868,30 @@ fn handle_ui_command(
             push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
         }
         UiCommand::ToggleDownloadsPanel => {
-            ui_state.context_menu = None;
-            ui_state.suggestions = None;
-            ui_state.shield_panel_open = false;
-            ui_state.profile_wheel_open = false;
-            set_background_blur(tabs, sidebar_wv, false);
-            ui_state.downloads_panel_open = !ui_state.downloads_panel_open;
-            sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
-            push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+            open_or_navigate_internal(
+                INTERNAL_DOWNLOADS_URL,
+                window,
+                web_context,
+                tabs,
+                ui_state,
+                env,
+                toolbar_wv,
+                sidebar_wv,
+                overlay_wv,
+                current_theme,
+                platform,
+            );
         }
         UiCommand::CancelDownload { id } => {
             platform.cancel_download(id);
-            env.downloads.update_status(id, DownloadStatus::Cancelled);
+            let cancelled = env
+                .downloads
+                .lock()
+                .ok()
+                .and_then(|mut dl| dl.update_status(id, DownloadStatus::Cancelled));
+            if let Some(item) = cancelled {
+                env.storage.upsert_download(&item);
+            }
             push_toolbar_state(window, tabs, ui_state, env, toolbar_wv, current_theme, platform);
             push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
         }
@@ -2468,6 +2504,21 @@ fn handle_shortcut(
                 platform,
             );
         }
+        BrowserShortcut::OpenDownloads => {
+            open_or_navigate_internal(
+                INTERNAL_DOWNLOADS_URL,
+                window,
+                web_context,
+                tabs,
+                ui_state,
+                env,
+                toolbar_wv,
+                sidebar_wv,
+                overlay_wv,
+                *current_theme,
+                platform,
+            );
+        }
         BrowserShortcut::NextTab => {
             if let Some((prev_id, next_id)) = tabs.cycle_tab(1) {
                 switch_active_webview(
@@ -2662,8 +2713,11 @@ fn switch_active_profile(
     let outgoing_id = env.active_profile_id.clone();
     let placeholder_tabs = TabManager::new(INTERNAL_NEWTAB_URL.to_string());
     let outgoing_tabs = std::mem::replace(tabs, placeholder_tabs);
+    let placeholder_dl = Arc::new(Mutex::new(DownloadManager::load(Vec::new())));
+    let outgoing_dl = std::mem::replace(&mut env.downloads, placeholder_dl);
     let outgoing_runtime = ProfileRuntime {
         storage: Arc::clone(&env.storage),
+        downloads: outgoing_dl,
         settings: env.settings.clone(),
         block_popups: Arc::clone(&env.block_popups),
         tabs: outgoing_tabs,
@@ -2672,6 +2726,7 @@ fn switch_active_profile(
 
     if let Some(incoming) = env.inactive_profiles.remove(target_id) {
         env.storage = incoming.storage;
+        env.downloads = incoming.downloads;
         env.settings = incoming.settings;
         env.block_popups = incoming.block_popups;
         *tabs = incoming.tabs;
@@ -2688,7 +2743,9 @@ fn switch_active_profile(
         let settings = storage.load_settings();
         let block_popups = Arc::new(AtomicBool::new(settings.block_popups));
         let incoming_tabs = build_tabs_for_profile(&storage, effective_private, settings.restore_session);
+        let incoming_dl = Arc::new(Mutex::new(DownloadManager::load(storage.list_downloads())));
         env.storage = storage;
+        env.downloads = incoming_dl;
         env.settings = settings;
         env.block_popups = block_popups;
         *tabs = incoming_tabs;
@@ -3012,6 +3069,7 @@ fn create_page_webview(
     let perm_proxy = env.proxy.clone();
     let blk_proxy = env.proxy.clone();
     let proto_storage = Arc::clone(&env.storage);
+    let proto_downloads = Arc::clone(&env.downloads);
     let proto_is_private = env.is_effective_private();
     let proto_profiles = Arc::clone(&env.profiles);
     let proto_proxy = env.proxy.clone();
@@ -3040,7 +3098,14 @@ fn create_page_webview(
 
     let webview = builder
         .with_custom_protocol("lumen".into(), move |_id, req| {
-            serve_internal_page(req, &proto_storage, proto_is_private, &proto_profiles, &proto_proxy)
+            serve_internal_page(
+                req,
+                &proto_storage,
+                &proto_downloads,
+                proto_is_private,
+                &proto_profiles,
+                &proto_proxy,
+            )
         })
         .with_url(initial_url)
         .with_navigation_handler(|target_url| {
@@ -3152,6 +3217,7 @@ fn create_page_webview(
 fn serve_internal_page(
     req: Request<Vec<u8>>,
     storage: &StorageService,
+    downloads: &Arc<Mutex<DownloadManager>>,
     is_private: bool,
     profiles: &Arc<Mutex<ProfileManager>>,
     proxy: &EventLoopProxy<AppEvent>,
@@ -3336,11 +3402,230 @@ fn serve_internal_page(
         );
     }
 
+    if path == "/api/downloads" && method == Method::GET {
+        let items = downloads
+            .lock()
+            .map(|d| d.items().to_vec())
+            .unwrap_or_default();
+        let enriched: Vec<serde_json::Value> = items
+            .into_iter()
+            .map(|item| {
+                let (media_kind, mime_type, ext_label) = media_kind_and_mime(&item.filename);
+                let path_ref = Path::new(&item.path);
+                let meta = std::fs::metadata(path_ref).ok();
+                let file_exists = meta.as_ref().is_some_and(|m| m.is_file());
+                let disk_bytes = meta.map(|m| m.len() as i64).unwrap_or(0);
+                let host = host_from_url(&item.url);
+                let media_url = if file_exists
+                    && matches!(media_kind, "image" | "video" | "audio" | "pdf")
+                {
+                    Some(format!("/api/download-media?id={}", item.id))
+                } else {
+                    None
+                };
+                let cover_data_url = cached_download_cover(path_ref, media_kind, file_exists);
+                serde_json::json!({
+                    "id": item.id,
+                    "filename": item.filename,
+                    "url": item.url,
+                    "host": host,
+                    "path": item.path,
+                    "receivedBytes": item.received_bytes,
+                    "totalBytes": item.total_bytes,
+                    "diskBytes": disk_bytes,
+                    "status": item.status,
+                    "createdAt": item.created_at,
+                    "extLabel": ext_label,
+                    "mediaKind": media_kind,
+                    "mimeType": mime_type,
+                    "fileExists": file_exists,
+                    "mediaUrl": media_url,
+                    "coverDataUrl": cover_data_url,
+                })
+            })
+            .collect();
+        let bytes = serde_json::to_vec(&enriched).unwrap_or_else(|_| b"[]".to_vec());
+        return json_response(200, bytes);
+    }
+
+    if path == "/api/download-media" && method == Method::GET {
+        let dl_id = req.uri().query().and_then(|qs| {
+            url::form_urlencoded::parse(qs.as_bytes())
+                .find(|(k, _)| k == "id")
+                .and_then(|(_, v)| v.parse::<DownloadId>().ok())
+        });
+        let Some(target) = dl_id.and_then(|id| {
+            downloads
+                .lock()
+                .ok()
+                .and_then(|dl| dl.get(id).cloned())
+        }) else {
+            return Response::builder()
+                .status(404)
+                .header(CONTENT_TYPE, HeaderValue::from_static("text/plain"))
+                .body(Cow::Borrowed(b"Download not found".as_slice()))
+                .expect("valid 404");
+        };
+        let file_path = PathBuf::from(&target.path);
+        let Ok(mut file) = std::fs::File::open(&file_path) else {
+            return Response::builder()
+                .status(404)
+                .header(CONTENT_TYPE, HeaderValue::from_static("text/plain"))
+                .body(Cow::Borrowed(b"File missing on disk".as_slice()))
+                .expect("valid 404");
+        };
+        let Ok(meta) = file.metadata() else {
+            return json_response(404, br#"{"ok":false}"#.to_vec());
+        };
+        let total_len = meta.len();
+        let (_, mime_type, _) = media_kind_and_mime(&target.filename);
+        let mime_hdr =
+            HeaderValue::from_str(mime_type).unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+
+        let range_hdr = req.headers().get(RANGE).and_then(|v| v.to_str().ok());
+        if let Some(range_str) = range_hdr
+            && let Some(spec) = range_str.strip_prefix("bytes=")
+        {
+            let first_range = spec.split(',').next().unwrap_or("");
+            let mut parts = first_range.splitn(2, '-');
+            let start_s = parts.next().unwrap_or("").trim();
+            let end_s = parts.next().unwrap_or("").trim();
+            let start = start_s.parse::<u64>().unwrap_or(0);
+            if total_len == 0 || start >= total_len {
+                return Response::builder()
+                    .status(416)
+                    .header(CONTENT_RANGE, format!("bytes */{total_len}"))
+                    .body(Cow::Borrowed(b"".as_slice()))
+                    .expect("valid 416");
+            }
+            let max_end = total_len - 1;
+            let requested_end = if end_s.is_empty() {
+                (start + 4 * 1024 * 1024 - 1).min(max_end)
+            } else {
+                end_s.parse::<u64>().unwrap_or(max_end).min(max_end)
+            };
+            let end = requested_end.max(start);
+            let chunk_len = (end - start + 1).min(8 * 1024 * 1024);
+            let actual_end = start + chunk_len - 1;
+            let mut buf = vec![0u8; chunk_len as usize];
+            if file.seek(SeekFrom::Start(start)).is_ok() && file.read_exact(&mut buf).is_ok() {
+                return Response::builder()
+                    .status(206)
+                    .header(CONTENT_TYPE, mime_hdr)
+                    .header(ACCEPT_RANGES, HeaderValue::from_static("bytes"))
+                    .header(CONTENT_LENGTH, buf.len().to_string())
+                    .header(CONTENT_RANGE, format!("bytes {start}-{actual_end}/{total_len}"))
+                    .body(Cow::Owned(buf))
+                    .expect("valid 206");
+            }
+        }
+
+        if total_len > 24 * 1024 * 1024 {
+            let chunk_len = (4 * 1024 * 1024u64).min(total_len);
+            let mut buf = vec![0u8; chunk_len as usize];
+            if file.read_exact(&mut buf).is_ok() {
+                return Response::builder()
+                    .status(206)
+                    .header(CONTENT_TYPE, mime_hdr)
+                    .header(ACCEPT_RANGES, HeaderValue::from_static("bytes"))
+                    .header(CONTENT_LENGTH, buf.len().to_string())
+                    .header(CONTENT_RANGE, format!("bytes 0-{}/{total_len}", chunk_len - 1))
+                    .body(Cow::Owned(buf))
+                    .expect("valid 206");
+            }
+        }
+
+        let mut buf = Vec::with_capacity(total_len as usize);
+        if file.read_to_end(&mut buf).is_ok() {
+            return Response::builder()
+                .status(200)
+                .header(CONTENT_TYPE, mime_hdr)
+                .header(ACCEPT_RANGES, HeaderValue::from_static("bytes"))
+                .header(CONTENT_LENGTH, buf.len().to_string())
+                .body(Cow::Owned(buf))
+                .expect("valid media 200");
+        }
+        return json_response(500, br#"{"ok":false}"#.to_vec());
+    }
+
+    if path == "/api/downloads/open" && method == Method::POST {
+        #[derive(Deserialize)]
+        struct DlIdReq {
+            id: DownloadId,
+        }
+        if let Ok(parsed) = serde_json::from_slice::<DlIdReq>(req.body())
+            && let Some(item) = downloads
+                .lock()
+                .ok()
+                .and_then(|dl| dl.get(parsed.id).cloned())
+            && item.status == DownloadStatus::Completed
+        {
+            let p = PathBuf::from(&item.path);
+            if p.is_file() {
+                open_path_in_os(&p);
+            }
+        }
+        return json_response(200, br#"{"ok":true}"#.to_vec());
+    }
+
+    if path == "/api/downloads/reveal" && method == Method::POST {
+        #[derive(Deserialize)]
+        struct DlIdReq {
+            id: DownloadId,
+        }
+        if let Ok(parsed) = serde_json::from_slice::<DlIdReq>(req.body())
+            && let Some(item) = downloads
+                .lock()
+                .ok()
+                .and_then(|dl| dl.get(parsed.id).cloned())
+        {
+            reveal_in_folder(&item.path);
+        }
+        return json_response(200, br#"{"ok":true}"#.to_vec());
+    }
+
+    if path == "/api/downloads/open-dir" && method == Method::POST {
+        let dir = default_download_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        open_path_in_os(&dir);
+        return json_response(200, br#"{"ok":true}"#.to_vec());
+    }
+
+    if path == "/api/downloads/cancel" && method == Method::POST {
+        #[derive(Deserialize)]
+        struct DlIdReq {
+            id: DownloadId,
+        }
+        if let Ok(parsed) = serde_json::from_slice::<DlIdReq>(req.body()) {
+            let _ = proxy.send_event(AppEvent::Ui(UiCommand::CancelDownload { id: parsed.id }));
+        }
+        return json_response(200, br#"{"ok":true}"#.to_vec());
+    }
+
+    if path == "/api/downloads/remove" && method == Method::POST {
+        #[derive(Deserialize)]
+        struct DlIdReq {
+            id: DownloadId,
+        }
+        if let Ok(parsed) = serde_json::from_slice::<DlIdReq>(req.body()) {
+            let removed = downloads
+                .lock()
+                .ok()
+                .and_then(|mut dl| dl.remove(parsed.id));
+            if let Some(item) = removed {
+                storage.delete_download(&item.path);
+                let _ = proxy.send_event(AppEvent::DownloadsChanged);
+            }
+        }
+        return json_response(200, br#"{"ok":true}"#.to_vec());
+    }
+
     let html = match path {
         "/newtab" | "/" | "" => NEWTAB_HTML,
         "/adblock-test" => ADBLOCK_TEST_HTML,
         "/settings" => SETTINGS_HTML,
         "/history" => HISTORY_HTML,
+        "/downloads" => DOWNLOADS_HTML,
         _ => "<!DOCTYPE html><html><body><h2>404 - Page Not Found</h2></body></html>",
     };
 
@@ -3561,8 +3846,9 @@ fn push_toolbar_state(
         } else {
             None
         },
-        has_downloads: !env.downloads.items().is_empty(),
-        downloading_active: env.downloads.has_active(),
+        has_downloads: env.downloads.lock().map(|d| !d.items().is_empty()).unwrap_or(false),
+        download_count: env.downloads.lock().map(|d| d.items().len()).unwrap_or(0),
+        downloading_active: env.downloads.lock().map(|d| d.has_active()).unwrap_or(false),
         is_private: env.is_effective_private(),
         zoom_pct: (tab.zoom_factor * 100.0).round() as u32,
         profile_id: env.active_profile_id.clone(),
@@ -3666,7 +3952,12 @@ fn push_overlay_state(
     };
 
     let downloads_panel = if ui_state.downloads_panel_open {
-        Some(env.downloads.items().to_vec())
+        Some(
+            env.downloads
+                .lock()
+                .map(|d| d.items().to_vec())
+                .unwrap_or_default(),
+        )
     } else {
         None
     };
@@ -4091,6 +4382,42 @@ fn collect_startup_urls() -> Vec<String> {
 
 fn adblock_data_dir() -> PathBuf {
     app_data_root().join("adblock")
+}
+
+fn refresh_downloads_tabs(tabs: &TabManager) {
+    for tab in tabs.tabs() {
+        if tab.url == INTERNAL_DOWNLOADS_URL
+            && let Some(wv) = tab.webview.as_ref()
+        {
+            let _ = wv.evaluate_script("window.dispatchEvent(new Event('focus'));");
+        }
+    }
+}
+
+fn cached_download_cover(path: &Path, media_kind: &str, file_exists: bool) -> Option<String> {
+    if matches!(media_kind, "image" | "video") && file_exists {
+        return None;
+    }
+    static COVER_CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    let cache = COVER_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = format!("{media_kind}:{}", path.display());
+    if let Ok(g) = cache.lock()
+        && let Some(cached) = g.get(&key)
+    {
+        return cached.clone();
+    }
+    let computed = if file_exists && media_kind == "audio" {
+        extract_mp3_cover_data_url(path).or_else(|| file_icon_data_url(path))
+    } else {
+        file_icon_data_url(path)
+    };
+    if let Ok(mut g) = cache.lock() {
+        if g.len() > 200 {
+            g.clear();
+        }
+        g.insert(key, computed.clone());
+    }
+    computed
 }
 
 #[cfg(test)]

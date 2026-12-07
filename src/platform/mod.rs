@@ -1,6 +1,7 @@
 use crate::adblock::AdblockService;
 use crate::downloads::{DownloadId, DownloadItem, DownloadStatus};
 use crate::storage::StorageService;
+use std::path::Path;
 use std::sync::Arc;
 use tao::window::{Theme, Window};
 use wry::WebView;
@@ -33,6 +34,7 @@ pub enum BrowserShortcut {
     Print,
     OpenSettings,
     OpenHistory,
+    OpenDownloads,
     ToggleProfileWheel,
     NextTab,
     PrevTab,
@@ -107,6 +109,25 @@ pub trait PlatformBackend {
         on_blocked: Box<dyn Fn() + Send + Sync>,
         callbacks: PageLifecycleCallbacks,
     ) -> Result<(), String>;
+}
+
+pub fn file_icon_data_url(path: &Path) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::extract_shell_icon_bmp_data_url(path)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+pub fn open_path_in_os(path: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        windows::open_path_in_shell(path);
+    }
 }
 
 pub fn current_backend() -> Box<dyn PlatformBackend> {

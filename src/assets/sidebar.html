@@ -1068,6 +1068,56 @@
       };
 
       send({ type: "sidebar_ready" });
+
+      if (!window.matchMedia || !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        let pts = [], raf = 0, cv = null, ctx = null;
+        function drawBlur() {
+          raf = 0;
+          if (!ctx) return;
+          const now = performance.now();
+          while (pts.length && (now - pts[0].t) > 90) pts.shift();
+          ctx.clearRect(0, 0, window.innerWidth || 1, window.innerHeight || 1);
+          if (pts.length >= 2) {
+            ctx.lineCap = "round";
+            for (let i = 1; i < pts.length; i++) {
+              const a = pts[i - 1], b = pts[i];
+              const k = Math.max(0, 1 - (now - b.t) / 90);
+              const dx = b.x - a.x, dy = b.y - a.y;
+              if (dx * dx + dy * dy < 4) continue;
+              ctx.beginPath();
+              ctx.moveTo(a.x, a.y);
+              ctx.lineTo(b.x, b.y);
+              ctx.strokeStyle = "rgba(175,205,255," + (k * 0.14).toFixed(3) + ")";
+              ctx.lineWidth = 6 * k + 1;
+              ctx.stroke();
+              ctx.strokeStyle = "rgba(255,255,255," + (k * 0.22).toFixed(3) + ")";
+              ctx.lineWidth = 2 * k + 0.5;
+              ctx.stroke();
+            }
+          }
+          if (pts.length) raf = requestAnimationFrame(drawBlur);
+        }
+        window.addEventListener("mousemove", (e) => {
+          if (!cv) {
+            cv = document.createElement("canvas");
+            cv.style.cssText = "position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:9999;";
+            document.documentElement.appendChild(cv);
+            ctx = cv.getContext("2d", { alpha: true });
+          }
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          const w = Math.max(1, window.innerWidth || 1), h = Math.max(1, window.innerHeight || 1);
+          if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+            cv.width = Math.round(w * dpr);
+            cv.height = Math.round(h * dpr);
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          }
+          const last = pts[pts.length - 1];
+          if (last && Math.abs(last.x - e.clientX) + Math.abs(last.y - e.clientY) < 3) return;
+          pts.push({ x: e.clientX, y: e.clientY, t: performance.now() });
+          if (pts.length > 6) pts.shift();
+          if (!raf) raf = requestAnimationFrame(drawBlur);
+        }, { passive: true });
+      }
     })();
   </script>
 </body>

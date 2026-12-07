@@ -107,6 +107,7 @@ pub struct ToolbarState {
     pub shield_active: bool,
     pub blocked_count: Option<u64>,
     pub has_downloads: bool,
+    pub download_count: usize,
     pub downloading_active: bool,
     pub is_private: bool,
     pub zoom_pct: u32,
