@@ -233,6 +233,95 @@
     }
     .btn.primary { background: var(--accent); color: #fff; }
     .btn.danger { background: var(--danger); color: #fff; }
+    .btn:disabled { opacity: 0.55; cursor: default; }
+    .import-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: rgba(8, 12, 20, 0.45);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+    }
+    .import-backdrop.open { display: flex; }
+    .import-dialog {
+      width: 100%;
+      max-width: 440px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.35);
+      overflow: visible;
+      animation: importPop 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    #import-modal .lumen-dd {
+      width: 100%;
+    }
+    #import-modal .lumen-dd-menu {
+      left: 0;
+      right: 0;
+      max-height: 210px;
+      overflow-y: auto;
+    }
+    @keyframes importPop {
+      from { opacity: 0; transform: translateY(6px) scale(0.98); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .import-head {
+      padding: 14px 18px 10px;
+      border-bottom: 1px solid var(--sep);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .import-title { font-size: 14px; font-weight: 600; }
+    .import-body {
+      padding: 14px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .import-label {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .import-select {
+      width: 100%;
+      height: 34px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--subtle);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13px;
+    }
+    .import-opt {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: var(--subtle);
+      font-size: 13px;
+    }
+    .import-status {
+      font-size: 12px;
+      color: var(--muted);
+      min-height: 16px;
+    }
+    .import-foot {
+      padding: 12px 18px;
+      border-top: 1px solid var(--sep);
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
     .hist-controls {
       display: flex;
       align-items: center;
@@ -470,6 +559,13 @@
       </div>
       <div class="row">
         <div>
+          <div>Import Browser Data</div>
+          <div class="row-desc">Import history and top sites from Chrome, Edge, Brave, Firefox, and more</div>
+        </div>
+        <button class="btn" id="btn-import-data">Import Data…</button>
+      </div>
+      <div class="row">
+        <div>
           <div>Clear Browsing Data</div>
           <div class="row-desc">Deletes SQLite history, cache, and WebView cookies</div>
         </div>
@@ -485,6 +581,34 @@
         <button class="btn danger" id="h-clear">Clear</button>
       </div>
       <div class="hist-list" id="h-list"></div>
+    </div>
+  </div>
+
+  <div class="import-backdrop" id="import-modal" role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
+    <div class="import-dialog">
+      <div class="import-head">
+        <div class="import-title" id="import-modal-title">Import Browser Data</div>
+        <button class="hist-del" id="import-close" title="Close">×</button>
+      </div>
+      <div class="import-body">
+        <div>
+          <div class="import-label">Source Browser Profile</div>
+          <select class="import-select" id="import-source"></select>
+        </div>
+        <label class="import-opt">
+          <span>Browsing History</span>
+          <input type="checkbox" id="import-history" checked />
+        </label>
+        <label class="import-opt">
+          <span>New Tab Favorites (from Bookmarks)</span>
+          <input type="checkbox" id="import-favorites" checked />
+        </label>
+        <div class="import-status" id="import-status"></div>
+      </div>
+      <div class="import-foot">
+        <button class="btn" id="import-cancel">Cancel</button>
+        <button class="btn primary" id="import-run">Import</button>
+      </div>
     </div>
   </div>
 
@@ -566,40 +690,44 @@
           });
         }
 
-        Array.from(sel.options).forEach((opt) => {
-          const item = document.createElement("button");
-          item.type = "button";
-          item.className = "lumen-dd-opt";
-          item.dataset.value = opt.value;
-          item.setAttribute("role", "option");
+        function rebuild() {
+          menu.replaceChildren();
+          Array.from(sel.options).forEach((opt) => {
+            const item = document.createElement("button");
+            item.type = "button";
+            item.className = "lumen-dd-opt";
+            item.dataset.value = opt.value;
+            item.setAttribute("role", "option");
 
-          const txt = document.createElement("span");
-          txt.textContent = opt.textContent;
-          const chk = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-          chk.setAttribute("viewBox", "0 0 12 12");
-          chk.setAttribute("class", "lumen-dd-check");
-          const cp = document.createElementNS("http://www.w3.org/2000/svg", "path");
-          cp.setAttribute("d", "M2.2 6.3L4.8 8.8 9.8 3.4");
-          cp.setAttribute("stroke", "currentColor");
-          cp.setAttribute("stroke-width", "1.7");
-          cp.setAttribute("stroke-linecap", "round");
-          cp.setAttribute("stroke-linejoin", "round");
-          cp.setAttribute("fill", "none");
-          chk.appendChild(cp);
+            const txt = document.createElement("span");
+            txt.textContent = opt.textContent;
+            const chk = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+            chk.setAttribute("viewBox", "0 0 12 12");
+            chk.setAttribute("class", "lumen-dd-check");
+            const cp = document.createElementNS("http://www.w3.org/2000/svg", "path");
+            cp.setAttribute("d", "M2.2 6.3L4.8 8.8 9.8 3.4");
+            cp.setAttribute("stroke", "currentColor");
+            cp.setAttribute("stroke-width", "1.7");
+            cp.setAttribute("stroke-linecap", "round");
+            cp.setAttribute("stroke-linejoin", "round");
+            cp.setAttribute("fill", "none");
+            chk.appendChild(cp);
 
-          item.appendChild(txt);
-          item.appendChild(chk);
-          item.addEventListener("click", (e) => {
-            e.stopPropagation();
-            if (sel.value !== opt.value) {
-              sel.value = opt.value;
-              sync();
-              sel.dispatchEvent(new Event("change", { bubbles: true }));
-            }
-            closeAllDropdowns(null);
+            item.appendChild(txt);
+            item.appendChild(chk);
+            item.addEventListener("click", (e) => {
+              e.stopPropagation();
+              if (sel.value !== opt.value) {
+                sel.value = opt.value;
+                sync();
+                sel.dispatchEvent(new Event("change", { bubbles: true }));
+              }
+              closeAllDropdowns(null);
+            });
+            menu.appendChild(item);
           });
-          menu.appendChild(item);
-        });
+          sync();
+        }
 
         btn.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -612,8 +740,8 @@
 
         wrap.appendChild(btn);
         wrap.appendChild(menu);
-        ddControllers.push({ sel, wrap, sync });
-        sync();
+        ddControllers.push({ sel, wrap, sync, rebuild });
+        rebuild();
       }
 
       document.querySelectorAll("select").forEach(initCustomDropdown);
@@ -732,6 +860,107 @@
         if (res.ok) {
           showToast("Browsing data cleared");
           loadHistory();
+        }
+      });
+
+      const importModal = document.getElementById("import-modal");
+      const importSource = document.getElementById("import-source");
+      const importHistoryChk = document.getElementById("import-history");
+      const importFavoritesChk = document.getElementById("import-favorites");
+      const importStatus = document.getElementById("import-status");
+      const importRunBtn = document.getElementById("import-run");
+      let detectedProfiles = [];
+
+      function syncImportOptions() {
+        const selected = detectedProfiles.find((p) => p.id === importSource.value);
+        if (!selected) {
+          importRunBtn.disabled = true;
+          return;
+        }
+        importHistoryChk.disabled = !selected.hasHistory;
+        if (!selected.hasHistory) importHistoryChk.checked = false;
+        importFavoritesChk.disabled = !selected.hasFavorites;
+        if (!selected.hasFavorites) importFavoritesChk.checked = false;
+        importRunBtn.disabled = !(importHistoryChk.checked || importFavoritesChk.checked);
+      }
+
+      async function openImportModal() {
+        importModal.classList.add("open");
+        importStatus.textContent = "Scanning installed browsers…";
+        importSource.replaceChildren();
+        importRunBtn.disabled = true;
+        try {
+          const res = await fetch("/api/import/browsers");
+          detectedProfiles = await res.json();
+          const ctrl = ddControllers.find((c) => c.sel === importSource);
+          if (!detectedProfiles || detectedProfiles.length === 0) {
+            const opt = document.createElement("option");
+            opt.value = "";
+            opt.textContent = "No supported browsers detected";
+            importSource.appendChild(opt);
+            if (ctrl) ctrl.rebuild();
+            importStatus.textContent = "Supported: Chrome, Edge, Brave, Opera, Vivaldi, Arc, Firefox";
+            return;
+          }
+          detectedProfiles.forEach((p) => {
+            const opt = document.createElement("option");
+            opt.value = p.id;
+            opt.textContent = `${p.browser} — ${p.profileName}`;
+            importSource.appendChild(opt);
+          });
+          if (ctrl) ctrl.rebuild();
+          importHistoryChk.checked = true;
+          importFavoritesChk.checked = true;
+          importStatus.textContent = "";
+          syncImportOptions();
+        } catch (_) {
+          importStatus.textContent = "Failed scanning installed browsers.";
+        }
+      }
+
+      function closeImportModal() {
+        importModal.classList.remove("open");
+      }
+
+      document.getElementById("btn-import-data").addEventListener("click", openImportModal);
+      document.getElementById("import-close").addEventListener("click", closeImportModal);
+      document.getElementById("import-cancel").addEventListener("click", closeImportModal);
+      importModal.addEventListener("click", (e) => {
+        if (e.target === importModal) closeImportModal();
+      });
+      importSource.addEventListener("change", syncImportOptions);
+      importHistoryChk.addEventListener("change", syncImportOptions);
+      importFavoritesChk.addEventListener("change", syncImportOptions);
+
+      importRunBtn.addEventListener("click", async () => {
+        const id = importSource.value;
+        if (!id) return;
+        importRunBtn.disabled = true;
+        importStatus.textContent = "Importing data…";
+        try {
+          const res = await fetch("/api/import/run", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              id,
+              importHistory: importHistoryChk.checked,
+              importFavorites: importFavoritesChk.checked
+            })
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            importStatus.textContent = data.error || "Import failed.";
+            importRunBtn.disabled = false;
+            return;
+          }
+          const summary = `Imported ${data.historyImported} history entries and ${data.favoritesImported} favorites from ${data.browser}.`;
+          importStatus.textContent = summary;
+          showToast("Browser data imported");
+          loadHistory();
+          importRunBtn.disabled = false;
+        } catch (_) {
+          importStatus.textContent = "Import failed.";
+          importRunBtn.disabled = false;
         }
       });
 

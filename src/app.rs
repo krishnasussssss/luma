@@ -3353,6 +3353,50 @@ fn serve_internal_page(
         return json_response(200, br#"{"ok":true}"#.to_vec());
     }
 
+    if path == "/api/import/browsers" && method == Method::GET {
+        let browsers = crate::importer::detect_browsers();
+        let bytes = serde_json::to_vec(&browsers).unwrap_or_else(|_| b"[]".to_vec());
+        return json_response(200, bytes);
+    }
+
+    if path == "/api/import/run" && method == Method::POST {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ImportReq {
+            id: String,
+            #[serde(default = "default_true")]
+            import_history: bool,
+            #[serde(default = "default_true")]
+            import_favorites: bool,
+        }
+        fn default_true() -> bool {
+            true
+        }
+        return match serde_json::from_slice::<ImportReq>(req.body()) {
+            Ok(parsed) => match crate::importer::import_browser_data(
+                &parsed.id,
+                parsed.import_history,
+                parsed.import_favorites,
+                storage,
+            ) {
+                Ok(res) => {
+                    if res.favorites_imported > 0 {
+                        let _ = proxy.send_event(AppEvent::SettingsUpdated(storage.load_settings()));
+                    }
+                    let bytes = serde_json::to_vec(&res).unwrap_or_else(|_| b"{}".to_vec());
+                    json_response(200, bytes)
+                }
+                Err(err) => {
+                    let body = serde_json::json!({ "ok": false, "error": err })
+                        .to_string()
+                        .into_bytes();
+                    json_response(400, body)
+                }
+            },
+            Err(_) => json_response(400, br#"{"ok":false,"error":"invalid json"}"#.to_vec()),
+        };
+    }
+
     if path == "/api/profiles" && method == Method::GET {
         let Ok(mgr) = profiles.lock() else {
             return json_response(500, br#"{"ok":false}"#.to_vec());

@@ -217,6 +217,57 @@ impl StorageService {
         }
     }
 
+    pub fn import_history_entries(&self, entries: &[(String, String, i64, i64)]) -> usize {
+        if self.is_private || entries.is_empty() {
+            return 0;
+        }
+        let Ok(mut conn) = self.conn.lock() else {
+            return 0;
+        };
+        let Ok(tx) = conn.transaction() else {
+            return 0;
+        };
+        let mut count = 0usize;
+        {
+            let Ok(mut stmt) = tx.prepare(
+                "INSERT INTO history (url, title, visit_count, last_visited)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(url) DO UPDATE SET
+                   title = CASE WHEN length(?2) > 0 THEN ?2 ELSE history.title END,
+                   visit_count = MAX(history.visit_count, excluded.visit_count),
+                   last_visited = MAX(history.last_visited, excluded.last_visited)",
+            ) else {
+                return 0;
+            };
+            for (url, title, visit_count, last_visited) in entries {
+                if !is_recordable_url(url) {
+                    continue;
+                }
+                let clean_title = if title.trim().is_empty() {
+                    url.as_str()
+                } else {
+                    title.trim()
+                };
+                if stmt
+                    .execute(params![
+                        url,
+                        clean_title,
+                        (*visit_count).max(1),
+                        (*last_visited).max(0)
+                    ])
+                    .is_ok()
+                {
+                    count += 1;
+                }
+            }
+        }
+        if tx.commit().is_ok() {
+            count
+        } else {
+            0
+        }
+    }
+
     pub fn search_history(&self, query: &str, limit: usize) -> Vec<HistoryEntry> {
         let Ok(conn) = self.conn.lock() else {
             return Vec::new();
