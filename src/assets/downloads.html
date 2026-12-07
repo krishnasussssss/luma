@@ -435,12 +435,15 @@
       display: flex;
       flex-direction: column;
       gap: 18px;
-      transform: translate3d(0, 14px, 0) scale(0.96);
-      transition: transform 280ms var(--spring);
+      transform: translate3d(0, 18px, 0) scale(0.92);
+      filter: blur(4.5px);
+      transition: transform 280ms var(--spring), filter 260ms var(--spring);
+      will-change: transform, filter;
     }
 
     #detail-overlay.visible .bento-shell {
       transform: translate3d(0, 0, 0) scale(1);
+      filter: blur(0px);
     }
 
     .bento-top {
@@ -660,7 +663,14 @@
   </style>
 </head>
 <body>
-  <div class="grid-bg" aria-hidden="true"></div>
+  <svg width="0" height="0" aria-hidden="true" style="position:fixed;pointer-events:none;">
+    <defs>
+      <filter id="dl-motion-blur" x="-8%" y="-8%" width="116%" height="116%">
+        <feGaussianBlur id="dl-blur-node" in="SourceGraphic" stdDeviation="0 0" />
+      </filter>
+    </defs>
+  </svg>
+  <div class="grid-bg" id="grid-bg" aria-hidden="true"></div>
 
   <header class="masthead">
     <div class="mast-left">
@@ -689,7 +699,9 @@
   <script>
     (function () {
       const viewport = document.getElementById("viewport");
+      const gridBg = document.getElementById("grid-bg");
       const gridPlane = document.getElementById("grid-plane");
+      const dlBlurNode = document.getElementById("dl-blur-node");
       const gridContent = document.getElementById("grid-content");
       const countPill = document.getElementById("count-pill");
       const filterInput = document.getElementById("filter-input");
@@ -703,9 +715,13 @@
       let lastGridFingerprint = "";
       const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-      // 60fps smooth spring plane camera (scroll + subtle 3D tilt + motion blur pulse on fast glide)
+      // 60fps smooth spring plane camera (scroll + 3D parallax pan/tilt + directional X/Y motion blur)
       let camScroll = 0;
       let targetScroll = 0;
+      let camPanX = 0;
+      let targetPanX = 0;
+      let camPanY = 0;
+      let targetPanY = 0;
       let camTiltX = 0;
       let camTiltY = 0;
       let targetTiltX = 0;
@@ -717,6 +733,14 @@
         return Math.max(0, Math.min(maxScroll, val));
       }
 
+      function applyCameraTransform() {
+        gridPlane.style.transform =
+          `translate3d(${camPanX.toFixed(2)}px, ${(-camScroll + camPanY).toFixed(2)}px, 0) rotateX(${camTiltX.toFixed(2)}deg) rotateY(${camTiltY.toFixed(2)}deg)`;
+        if (gridBg) {
+          gridBg.style.transform = `translate3d(${(camPanX * 0.35).toFixed(2)}px, ${(camPanY * 0.35).toFixed(2)}px, 0)`;
+        }
+      }
+
       function tickCamera() {
         animRaf = 0;
         if (reducedMotion || activeItemId !== null) {
@@ -724,33 +748,51 @@
           return;
         }
         const ds = targetScroll - camScroll;
+        const dpx = targetPanX - camPanX;
+        const dpy = targetPanY - camPanY;
         const dtx = targetTiltX - camTiltX;
         const dty = targetTiltY - camTiltY;
+
         camScroll += ds * 0.18;
+        camPanX += dpx * 0.16;
+        camPanY += dpy * 0.16;
         camTiltX += dtx * 0.14;
         camTiltY += dty * 0.14;
 
-        const speed = Math.abs(ds);
-        const blurPx = speed > 6 ? Math.min(1.15, (speed - 6) * 0.015) : 0;
-        gridPlane.style.transform =
-          `translate3d(0, ${(-camScroll).toFixed(2)}px, 0) rotateX(${camTiltX.toFixed(2)}deg) rotateY(${camTiltY.toFixed(2)}deg)`;
-        gridPlane.style.filter = blurPx > 0.05 ? `blur(${blurPx.toFixed(2)}px)` : "";
+        const blurX = Math.min(2.8, Math.abs(dpx) * 0.24);
+        const blurY = Math.min(3.8, (Math.abs(ds) + Math.abs(dpy) * 7) * 0.045);
 
-        if (Math.abs(ds) > 0.25 || Math.abs(dtx) > 0.02 || Math.abs(dty) > 0.02) {
+        applyCameraTransform();
+        if (dlBlurNode && (blurX > 0.06 || blurY > 0.06)) {
+          dlBlurNode.setAttribute("stdDeviation", `${blurX.toFixed(2)} ${blurY.toFixed(2)}`);
+          gridPlane.style.filter = "url(#dl-motion-blur)";
+        } else {
+          gridPlane.style.filter = "";
+        }
+
+        if (
+          Math.abs(ds) > 0.25 ||
+          Math.abs(dpx) > 0.08 ||
+          Math.abs(dpy) > 0.08 ||
+          Math.abs(dtx) > 0.02 ||
+          Math.abs(dty) > 0.02
+        ) {
           animRaf = requestAnimationFrame(tickCamera);
         } else {
           camScroll = targetScroll;
+          camPanX = targetPanX;
+          camPanY = targetPanY;
           camTiltX = targetTiltX;
           camTiltY = targetTiltY;
-          gridPlane.style.transform =
-            `translate3d(0, ${(-camScroll).toFixed(2)}px, 0) rotateX(${camTiltX.toFixed(2)}deg) rotateY(${camTiltY.toFixed(2)}deg)`;
+          applyCameraTransform();
           gridPlane.style.filter = "";
         }
       }
 
       function kickCamera() {
         if (reducedMotion) {
-          gridPlane.style.transform = `translate3d(0, ${-clampScroll(targetScroll)}px, 0)`;
+          camScroll = clampScroll(targetScroll);
+          applyCameraTransform();
           return;
         }
         if (!animRaf) {
@@ -761,7 +803,7 @@
       viewport.addEventListener("wheel", (e) => {
         if (activeItemId !== null) return;
         e.preventDefault();
-        targetScroll = clampScroll(targetScroll + e.deltaY * 1.05);
+        targetScroll = clampScroll(targetScroll + e.deltaY * 1.15);
         kickCamera();
       }, { passive: false });
 
@@ -769,12 +811,16 @@
         if (reducedMotion || activeItemId !== null) return;
         const nx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
         const ny = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
-        targetTiltY = nx * 2.2;
-        targetTiltX = -ny * 1.8 + 1.4;
+        targetPanX = -nx * 18;
+        targetPanY = -ny * 10;
+        targetTiltY = nx * 2.8;
+        targetTiltX = -ny * 2.1 + 1.5;
         kickCamera();
       }, { passive: true });
 
       viewport.addEventListener("mouseleave", () => {
+        targetPanX = 0;
+        targetPanY = 0;
         targetTiltX = 0;
         targetTiltY = 0;
         kickCamera();
