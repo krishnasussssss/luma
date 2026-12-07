@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none';" />
   <title>Lumen Overlay</title>
   <style>
     :root {
@@ -1021,6 +1021,504 @@
 
     .hud-bar.over { background: #FF5F57; }
 
+    /* Chrome Extensions 60fps Stacked Gradient Folder Menu + Frosted Glass Blur */
+    #ext-menu {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 28px;
+      pointer-events: auto;
+      background: rgba(14, 15, 22, 0.72);
+      backdrop-filter: blur(26px) saturate(135%);
+      -webkit-backdrop-filter: blur(26px) saturate(135%);
+      z-index: 40;
+      opacity: 0;
+      transition: opacity 200ms var(--spring);
+    }
+
+    html[data-private="true"] #ext-menu {
+      background: rgba(20, 22, 54, 0.80);
+    }
+
+    html.reduce-transparency #ext-menu {
+      background: rgba(18, 19, 25, 0.96);
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+    }
+
+    #ext-menu.visible {
+      display: flex;
+      opacity: 1;
+    }
+
+    .ext-shell {
+      width: min(920px, 100%);
+      max-height: min(620px, 100%);
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(290px, 0.85fr);
+      gap: 22px;
+      align-items: stretch;
+      transform: translate3d(0, 10px, 0) scale(0.985);
+      transition: transform 240ms var(--spring);
+    }
+
+    #ext-menu.visible .ext-shell {
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+
+    .ext-stack-col {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      gap: 12px;
+    }
+
+    .ext-col-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 4px;
+    }
+
+    .ext-eyebrow {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: rgba(255, 255, 255, 0.65);
+    }
+
+    .ext-count-pill {
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      color: rgba(255, 255, 255, 0.88);
+      background: rgba(255, 255, 255, 0.12);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+    }
+
+    #ext-stage {
+      position: relative;
+      height: 460px;
+      border-radius: 22px;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.02));
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 24px 60px rgba(0, 0, 0, 0.45);
+      touch-action: none;
+    }
+
+    .ext-folder {
+      position: absolute;
+      left: 24px;
+      right: 24px;
+      top: 0;
+      will-change: transform, opacity;
+      cursor: pointer;
+    }
+
+    .ext-folder-tab {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 28px;
+      padding: 0 14px;
+      border-radius: 12px 12px 0 0;
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: rgba(255, 255, 255, 0.94);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34);
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+      transform-origin: bottom left;
+      transition: filter 150ms ease;
+    }
+
+    .ext-tab-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #34D399;
+      box-shadow: 0 0 8px rgba(52, 211, 153, 0.75);
+      flex-shrink: 0;
+    }
+
+    .ext-tab-dot.off {
+      background: rgba(255, 255, 255, 0.36);
+      box-shadow: none;
+    }
+
+    .ext-folder-body {
+      position: relative;
+      border-radius: 16px;
+      padding: 15px 17px 16px;
+      color: #FFFFFF;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.30), 0 18px 40px rgba(0, 0, 0, 0.44);
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-height: 156px;
+      overflow: hidden;
+    }
+
+    .ext-folder-body::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0) 42%, rgba(0, 0, 0, 0.18) 100%);
+      pointer-events: none;
+    }
+
+    .ext-folder-top {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .ext-icon-box {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.18);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      font-weight: 700;
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+
+    .ext-icon-box img {
+      width: 24px;
+      height: 24px;
+      object-fit: contain;
+    }
+
+    .ext-title-col {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .ext-name-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .ext-name {
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .ext-ver {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(0, 0, 0, 0.24);
+      color: rgba(255, 255, 255, 0.86);
+      flex-shrink: 0;
+    }
+
+    .ext-desc {
+      position: relative;
+      z-index: 1;
+      font-size: 12px;
+      line-height: 1.42;
+      color: rgba(255, 255, 255, 0.86);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .ext-card-actions {
+      position: relative;
+      z-index: 1;
+      margin-top: auto;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .ext-pill-btn {
+      height: 26px;
+      padding: 0 10px;
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      border-radius: 8px;
+      background: rgba(0, 0, 0, 0.24);
+      color: #FFFFFF;
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: transform 140ms var(--spring), background-color 120ms ease;
+    }
+
+    .ext-pill-btn:hover {
+      background: rgba(255, 255, 255, 0.22);
+      transform: translateY(-1px);
+    }
+
+    .ext-pill-btn:active {
+      transform: scale(0.94);
+    }
+
+    .ext-pill-btn.danger:hover {
+      background: rgba(239, 68, 68, 0.52);
+    }
+
+    .ext-switch {
+      margin-left: auto;
+      width: 36px;
+      height: 20px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.32);
+      background: rgba(0, 0, 0, 0.28);
+      position: relative;
+      cursor: pointer;
+      padding: 0;
+      transition: background-color 160ms ease;
+    }
+
+    .ext-switch::after {
+      content: "";
+      position: absolute;
+      left: 2px;
+      top: 2px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #FFFFFF;
+      transition: transform 160ms var(--spring);
+    }
+
+    .ext-switch.on {
+      background: rgba(52, 211, 153, 0.85);
+    }
+
+    .ext-switch.on::after {
+      transform: translateX(16px);
+    }
+
+    .ext-stage-hint {
+      font-size: 11.5px;
+      color: rgba(255, 255, 255, 0.56);
+      text-align: center;
+    }
+
+    .ext-dock {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 18px;
+      border-radius: 22px;
+      background: rgba(28, 30, 40, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 24px 60px rgba(0, 0, 0, 0.45);
+      color: #F5F5F7;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    html[data-private="true"] .ext-dock {
+      background: rgba(34, 36, 78, 0.80);
+      border-color: rgba(213, 176, 176, 0.25);
+    }
+
+    .ext-dock-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .ext-dock-title {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+    }
+
+    .ext-close-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.08);
+      color: #F5F5F7;
+      font-size: 16px;
+      line-height: 1;
+      cursor: pointer;
+    }
+
+    .ext-close-btn:hover {
+      background: rgba(255, 255, 255, 0.18);
+    }
+
+    .ext-form {
+      display: flex;
+      gap: 7px;
+    }
+
+    .ext-input {
+      flex: 1 1 auto;
+      min-width: 0;
+      height: 34px;
+      padding: 0 11px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(0, 0, 0, 0.28);
+      color: #FFFFFF;
+      font-family: inherit;
+      font-size: 12.5px;
+      outline: none;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+
+    .ext-input:focus {
+      border-color: #60A5FA;
+      box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.26);
+    }
+
+    .ext-action-btn {
+      height: 34px;
+      padding: 0 12px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.10);
+      color: #FFFFFF;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: transform 140ms var(--spring), background-color 120ms ease;
+    }
+
+    .ext-action-btn:hover {
+      background: rgba(255, 255, 255, 0.18);
+      transform: translateY(-1px);
+    }
+
+    .ext-action-btn.primary {
+      background: linear-gradient(135deg, #3B82F6, #2563EB);
+      border-color: transparent;
+    }
+
+    .ext-grid-btns {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .ext-msg {
+      padding: 8px 10px;
+      border-radius: 10px;
+      font-size: 11.5px;
+      line-height: 1.35;
+      display: none;
+    }
+
+    .ext-msg.visible {
+      display: block;
+    }
+
+    .ext-msg.ok {
+      background: rgba(16, 185, 129, 0.18);
+      border: 1px solid rgba(52, 211, 153, 0.35);
+      color: #A7F3D0;
+    }
+
+    .ext-msg.err {
+      background: rgba(239, 68, 68, 0.18);
+      border: 1px solid rgba(248, 113, 113, 0.38);
+      color: #FECACA;
+    }
+
+    .ext-discovered-head {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: rgba(255, 255, 255, 0.62);
+      margin-top: 4px;
+    }
+
+    #ext-discovered-list {
+      flex: 1 1 auto;
+      min-height: 110px;
+      max-height: 220px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      padding-right: 2px;
+    }
+
+    .ext-disc-row {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 8px 10px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+    }
+
+    .ext-disc-icon {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.12);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 700;
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+
+    .ext-disc-icon img {
+      width: 20px;
+      height: 20px;
+      object-fit: contain;
+    }
+
+    .ext-disc-meta {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .ext-disc-name {
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .ext-disc-sub {
+      font-size: 10.5px;
+      color: rgba(255, 255, 255, 0.56);
+    }
+
     html.reduce-motion *,
     @media (prefers-reduced-motion: reduce) {
       * {
@@ -1144,6 +1642,50 @@
     </div>
   </div>
 
+  <section id="ext-menu" aria-label="Chrome Extensions">
+    <div class="ext-shell">
+      <div class="ext-stack-col">
+        <div class="ext-col-head">
+          <span class="ext-eyebrow">Extensions · Folder Deck</span>
+          <span class="ext-count-pill" id="ext-count-pill">0 installed</span>
+        </div>
+        <div id="ext-stage"></div>
+        <div class="ext-stage-hint">Scroll, hover or click folder tabs to browse · 60fps spring deck</div>
+      </div>
+
+      <aside class="ext-dock">
+        <div class="ext-dock-head">
+          <span class="ext-dock-title">Chrome Extensions</span>
+          <button type="button" class="ext-close-btn" id="ext-close-btn" title="Close">×</button>
+        </div>
+
+        <form class="ext-form" id="ext-webstore-form">
+          <input
+            type="text"
+            class="ext-input"
+            id="ext-webstore-input"
+            placeholder="Paste Chrome Web Store URL or ID…"
+            spellcheck="false"
+          />
+          <button type="submit" class="ext-action-btn primary" id="ext-install-btn">Install</button>
+        </form>
+
+        <div class="ext-grid-btns">
+          <button type="button" class="ext-action-btn" id="ext-btn-unpacked">+ Load Unpacked</button>
+          <button type="button" class="ext-action-btn" id="ext-btn-archive">Load .crx / .zip</button>
+        </div>
+
+        <button type="button" class="ext-action-btn" id="ext-btn-webstore" style="width:100%">Browse Chrome Web Store ↗</button>
+
+        <div class="ext-msg ok" id="ext-status-msg"></div>
+        <div class="ext-msg err" id="ext-error-msg"></div>
+
+        <div class="ext-discovered-head">Detected on this PC (Chrome / Edge / Brave)</div>
+        <div id="ext-discovered-list"></div>
+      </aside>
+    </div>
+  </section>
+
   <script>
     (function () {
       const backdrop = document.getElementById("backdrop");
@@ -1192,6 +1734,19 @@
       const ptOrb = document.getElementById("pt-orb");
       const ptSwatch = document.getElementById("pt-swatch");
       const ptLabel = document.getElementById("pt-label");
+      const extMenu = document.getElementById("ext-menu");
+      const extCountPill = document.getElementById("ext-count-pill");
+      const extStage = document.getElementById("ext-stage");
+      const extCloseBtn = document.getElementById("ext-close-btn");
+      const extWebstoreForm = document.getElementById("ext-webstore-form");
+      const extWebstoreInput = document.getElementById("ext-webstore-input");
+      const extInstallBtn = document.getElementById("ext-install-btn");
+      const extBtnUnpacked = document.getElementById("ext-btn-unpacked");
+      const extBtnArchive = document.getElementById("ext-btn-archive");
+      const extBtnWebstore = document.getElementById("ext-btn-webstore");
+      const extStatusMsg = document.getElementById("ext-status-msg");
+      const extErrorMsg = document.getElementById("ext-error-msg");
+      const extDiscoveredList = document.getElementById("ext-discovered-list");
 
       let currentShield = null;
       let currentPerm = null;
@@ -1976,6 +2531,7 @@
           Boolean(state.downloadsPanel) ||
           Boolean(state.permissionPrompt) ||
           Boolean(state.profileWheel) ||
+          Boolean(state.extensionsPanel) ||
           (state.suggestions && state.suggestions.length > 0);
         backdrop.classList.toggle("active", hasModal);
 
@@ -1987,10 +2543,409 @@
         renderPermPrompt(state.permissionPrompt);
         renderProfileWheel(state.profileWheel);
         renderProfileTransition(state.profileTransition);
+        renderExtensionsMenu(state.extensionsPanel);
         renderFrameHud(state.frameStats);
       };
 
+      let extFolderNodes = [];
+      let extFocus = 0;
+      let extTarget = 0;
+      let extVel = 0;
+      let extLastTs = 0;
+      let extRaf = 0;
+      let extFingerprint = "";
+
+      function extLayoutFolders() {
+        const count = extFolderNodes.length;
+        if (!count) return;
+        const stageH = extStage.clientHeight || 460;
+        const cardH = 184;
+        const step = count <= 4 ? 48 : Math.max(30, Math.min(48, (stageH - cardH - 36) / Math.max(1, count - 1)));
+        const activeClearance = cardH - step + 6;
+        const focusIdx = Math.round(extTarget);
+        const startY = count === 1 ? 104 : count === 2 ? 58 : 18;
+        for (let i = 0; i < count; i++) {
+          const d = i - extFocus;
+          const absD = Math.abs(d);
+          let y = startY + i * step;
+          if (d > 0) {
+            y += Math.min(1, d) * activeClearance;
+          }
+          const scale = i === focusIdx ? 1 : Math.max(0.93, 1 - absD * 0.02);
+          const op = absD > 5 ? 0.35 : 1;
+          const z = i === focusIdx ? 220 : (i < focusIdx ? 100 + i : 180 - i);
+          const el = extFolderNodes[i];
+          el.style.transform = `translate3d(0, ${y.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
+          el.style.opacity = op.toFixed(3);
+          el.style.zIndex = String(z);
+        }
+      }
+
+      function extTick(now) {
+        if (!extLastTs) extLastTs = now;
+        const dt = Math.min(0.032, Math.max(0.001, (now - extLastTs) / 1000));
+        extLastTs = now;
+        const stiffness = 280;
+        const damping = 26;
+        const force = (extTarget - extFocus) * stiffness;
+        extVel = (extVel + force * dt) * Math.exp(-damping * dt);
+        extFocus += extVel * dt;
+        extLayoutFolders();
+        if (Math.abs(extTarget - extFocus) > 0.002 || Math.abs(extVel) > 0.004) {
+          extRaf = requestAnimationFrame(extTick);
+        } else {
+          extFocus = extTarget;
+          extVel = 0;
+          extLastTs = 0;
+          extRaf = 0;
+          extLayoutFolders();
+        }
+      }
+
+      function extKickAnim() {
+        if (!extRaf) {
+          extLastTs = 0;
+          extRaf = requestAnimationFrame(extTick);
+        }
+      }
+
+      extStage.addEventListener("wheel", (e) => {
+        if (!extFolderNodes.length) return;
+        e.preventDefault();
+        const step = e.deltaY > 0 ? 1 : -1;
+        extTarget = Math.max(0, Math.min(extFolderNodes.length - 1, Math.round(extTarget + step)));
+        extKickAnim();
+      }, { passive: false });
+
+      extMenu.addEventListener("mousedown", (e) => {
+        if (e.target === extMenu) {
+          send({ type: "dismiss_overlay" });
+        }
+      });
+
+      extCloseBtn.addEventListener("click", () => send({ type: "dismiss_overlay" }));
+      extBtnUnpacked.addEventListener("click", () => send({ type: "ext_load_unpacked" }));
+      extBtnArchive.addEventListener("click", () => send({ type: "ext_load_archive" }));
+      extBtnWebstore.addEventListener("click", () => send({ type: "ext_open_webstore" }));
+
+      extWebstoreForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const input = extWebstoreInput.value.trim();
+        if (!input) return;
+        send({ type: "ext_install_webstore", input });
+      });
+
+      window.addEventListener("keydown", (e) => {
+        if (!extMenu.classList.contains("visible")) return;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          send({ type: "dismiss_overlay" });
+        } else if (e.key === "ArrowDown" && extFolderNodes.length) {
+          e.preventDefault();
+          extTarget = Math.min(extFolderNodes.length - 1, Math.round(extTarget) + 1);
+          extKickAnim();
+        } else if (e.key === "ArrowUp" && extFolderNodes.length) {
+          e.preventDefault();
+          extTarget = Math.max(0, Math.round(extTarget) - 1);
+          extKickAnim();
+        }
+      });
+
+      function makeSafeIconImg(dataUrl, fallbackChar) {
+        if (typeof dataUrl === "string" && dataUrl.startsWith("data:image/")) {
+          const img = document.createElement("img");
+          img.src = dataUrl;
+          img.alt = "";
+          return img;
+        }
+        const span = document.createElement("span");
+        span.textContent = (fallbackChar || "E").trim().charAt(0).toUpperCase() || "E";
+        return span;
+      }
+
+      function buildFolderCard(index, total, item, isStarter) {
+        const card = document.createElement("div");
+        card.className = "ext-folder";
+        const tab = document.createElement("div");
+        tab.className = "ext-folder-tab";
+        const offsetPct = total > 1 ? ((index % 3) * 86) : 14;
+        tab.style.marginLeft = `${14 + offsetPct}px`;
+        tab.style.background = `linear-gradient(135deg, ${item.colorA}, ${item.colorB})`;
+
+        const dot = document.createElement("span");
+        dot.className = "ext-tab-dot" + (item.enabled === false ? " off" : "");
+        tab.appendChild(dot);
+
+        const tabText = document.createElement("span");
+        tabText.textContent = `${String(index + 1).padStart(2, "0")} / ${(item.name || "EXT").toUpperCase().slice(0, 18)}`;
+        tab.appendChild(tabText);
+        card.appendChild(tab);
+
+        const body = document.createElement("div");
+        body.className = "ext-folder-body";
+        body.style.background = `linear-gradient(142deg, ${item.colorA}, ${item.colorB})`;
+
+        const top = document.createElement("div");
+        top.className = "ext-folder-top";
+        const iconBox = document.createElement("div");
+        iconBox.className = "ext-icon-box";
+        iconBox.appendChild(makeSafeIconImg(item.iconDataUrl, item.name));
+        top.appendChild(iconBox);
+
+        const titleCol = document.createElement("div");
+        titleCol.className = "ext-title-col";
+        const nameRow = document.createElement("div");
+        nameRow.className = "ext-name-row";
+        const nameEl = document.createElement("div");
+        nameEl.className = "ext-name";
+        nameEl.textContent = item.name || "Extension";
+        nameRow.appendChild(nameEl);
+        if (item.version) {
+          const verEl = document.createElement("span");
+          verEl.className = "ext-ver";
+          verEl.textContent = /^\d/.test(item.version) ? `v${item.version}` : item.version;
+          nameRow.appendChild(verEl);
+        }
+        titleCol.appendChild(nameRow);
+        top.appendChild(titleCol);
+        body.appendChild(top);
+
+        const descEl = document.createElement("div");
+        descEl.className = "ext-desc";
+        descEl.textContent = item.description || "Chrome MV2/MV3 extension loaded in Lumen.";
+        body.appendChild(descEl);
+
+        const actions = document.createElement("div");
+        actions.className = "ext-card-actions";
+        if (isStarter) {
+          const cta = document.createElement("button");
+          cta.type = "button";
+          cta.className = "ext-pill-btn";
+          cta.textContent = item.ctaLabel || "Open";
+          cta.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (typeof item.onAction === "function") item.onAction();
+          });
+          actions.appendChild(cta);
+        } else {
+          if (item.popupUrl) {
+            const popBtn = document.createElement("button");
+            popBtn.type = "button";
+            popBtn.className = "ext-pill-btn";
+            popBtn.textContent = "Popup";
+            popBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              send({ type: "ext_open_page", url: item.popupUrl });
+            });
+            actions.appendChild(popBtn);
+          }
+          if (item.optionsUrl) {
+            const optBtn = document.createElement("button");
+            optBtn.type = "button";
+            optBtn.className = "ext-pill-btn";
+            optBtn.textContent = "Options";
+            optBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              send({ type: "ext_open_page", url: item.optionsUrl });
+            });
+            actions.appendChild(optBtn);
+          }
+          const rmBtn = document.createElement("button");
+          rmBtn.type = "button";
+          rmBtn.className = "ext-pill-btn danger";
+          rmBtn.textContent = "Remove";
+          rmBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            send({ type: "ext_remove", id: item.id });
+          });
+          actions.appendChild(rmBtn);
+
+          const sw = document.createElement("button");
+          sw.type = "button";
+          sw.className = "ext-switch" + (item.enabled ? " on" : "");
+          sw.title = item.enabled ? "Disable extension" : "Enable extension";
+          sw.addEventListener("click", (e) => {
+            e.stopPropagation();
+            send({ type: "ext_toggle_enabled", id: item.id, enabled: !item.enabled });
+          });
+          actions.appendChild(sw);
+        }
+        body.appendChild(actions);
+        card.appendChild(body);
+
+        card.addEventListener("click", () => {
+          extTarget = index;
+          extKickAnim();
+        });
+        card.addEventListener("mouseenter", () => {
+          if (Math.round(extTarget) !== index) {
+            extTarget = index;
+            extKickAnim();
+          }
+        });
+        return card;
+      }
+
+      function renderExtensionsMenu(panel) {
+        if (!panel) {
+          extMenu.classList.remove("visible");
+          extFingerprint = "";
+          if (extRaf) {
+            cancelAnimationFrame(extRaf);
+            extRaf = 0;
+          }
+          return;
+        }
+        const wasHidden = !extMenu.classList.contains("visible");
+        extMenu.classList.add("visible");
+
+        const items = Array.isArray(panel.items) ? panel.items : [];
+        extCountPill.textContent = `${items.length} installed`;
+        extInstallBtn.disabled = Boolean(panel.busy);
+        extInstallBtn.textContent = panel.busy ? "Working…" : "Install";
+
+        extStatusMsg.classList.toggle("visible", Boolean(panel.statusMsg));
+        extStatusMsg.textContent = panel.statusMsg || "";
+        extErrorMsg.classList.toggle("visible", Boolean(panel.errorMsg));
+        extErrorMsg.textContent = panel.errorMsg || "";
+
+        const fp = JSON.stringify(items.map((x) => [x.id, x.enabled, Boolean(x.popupUrl), Boolean(x.optionsUrl)]));
+        if (fp !== extFingerprint || wasHidden) {
+          extFingerprint = fp;
+          const cardsData = items.length > 0 ? items : [
+            {
+              name: "Chrome Web Store",
+              version: "CRX3",
+              description: "Paste any Chrome Web Store URL or extension ID to download and run it in Lumen.",
+              colorA: "#2563EB",
+              colorB: "#7C3AED",
+              ctaLabel: "Focus URL Box",
+              onAction: () => extWebstoreInput.focus(),
+            },
+            {
+              name: "Unpacked Extension",
+              version: "DEV",
+              description: "Select any unpacked Chrome extension folder containing manifest.json.",
+              colorA: "#10B981",
+              colorB: "#0F766E",
+              ctaLabel: "Choose Folder",
+              onAction: () => send({ type: "ext_load_unpacked" }),
+            },
+            {
+              name: "Package Archive",
+              version: ".CRX / .ZIP",
+              description: "Install signed or packed Chrome extensions directly from .crx or .zip files.",
+              colorA: "#F97316",
+              colorB: "#C2410C",
+              ctaLabel: "Choose Package",
+              onAction: () => send({ type: "ext_load_archive" }),
+            },
+          ];
+          extFolderNodes = cardsData.map((it, idx) => buildFolderCard(idx, cardsData.length, it, items.length === 0));
+          extStage.replaceChildren(...extFolderNodes);
+          if (wasHidden) {
+            extFocus = 0;
+            extTarget = 0;
+          } else {
+            extTarget = Math.min(extTarget, Math.max(0, extFolderNodes.length - 1));
+          }
+          extLayoutFolders();
+        }
+
+        const discovered = Array.isArray(panel.discovered) ? panel.discovered : [];
+        if (discovered.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "ext-disc-sub";
+          empty.textContent = "No Chrome/Edge/Brave extensions detected in default profile.";
+          extDiscoveredList.replaceChildren(empty);
+        } else {
+          const installedNames = new Set(items.map((i) => (i.name || "").toLowerCase()));
+          const frag = document.createDocumentFragment();
+          for (const d of discovered) {
+            const row = document.createElement("div");
+            row.className = "ext-disc-row";
+            const ic = document.createElement("div");
+            ic.className = "ext-disc-icon";
+            ic.appendChild(makeSafeIconImg(d.iconDataUrl, d.name));
+            row.appendChild(ic);
+
+            const meta = document.createElement("div");
+            meta.className = "ext-disc-meta";
+            const nm = document.createElement("div");
+            nm.className = "ext-disc-name";
+            nm.textContent = d.name;
+            const sub = document.createElement("div");
+            sub.className = "ext-disc-sub";
+            sub.textContent = `${d.sourceBrowser} · v${d.version}`;
+            meta.appendChild(nm);
+            meta.appendChild(sub);
+            row.appendChild(meta);
+
+            const already = installedNames.has((d.name || "").toLowerCase());
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "ext-pill-btn";
+            btn.textContent = already ? "Added" : "Import";
+            btn.disabled = already;
+            btn.addEventListener("click", () => send({ type: "ext_import_from_path", path: d.path }));
+            row.appendChild(btn);
+            frag.appendChild(row);
+          }
+          extDiscoveredList.replaceChildren(frag);
+        }
+      }
+
       send({ type: "overlay_ready" });
+
+      if (!window.matchMedia || !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        let pts = [], raf = 0, cv = null, ctx = null;
+        function drawBlur() {
+          raf = 0;
+          if (!ctx) return;
+          const now = performance.now();
+          while (pts.length && (now - pts[0].t) > 90) pts.shift();
+          ctx.clearRect(0, 0, window.innerWidth || 1, window.innerHeight || 1);
+          if (pts.length >= 2) {
+            ctx.lineCap = "round";
+            for (let i = 1; i < pts.length; i++) {
+              const a = pts[i - 1], b = pts[i];
+              const k = Math.max(0, 1 - (now - b.t) / 90);
+              const dx = b.x - a.x, dy = b.y - a.y;
+              if (dx * dx + dy * dy < 4) continue;
+              ctx.beginPath();
+              ctx.moveTo(a.x, a.y);
+              ctx.lineTo(b.x, b.y);
+              ctx.strokeStyle = "rgba(175,205,255," + (k * 0.14).toFixed(3) + ")";
+              ctx.lineWidth = 6 * k + 1;
+              ctx.stroke();
+              ctx.strokeStyle = "rgba(255,255,255," + (k * 0.22).toFixed(3) + ")";
+              ctx.lineWidth = 2 * k + 0.5;
+              ctx.stroke();
+            }
+          }
+          if (pts.length) raf = requestAnimationFrame(drawBlur);
+        }
+        window.addEventListener("mousemove", (e) => {
+          if (!cv) {
+            cv = document.createElement("canvas");
+            cv.style.cssText = "position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:9999;";
+            document.documentElement.appendChild(cv);
+            ctx = cv.getContext("2d", { alpha: true });
+          }
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          const w = Math.max(1, window.innerWidth || 1), h = Math.max(1, window.innerHeight || 1);
+          if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+            cv.width = Math.round(w * dpr);
+            cv.height = Math.round(h * dpr);
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          }
+          const last = pts[pts.length - 1];
+          if (last && Math.abs(last.x - e.clientX) + Math.abs(last.y - e.clientY) < 3) return;
+          pts.push({ x: e.clientX, y: e.clientY, t: performance.now() });
+          if (pts.length > 6) pts.shift();
+          if (!raf) raf = requestAnimationFrame(drawBlur);
+        }, { passive: true });
+      }
     })();
   </script>
 </body>

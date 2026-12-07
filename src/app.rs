@@ -1,5 +1,6 @@
 use crate::adblock::{AdblockService, FILTER_LISTS, host_from_url};
 use crate::downloads::{DownloadManager, DownloadStatus, reveal_in_folder};
+use crate::extensions::{ExtensionStore, InstalledExtensionRecord, DiscoveredBrowserExt, download_webstore_crx};
 use crate::platform::{
     BrowserShortcut, PageLifecycleCallbacks, PermissionPromptRequest, PlatformBackend,
     PlatformDownloadEvent, SystemAccessibility, current_backend,
@@ -8,10 +9,11 @@ use crate::profiles::ProfileManager;
 use crate::storage::{BrowserSettings, SavedSessionTab, StorageService, ThemePreference};
 use crate::tabs::{CloseResult, Tab, TabId, TabManager};
 use crate::ui_bridge::{
-    ContextMenuPayload, FindBarPayload, FrameStatsPayload, OverlayState, PermissionPromptPayload,
-    ProfileCardPayload, ProfileTransitionPayload, ProfileWheelPayload, ShieldListInfo,
-    ShieldPanelPayload, SidebarState, SuggestionItem, TabSnapshot, ToolbarState, UiCommand,
-    WindowAction, parse_ui_command,
+    ContextMenuPayload, ExtensionCardPayload, ExtensionsPanelPayload, FindBarPayload,
+    FrameStatsPayload, OverlayState, PermissionPromptPayload, ProfileCardPayload,
+    ProfileTransitionPayload, ProfileWheelPayload, ShieldListInfo, ShieldPanelPayload,
+    SidebarState, SuggestionItem, TabSnapshot, ToolbarState, UiCommand, WindowAction,
+    parse_ui_command,
 };
 use crate::url_util::{
     INTERNAL_HISTORY_URL, INTERNAL_NEWTAB_URL, INTERNAL_SETTINGS_URL, SearchEngine,
@@ -20,8 +22,8 @@ use crate::url_util::{
 use crate::youtube;
 use serde::Deserialize;
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -193,6 +195,22 @@ enum AppEvent {
         tab_id: TabId,
         raw_json: String,
     },
+    ExtensionAttachResult {
+        profile_id: String,
+        local_id: String,
+        target_enabled: bool,
+        announce: bool,
+        res: Result<(String, bool), String>,
+    },
+    ExtensionRuntimeSynced {
+        profile_id: String,
+        list: Vec<(String, String, bool)>,
+    },
+    ExtensionDownloaded {
+        profile_id: String,
+        slug_hint: String,
+        res: Result<Vec<u8>, String>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -217,6 +235,10 @@ struct AppUiState {
     find_bar_visible: bool,
     permission_queue: VecDeque<PermissionPromptPayload>,
     profile_wheel_open: bool,
+    extensions_panel_open: bool,
+    ext_busy: bool,
+    ext_status_msg: Option<String>,
+    ext_error_msg: Option<String>,
     profile_transition: Option<ProfileTransitionPayload>,
     profile_transition_fading: bool,
     address_bar_focused: bool,
@@ -243,6 +265,10 @@ impl AppUiState {
             find_bar_visible: false,
             permission_queue: VecDeque::new(),
             profile_wheel_open: false,
+            extensions_panel_open: false,
+            ext_busy: false,
+            ext_status_msg: None,
+            ext_error_msg: None,
             profile_transition: None,
             profile_transition_fading: false,
             address_bar_focused: false,
@@ -320,6 +346,7 @@ impl AppUiState {
             || self.downloads_panel_open
             || !self.permission_queue.is_empty()
             || self.profile_wheel_open
+            || self.extensions_panel_open
             || self.profile_transition.is_some()
             || self.profile_transition_fading
             || self.suggestions.as_ref().is_some_and(|s| !s.is_empty())
@@ -332,6 +359,7 @@ impl AppUiState {
 
 struct ProfileRuntime {
     storage: Arc<StorageService>,
+    extensions: ExtensionStore,
     settings: BrowserSettings,
     block_popups: Arc<AtomicBool>,
     tabs: TabManager,
@@ -343,6 +371,9 @@ struct BrowserEnv {
     active_profile_id: String,
     inactive_profiles: HashMap<String, ProfileRuntime>,
     storage: Arc<StorageService>,
+    extensions: ExtensionStore,
+    extensions_hydrated: HashSet<String>,
+    discovered_extensions: Vec<DiscoveredBrowserExt>,
     settings: BrowserSettings,
     block_popups: Arc<AtomicBool>,
     downloads: DownloadManager,
@@ -467,12 +498,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    let extensions = ExtensionStore::load(app_data_root(), &active_profile_id);
     let mut env = BrowserEnv {
         is_private,
         profiles,
         active_profile_id,
         inactive_profiles: HashMap::new(),
         storage,
+        extensions,
+        extensions_hydrated: HashSet::new(),
+        discovered_extensions: Vec::new(),
         settings,
         block_popups,
         downloads: DownloadManager::new(),
@@ -506,6 +541,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         platform.as_ref(),
     )?;
     tabs.active_tab_mut().webview = Some(page_wv);
+    ensure_profile_extensions_loaded(tabs.active_tab().webview.as_ref(), &mut env, platform.as_ref());
 
     let sidebar_wv = build_ui_webview(
         &window,
@@ -1412,6 +1448,179 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         platform.as_ref(),
                     );
                 }
+                AppEvent::ExtensionRuntimeSynced { profile_id, list } => {
+                    if profile_id == env.active_profile_id {
+                        env.extensions.sync_runtime_states(&list);
+                        let active_wv = tabs.active_tab().webview.as_ref();
+                        if let Some(wv) = active_wv {
+                            let to_attach: Vec<InstalledExtensionRecord> = env
+                                .extensions
+                                .items()
+                                .iter()
+                                .filter(|rec| {
+                                    rec.webview_id.is_empty()
+                                        || !list.iter().any(|(wid, _, _)| wid == &rec.webview_id)
+                                })
+                                .cloned()
+                                .collect();
+                            for rec in to_attach {
+                                attach_extension_record(
+                                    profile_id.clone(),
+                                    &rec,
+                                    wv,
+                                    platform.as_ref(),
+                                    env.proxy.clone(),
+                                    false,
+                                );
+                            }
+                            for rec in env.extensions.items() {
+                                if !rec.webview_id.is_empty()
+                                    && let Some((_, _, rt_enabled)) =
+                                        list.iter().find(|(wid, _, _)| wid == &rec.webview_id)
+                                    && *rt_enabled != rec.enabled
+                                {
+                                    platform.set_browser_extension_enabled(
+                                        wv,
+                                        &rec.webview_id,
+                                        rec.enabled,
+                                    );
+                                }
+                            }
+                        }
+                        push_toolbar_state(
+                            &window,
+                            &tabs,
+                            &ui_state,
+                            &env,
+                            &toolbar_wv,
+                            current_theme,
+                            platform.as_ref(),
+                        );
+                        if ui_state.extensions_panel_open {
+                            push_overlay_state(
+                                &tabs,
+                                &ui_state,
+                                &env,
+                                &overlay_wv,
+                                current_theme,
+                                platform.as_ref(),
+                            );
+                        }
+                    }
+                }
+                AppEvent::ExtensionAttachResult {
+                    profile_id,
+                    local_id,
+                    target_enabled,
+                    announce,
+                    res,
+                } => {
+                    if profile_id == env.active_profile_id {
+                        ui_state.ext_busy = false;
+                        match res {
+                            Ok((wv_id, runtime_enabled)) => {
+                                env.extensions.set_webview_id(&local_id, wv_id.clone(), target_enabled);
+                                if runtime_enabled != target_enabled
+                                    && let Some(wv) = tabs.active_tab().webview.as_ref()
+                                {
+                                    platform.set_browser_extension_enabled(wv, &wv_id, target_enabled);
+                                }
+                                if announce {
+                                    let name = env
+                                        .extensions
+                                        .get(&local_id)
+                                        .map(|r| r.name.clone())
+                                        .unwrap_or_else(|| "Extension".to_string());
+                                    ui_state.ext_error_msg = None;
+                                    ui_state.ext_status_msg = Some(format!("Installed {name}"));
+                                }
+                            }
+                            Err(err) => {
+                                if announce {
+                                    ui_state.ext_status_msg = None;
+                                    ui_state.ext_error_msg = Some(err);
+                                }
+                            }
+                        }
+                        push_toolbar_state(
+                            &window,
+                            &tabs,
+                            &ui_state,
+                            &env,
+                            &toolbar_wv,
+                            current_theme,
+                            platform.as_ref(),
+                        );
+                        if ui_state.extensions_panel_open {
+                            push_overlay_state(
+                                &tabs,
+                                &ui_state,
+                                &env,
+                                &overlay_wv,
+                                current_theme,
+                                platform.as_ref(),
+                            );
+                        }
+                    }
+                }
+                AppEvent::ExtensionDownloaded {
+                    profile_id,
+                    slug_hint,
+                    res,
+                } => {
+                    if profile_id == env.active_profile_id {
+                        match res {
+                            Ok(bytes) => {
+                                match env.extensions.install_from_archive_bytes(&slug_hint, &bytes) {
+                                    Ok(rec) => {
+                                        if let Some(wv) = tabs.active_tab().webview.as_ref() {
+                                            attach_extension_record(
+                                                profile_id,
+                                                &rec,
+                                                wv,
+                                                platform.as_ref(),
+                                                env.proxy.clone(),
+                                                true,
+                                            );
+                                        } else {
+                                            ui_state.ext_busy = false;
+                                            ui_state.ext_status_msg = Some(format!("Installed {}", rec.name));
+                                        }
+                                    }
+                                    Err(err) => {
+                                        ui_state.ext_busy = false;
+                                        ui_state.ext_status_msg = None;
+                                        ui_state.ext_error_msg = Some(err);
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                ui_state.ext_busy = false;
+                                ui_state.ext_status_msg = None;
+                                ui_state.ext_error_msg = Some(err);
+                            }
+                        }
+                        push_toolbar_state(
+                            &window,
+                            &tabs,
+                            &ui_state,
+                            &env,
+                            &toolbar_wv,
+                            current_theme,
+                            platform.as_ref(),
+                        );
+                        if ui_state.extensions_panel_open {
+                            push_overlay_state(
+                                &tabs,
+                                &ui_state,
+                                &env,
+                                &overlay_wv,
+                                current_theme,
+                                platform.as_ref(),
+                            );
+                        }
+                    }
+                }
             },
             _ => {}
         }
@@ -1458,12 +1667,7 @@ fn handle_ui_command(
         }
         UiCommand::Navigate { input } => {
             ui_state.address_bar_focused = false;
-            ui_state.suggestions = None;
-            ui_state.context_menu = None;
-            ui_state.shield_panel_open = false;
-            ui_state.downloads_panel_open = false;
-            ui_state.profile_wheel_open = false;
-            set_background_blur(tabs, sidebar_wv, false);
+            clear_transient_modals(tabs, ui_state, sidebar_wv);
             if let Some(target) = resolve_omnibox_input(&input, env.settings.search_engine) {
                 let tab = tabs.active_tab_mut();
                 tab.url = target.clone();
@@ -1785,11 +1989,7 @@ fn handle_ui_command(
         UiCommand::ShowTabContextMenu { id, x, y } => {
             if let Some(tab) = tabs.tab(id) {
                 let can_close_others = tabs.tabs().iter().any(|t| t.id != id && !t.is_pinned);
-                ui_state.suggestions = None;
-                ui_state.shield_panel_open = false;
-                ui_state.downloads_panel_open = false;
-                ui_state.profile_wheel_open = false;
-                set_background_blur(tabs, sidebar_wv, false);
+                clear_transient_modals(tabs, ui_state, sidebar_wv);
                 ui_state.context_menu = Some(ContextMenuPayload {
                     tab_id: id,
                     x,
@@ -1803,12 +2003,9 @@ fn handle_ui_command(
             }
         }
         UiCommand::ToggleShieldPanel => {
-            ui_state.context_menu = None;
-            ui_state.suggestions = None;
-            ui_state.downloads_panel_open = false;
-            ui_state.profile_wheel_open = false;
-            set_background_blur(tabs, sidebar_wv, false);
-            ui_state.shield_panel_open = !ui_state.shield_panel_open;
+            let next = !ui_state.shield_panel_open;
+            clear_transient_modals(tabs, ui_state, sidebar_wv);
+            ui_state.shield_panel_open = next;
             if ui_state.shield_panel_open {
                 let tab = tabs.active_tab();
                 if youtube::is_youtube_host(&host_from_url(&tab.url)) {
@@ -1881,12 +2078,9 @@ fn handle_ui_command(
             }
         }
         UiCommand::ToggleDownloadsPanel => {
-            ui_state.context_menu = None;
-            ui_state.suggestions = None;
-            ui_state.shield_panel_open = false;
-            ui_state.profile_wheel_open = false;
-            set_background_blur(tabs, sidebar_wv, false);
-            ui_state.downloads_panel_open = !ui_state.downloads_panel_open;
+            let next = !ui_state.downloads_panel_open;
+            clear_transient_modals(tabs, ui_state, sidebar_wv);
+            ui_state.downloads_panel_open = next;
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
             push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
         }
@@ -2033,11 +2227,9 @@ fn handle_ui_command(
             );
         }
         UiCommand::OpenProfileWheel => {
-            ui_state.profile_wheel_open = !ui_state.profile_wheel_open;
-            ui_state.context_menu = None;
-            ui_state.suggestions = None;
-            ui_state.shield_panel_open = false;
-            ui_state.downloads_panel_open = false;
+            let next = !ui_state.profile_wheel_open;
+            clear_transient_modals(tabs, ui_state, sidebar_wv);
+            ui_state.profile_wheel_open = next;
             set_background_blur(tabs, sidebar_wv, ui_state.profile_wheel_open);
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
             push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
@@ -2047,9 +2239,167 @@ fn handle_ui_command(
                 let _ = wv.focus();
             }
         }
+        UiCommand::ToggleExtensionsPanel => {
+            toggle_extensions_panel(
+                window,
+                tabs,
+                ui_state,
+                env,
+                sidebar_wv,
+                overlay_wv,
+                current_theme,
+                platform,
+            );
+        }
+        UiCommand::ExtInstallWebstore { input } => {
+            let raw = input.trim().to_string();
+            if raw.is_empty() {
+                ui_state.ext_error_msg = Some("Paste a Chrome Web Store URL or extension ID".to_string());
+                push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+                return;
+            }
+            ui_state.ext_busy = true;
+            ui_state.ext_error_msg = None;
+            ui_state.ext_status_msg = Some("Downloading package from Chrome Web Store...".to_string());
+            push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+
+            let pid = env.active_profile_id.clone();
+            let proxy = env.proxy.clone();
+            std::thread::spawn(move || {
+                let outcome = download_webstore_crx(&raw);
+                let (slug_hint, res) = match outcome {
+                    Ok((id, bytes)) => (id, Ok(bytes)),
+                    Err(e) => (String::new(), Err(e)),
+                };
+                let _ = proxy.send_event(AppEvent::ExtensionDownloaded {
+                    profile_id: pid,
+                    slug_hint,
+                    res,
+                });
+            });
+        }
+        UiCommand::ExtLoadUnpacked => {
+            if let Some(dir) = platform.pick_extension_folder(window) {
+                let res = env.extensions.install_from_folder(&dir);
+                finalize_local_extension_install(
+                    res,
+                    window,
+                    tabs,
+                    ui_state,
+                    env,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
+                    current_theme,
+                    platform,
+                );
+            }
+        }
+        UiCommand::ExtLoadArchive => {
+            if let Some(file_path) = platform.pick_extension_archive(window) {
+                let hint = file_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("ext")
+                    .to_string();
+                let res = std::fs::read(&file_path)
+                    .map_err(|e| format!("Failed reading {}: {e}", file_path.display()))
+                    .and_then(|bytes| env.extensions.install_from_archive_bytes(&hint, &bytes));
+                finalize_local_extension_install(
+                    res,
+                    window,
+                    tabs,
+                    ui_state,
+                    env,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
+                    current_theme,
+                    platform,
+                );
+            }
+        }
+        UiCommand::ExtImportFromPath { path } => {
+            let allowed = env.discovered_extensions.iter().any(|d| d.path == path);
+            let res = if !allowed {
+                Err("Extension path is not in discovered browser extensions".to_string())
+            } else {
+                env.extensions.install_from_folder(Path::new(&path))
+            };
+            finalize_local_extension_install(
+                res,
+                window,
+                tabs,
+                ui_state,
+                env,
+                toolbar_wv,
+                sidebar_wv,
+                overlay_wv,
+                current_theme,
+                platform,
+            );
+        }
+        UiCommand::ExtToggleEnabled { id, enabled } => {
+            let wv_id = env.extensions.get(&id).map(|r| r.webview_id.clone()).unwrap_or_default();
+            env.extensions.set_enabled(&id, enabled);
+            if !wv_id.is_empty()
+                && let Some(wv) = tabs.active_tab().webview.as_ref()
+            {
+                platform.set_browser_extension_enabled(wv, &wv_id, enabled);
+            }
+            push_toolbar_state(window, tabs, ui_state, env, toolbar_wv, current_theme, platform);
+            push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+        }
+        UiCommand::ExtRemove { id } => {
+            if let Some(removed) = env.extensions.remove(&id) {
+                if !removed.webview_id.is_empty()
+                    && let Some(wv) = tabs.active_tab().webview.as_ref()
+                {
+                    platform.remove_browser_extension(wv, &removed.webview_id);
+                }
+                ui_state.ext_error_msg = None;
+                ui_state.ext_status_msg = Some(format!("Removed {}", removed.name));
+            }
+            push_toolbar_state(window, tabs, ui_state, env, toolbar_wv, current_theme, platform);
+            push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+        }
+        UiCommand::ExtOpenPage { url } => {
+            let lower = url.to_ascii_lowercase();
+            if lower.starts_with("chrome-extension://") || lower.starts_with("extension://") {
+                clear_transient_modals(tabs, ui_state, sidebar_wv);
+                open_url_in_new_tab(
+                    &url,
+                    window,
+                    web_context,
+                    tabs,
+                    ui_state,
+                    env,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
+                    current_theme,
+                    platform,
+                );
+            }
+        }
+        UiCommand::ExtOpenWebstore => {
+            clear_transient_modals(tabs, ui_state, sidebar_wv);
+            open_url_in_new_tab(
+                "https://chromewebstore.google.com/",
+                window,
+                web_context,
+                tabs,
+                ui_state,
+                env,
+                toolbar_wv,
+                sidebar_wv,
+                overlay_wv,
+                current_theme,
+                platform,
+            );
+        }
         UiCommand::SwitchProfile { id } => {
-            ui_state.profile_wheel_open = false;
-            set_background_blur(tabs, sidebar_wv, false);
+            clear_transient_modals(tabs, ui_state, sidebar_wv);
             let _ = env.proxy.send_event(AppEvent::SwitchProfile { id });
         }
         UiCommand::CreateProfile {
@@ -2063,8 +2413,7 @@ fn handle_ui_command(
                 .lock()
                 .ok()
                 .map(|mut g| g.create_profile(&name, color_a, color_b, is_incognito).id);
-            ui_state.profile_wheel_open = false;
-            set_background_blur(tabs, sidebar_wv, false);
+            clear_transient_modals(tabs, ui_state, sidebar_wv);
             if let Some(new_id) = created_id {
                 let _ = env.proxy.send_event(AppEvent::SwitchProfile { id: new_id });
             } else {
@@ -2090,18 +2439,10 @@ fn handle_ui_command(
             }
         }
         UiCommand::DismissOverlay => {
-            let had_wheel = ui_state.profile_wheel_open;
-            ui_state.context_menu = None;
-            ui_state.suggestions = None;
-            ui_state.shield_panel_open = false;
-            ui_state.downloads_panel_open = false;
-            ui_state.profile_wheel_open = false;
-            if had_wheel {
-                set_background_blur(tabs, sidebar_wv, false);
-            }
+            let had_blur = clear_transient_modals(tabs, ui_state, sidebar_wv);
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
             push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
-            if had_wheel && !ui_state.needs_overlay_visible() {
+            if had_blur && !ui_state.needs_overlay_visible() {
                 if let Some(wv) = tabs.active_tab().webview.as_ref() {
                     let _ = wv.focus();
                 }
@@ -2119,13 +2460,7 @@ fn handle_ui_command(
         }
         UiCommand::AddressBarInput { query, focused } => {
             ui_state.address_bar_focused = focused;
-            ui_state.context_menu = None;
-            ui_state.shield_panel_open = false;
-            ui_state.downloads_panel_open = false;
-            if ui_state.profile_wheel_open {
-                ui_state.profile_wheel_open = false;
-                set_background_blur(tabs, sidebar_wv, false);
-            }
+            clear_transient_modals(tabs, ui_state, sidebar_wv);
             if !focused {
                 ui_state.suggestions = None;
                 ui_state.online_sug_terms.clear();
@@ -2247,14 +2582,7 @@ fn open_or_navigate_internal(
     current_theme: Theme,
     platform: &dyn PlatformBackend,
 ) {
-    ui_state.context_menu = None;
-    ui_state.shield_panel_open = false;
-    ui_state.downloads_panel_open = false;
-    if ui_state.profile_wheel_open {
-        ui_state.profile_wheel_open = false;
-        set_background_blur(tabs, sidebar_wv, false);
-    }
-    ui_state.suggestions = None;
+    clear_transient_modals(tabs, ui_state, sidebar_wv);
     if let Some(existing_id) = tabs.tabs().iter().find(|t| t.url == target_url).map(|t| t.id) {
         if let Some((prev_id, next_id)) = tabs.select_tab(existing_id) {
             switch_active_webview(
@@ -2468,14 +2796,7 @@ fn handle_shortcut(
             );
         }
         BrowserShortcut::FindInPage => {
-            ui_state.context_menu = None;
-            ui_state.shield_panel_open = false;
-            ui_state.downloads_panel_open = false;
-            if ui_state.profile_wheel_open {
-                ui_state.profile_wheel_open = false;
-                set_background_blur(tabs, sidebar_wv, false);
-            }
-            ui_state.suggestions = None;
+            clear_transient_modals(tabs, ui_state, sidebar_wv);
             ui_state.find_bar_visible = true;
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
             push_overlay_state(tabs, ui_state, env, overlay_wv, *current_theme, platform);
@@ -2656,11 +2977,9 @@ fn handle_shortcut(
             push_overlay_state(tabs, ui_state, env, overlay_wv, *current_theme, platform);
         }
         BrowserShortcut::ToggleProfileWheel => {
-            ui_state.profile_wheel_open = !ui_state.profile_wheel_open;
-            ui_state.context_menu = None;
-            ui_state.shield_panel_open = false;
-            ui_state.downloads_panel_open = false;
-            ui_state.suggestions = None;
+            let next = !ui_state.profile_wheel_open;
+            clear_transient_modals(tabs, ui_state, sidebar_wv);
+            ui_state.profile_wheel_open = next;
             set_background_blur(tabs, sidebar_wv, ui_state.profile_wheel_open);
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
             push_overlay_state(tabs, ui_state, env, overlay_wv, *current_theme, platform);
@@ -2669,6 +2988,18 @@ fn handle_shortcut(
             } else if let Some(wv) = tabs.active_tab().webview.as_ref() {
                 let _ = wv.focus();
             }
+        }
+        BrowserShortcut::ToggleExtensions => {
+            toggle_extensions_panel(
+                window,
+                tabs,
+                ui_state,
+                env,
+                sidebar_wv,
+                overlay_wv,
+                *current_theme,
+                platform,
+            );
         }
     }
     let _ = os_theme;
@@ -2689,12 +3020,7 @@ fn switch_active_profile(
     current_theme: &mut Theme,
     platform: &dyn PlatformBackend,
 ) {
-    ui_state.profile_wheel_open = false;
-    ui_state.context_menu = None;
-    ui_state.shield_panel_open = false;
-    ui_state.downloads_panel_open = false;
-    ui_state.suggestions = None;
-    set_background_blur(tabs, sidebar_wv, false);
+    clear_transient_modals(tabs, ui_state, sidebar_wv);
 
     if target_id == env.active_profile_id {
         sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
@@ -2740,8 +3066,11 @@ fn switch_active_profile(
     let outgoing_id = env.active_profile_id.clone();
     let placeholder_tabs = TabManager::new(INTERNAL_NEWTAB_URL.to_string());
     let outgoing_tabs = std::mem::replace(tabs, placeholder_tabs);
+    let placeholder_ext = ExtensionStore::load(app_data_root(), target_id);
+    let outgoing_ext = std::mem::replace(&mut env.extensions, placeholder_ext);
     let outgoing_runtime = ProfileRuntime {
         storage: Arc::clone(&env.storage),
+        extensions: outgoing_ext,
         settings: env.settings.clone(),
         block_popups: Arc::clone(&env.block_popups),
         tabs: outgoing_tabs,
@@ -2750,6 +3079,7 @@ fn switch_active_profile(
 
     if let Some(incoming) = env.inactive_profiles.remove(target_id) {
         env.storage = incoming.storage;
+        env.extensions = incoming.extensions;
         env.settings = incoming.settings;
         env.block_popups = incoming.block_popups;
         *tabs = incoming.tabs;
@@ -2792,6 +3122,7 @@ fn switch_active_profile(
         *current_theme,
         platform,
     );
+    ensure_profile_extensions_loaded(tabs.active_tab().webview.as_ref(), env, platform);
     sync_all_bounds(
         window,
         tabs,
@@ -3051,7 +3382,9 @@ fn build_ui_webview(
 
     #[cfg(target_os = "windows")]
     {
-        builder = builder.with_additional_browser_args(LOW_RESOURCE_BROWSER_ARGS);
+        builder = builder
+            .with_browser_extensions_enabled(true)
+            .with_additional_browser_args(LOW_RESOURCE_BROWSER_ARGS);
     }
 
     let wv = builder.build_as_child(window)?;
@@ -3114,6 +3447,7 @@ fn create_page_webview(
     {
         builder = builder
             .with_theme(to_wry_theme(theme))
+            .with_browser_extensions_enabled(true)
             .with_additional_browser_args(LOW_RESOURCE_BROWSER_ARGS);
         if let Some(pname) = env.active_profile_webview_name() {
             builder = builder.with_profile_name(pname);
@@ -3130,6 +3464,8 @@ fn create_page_webview(
             lower.starts_with("https://")
                 || lower.starts_with("http://")
                 || lower.starts_with("lumen://")
+                || lower.starts_with("chrome-extension://")
+                || lower.starts_with("extension://")
                 || lower.starts_with("about:")
                 || lower.starts_with("blob:")
         })
@@ -3657,6 +3993,7 @@ fn push_toolbar_state(
         bookmarks,
         has_downloads: !env.downloads.items().is_empty(),
         downloading_active: env.downloads.has_active(),
+        ext_count: env.extensions.items().iter().filter(|e| e.enabled).count(),
         is_private: env.is_effective_private(),
         zoom_pct: (tab.zoom_factor * 100.0).round() as u32,
         profile_id: env.active_profile_id.clone(),
@@ -3806,6 +4143,50 @@ fn push_overlay_state(
         None
     };
 
+    let extensions_panel = if ui_state.extensions_panel_open {
+        let items = env
+            .extensions
+            .items()
+            .iter()
+            .map(|rec| {
+                let make_ext_url = |rel_opt: &Option<String>| -> Option<String> {
+                    if rec.webview_id.is_empty() {
+                        return None;
+                    }
+                    rel_opt.as_ref().map(|rel| {
+                        format!(
+                            "chrome-extension://{}/{}",
+                            rec.webview_id,
+                            rel.trim_start_matches('/')
+                        )
+                    })
+                };
+                ExtensionCardPayload {
+                    id: rec.id.clone(),
+                    webview_id: rec.webview_id.clone(),
+                    name: rec.name.clone(),
+                    version: rec.version.clone(),
+                    description: rec.description.clone(),
+                    enabled: rec.enabled,
+                    popup_url: make_ext_url(&rec.popup_rel),
+                    options_url: make_ext_url(&rec.options_rel),
+                    icon_data_url: rec.icon_data_url.clone(),
+                    color_a: rec.color_a.clone(),
+                    color_b: rec.color_b.clone(),
+                }
+            })
+            .collect();
+        Some(ExtensionsPanelPayload {
+            items,
+            discovered: env.discovered_extensions.clone(),
+            busy: ui_state.ext_busy,
+            status_msg: ui_state.ext_status_msg.clone(),
+            error_msg: ui_state.ext_error_msg.clone(),
+        })
+    } else {
+        None
+    };
+
     let state = OverlayState {
         is_private: env.is_effective_private(),
         theme: theme_str(theme),
@@ -3819,6 +4200,7 @@ fn push_overlay_state(
         permission_prompt: ui_state.permission_queue.front().cloned(),
         profile_wheel,
         profile_transition: ui_state.profile_transition.clone(),
+        extensions_panel,
         frame_stats: ui_state.frame_stats(),
     };
 
@@ -4197,6 +4579,197 @@ fn collect_startup_urls() -> Vec<String> {
 
 fn adblock_data_dir() -> PathBuf {
     app_data_root().join("adblock")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn toggle_extensions_panel(
+    window: &Window,
+    tabs: &TabManager,
+    ui_state: &mut AppUiState,
+    env: &mut BrowserEnv,
+    sidebar_wv: &WebView,
+    overlay_wv: &WebView,
+    current_theme: Theme,
+    platform: &dyn PlatformBackend,
+) {
+    let next = !ui_state.extensions_panel_open;
+    clear_transient_modals(tabs, ui_state, sidebar_wv);
+    ui_state.extensions_panel_open = next;
+    if next {
+        ui_state.ext_error_msg = None;
+        env.discovered_extensions = env.extensions.scan_desktop_extensions();
+        ensure_profile_extensions_loaded(tabs.active_tab().webview.as_ref(), env, platform);
+    }
+    set_background_blur(tabs, sidebar_wv, ui_state.extensions_panel_open);
+    sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+    push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+    if ui_state.extensions_panel_open {
+        let _ = overlay_wv.focus();
+    } else if let Some(wv) = tabs.active_tab().webview.as_ref() {
+        let _ = wv.focus();
+    }
+}
+
+fn clear_transient_modals(tabs: &TabManager, ui_state: &mut AppUiState, sidebar_wv: &WebView) -> bool {
+    let had_blur = ui_state.profile_wheel_open || ui_state.extensions_panel_open;
+    ui_state.context_menu = None;
+    ui_state.shield_panel_open = false;
+    ui_state.downloads_panel_open = false;
+    ui_state.profile_wheel_open = false;
+    ui_state.extensions_panel_open = false;
+    ui_state.suggestions = None;
+    if had_blur {
+        set_background_blur(tabs, sidebar_wv, false);
+    }
+    had_blur
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_local_extension_install(
+    res: Result<InstalledExtensionRecord, String>,
+    window: &Window,
+    tabs: &TabManager,
+    ui_state: &mut AppUiState,
+    env: &BrowserEnv,
+    toolbar_wv: &WebView,
+    sidebar_wv: &WebView,
+    overlay_wv: &WebView,
+    current_theme: Theme,
+    platform: &dyn PlatformBackend,
+) {
+    ui_state.ext_error_msg = None;
+    match res {
+        Ok(rec) => {
+            ui_state.ext_busy = true;
+            ui_state.ext_status_msg = Some(format!("Installing {}...", rec.name));
+            if let Some(wv) = tabs.active_tab().webview.as_ref() {
+                attach_extension_record(
+                    env.active_profile_id.clone(),
+                    &rec,
+                    wv,
+                    platform,
+                    env.proxy.clone(),
+                    true,
+                );
+            } else {
+                ui_state.ext_busy = false;
+                ui_state.ext_status_msg = Some(format!("Installed {}", rec.name));
+            }
+        }
+        Err(err) => {
+            ui_state.ext_status_msg = None;
+            ui_state.ext_error_msg = Some(err);
+        }
+    }
+    push_all_ui(
+        window,
+        tabs,
+        ui_state,
+        env,
+        toolbar_wv,
+        sidebar_wv,
+        overlay_wv,
+        current_theme,
+        platform,
+    );
+}
+
+fn attach_extension_record(
+    profile_id: String,
+    rec: &InstalledExtensionRecord,
+    wv: &WebView,
+    platform: &dyn PlatformBackend,
+    proxy: EventLoopProxy<AppEvent>,
+    announce: bool,
+) {
+    let local_id = rec.id.clone();
+    let target_enabled = rec.enabled;
+    platform.install_browser_extension(
+        wv,
+        Path::new(&rec.path),
+        Box::new(move |res| {
+            let _ = proxy.send_event(AppEvent::ExtensionAttachResult {
+                profile_id,
+                local_id,
+                target_enabled,
+                announce,
+                res,
+            });
+        }),
+    );
+}
+
+fn ensure_profile_extensions_loaded(
+    wv_opt: Option<&WebView>,
+    env: &mut BrowserEnv,
+    platform: &dyn PlatformBackend,
+) {
+    let Some(wv) = wv_opt else {
+        return;
+    };
+    if !env.extensions_hydrated.insert(env.active_profile_id.clone()) {
+        return;
+    }
+    let pid = env.active_profile_id.clone();
+    let proxy = env.proxy.clone();
+    platform.sync_browser_extensions(
+        wv,
+        Box::new(move |list| {
+            let _ = proxy.send_event(AppEvent::ExtensionRuntimeSynced {
+                profile_id: pid,
+                list,
+            });
+        }),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_url_in_new_tab(
+    target: &str,
+    window: &Window,
+    web_context: &mut WebContext,
+    tabs: &mut TabManager,
+    ui_state: &mut AppUiState,
+    env: &mut BrowserEnv,
+    toolbar_wv: &WebView,
+    sidebar_wv: &WebView,
+    overlay_wv: &WebView,
+    current_theme: Theme,
+    platform: &dyn PlatformBackend,
+) {
+    let prev_id = tabs.active_id();
+    let new_id = tabs.new_tab(target.to_string(), true);
+    switch_active_webview(
+        window,
+        web_context,
+        tabs,
+        ui_state,
+        env,
+        Some(prev_id),
+        new_id,
+        sidebar_wv,
+        overlay_wv,
+        current_theme,
+        platform,
+    );
+    persist_session(env, tabs);
+    sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+    update_window_title(
+        window,
+        tabs.active_tab(),
+        env.active_profile_display_name().as_deref(),
+    );
+    push_all_ui(
+        window,
+        tabs,
+        ui_state,
+        env,
+        toolbar_wv,
+        sidebar_wv,
+        overlay_wv,
+        current_theme,
+        platform,
+    );
 }
 
 #[cfg(test)]
