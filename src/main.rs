@@ -4,7 +4,6 @@ mod adblock;
 mod adblock_resources;
 mod app;
 mod downloads;
-mod extensions;
 mod platform;
 mod profiles;
 mod storage;

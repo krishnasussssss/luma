@@ -1,5 +1,4 @@
 use crate::downloads::{DownloadId, DownloadItem};
-use crate::extensions::DiscoveredBrowserExt;
 use crate::tabs::TabId;
 use serde::{Deserialize, Serialize};
 
@@ -59,15 +58,6 @@ pub enum UiCommand {
     },
     DeleteProfile { id: String },
     DismissOverlay,
-    ToggleExtensionsPanel,
-    ExtInstallWebstore { input: String },
-    ExtLoadUnpacked,
-    ExtLoadArchive,
-    ExtImportFromPath { path: String },
-    ExtToggleEnabled { id: String, enabled: bool },
-    ExtRemove { id: String },
-    ExtOpenPage { url: String },
-    ExtOpenWebstore,
     AddressBarInput { query: String, focused: bool },
     DragWindow,
     WindowControl { action: WindowAction },
@@ -118,7 +108,6 @@ pub struct ToolbarState {
     pub blocked_count: Option<u64>,
     pub has_downloads: bool,
     pub downloading_active: bool,
-    pub ext_count: usize,
     pub is_private: bool,
     pub zoom_pct: u32,
     pub profile_id: String,
@@ -229,34 +218,7 @@ pub struct OverlayState {
     pub permission_prompt: Option<PermissionPromptPayload>,
     pub profile_wheel: Option<ProfileWheelPayload>,
     pub profile_transition: Option<ProfileTransitionPayload>,
-    pub extensions_panel: Option<ExtensionsPanelPayload>,
     pub frame_stats: FrameStatsPayload,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExtensionCardPayload {
-    pub id: String,
-    pub webview_id: String,
-    pub name: String,
-    pub version: String,
-    pub description: String,
-    pub enabled: bool,
-    pub popup_url: Option<String>,
-    pub options_url: Option<String>,
-    pub icon_data_url: Option<String>,
-    pub color_a: String,
-    pub color_b: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExtensionsPanelPayload {
-    pub items: Vec<ExtensionCardPayload>,
-    pub discovered: Vec<DiscoveredBrowserExt>,
-    pub busy: bool,
-    pub status_msg: Option<String>,
-    pub error_msg: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -338,21 +300,6 @@ mod tests {
                 host: "meet.example".to_string(),
                 kind: "camera".to_string(),
                 allow: true,
-            }
-        );
-
-        assert_eq!(
-            parse_ui_command("about:blank", r#"{"type":"toggle_extensions_panel"}"#).unwrap(),
-            UiCommand::ToggleExtensionsPanel
-        );
-        assert_eq!(
-            parse_ui_command(
-                "about:blank",
-                r#"{"type":"ext_install_webstore","input":"ddkjiahejlhfcafbddmgiahcphecmpfh"}"#
-            )
-            .unwrap(),
-            UiCommand::ExtInstallWebstore {
-                input: "ddkjiahejlhfcafbddmgiahcphecmpfh".to_string()
             }
         );
     }

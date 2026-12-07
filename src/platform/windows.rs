@@ -8,7 +8,7 @@ use crate::downloads::{DownloadId, DownloadItem, DownloadStatus, default_downloa
 use crate::storage::StorageService;
 use crate::youtube;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tao::platform::windows::WindowExtWindows;
@@ -33,25 +33,21 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
-    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL, ICoreWebView2, ICoreWebView2_3,
-    ICoreWebView2_4, ICoreWebView2_8, ICoreWebView2_11, ICoreWebView2_13, ICoreWebView2_15,
-    ICoreWebView2_19, ICoreWebView2_22, ICoreWebView2BrowserExtension, ICoreWebView2Deferral,
-    ICoreWebView2DownloadOperation, ICoreWebView2Environment9,
-    ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2Profile7, ICoreWebView2Settings4,
-    ICoreWebView2Settings6,
+    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL, ICoreWebView2, ICoreWebView2_4,
+    ICoreWebView2_8, ICoreWebView2_11, ICoreWebView2_15, ICoreWebView2_22,
+    ICoreWebView2_3, ICoreWebView2_19, ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
+    ICoreWebView2Environment9, ICoreWebView2PermissionRequestedEventArgs,
+    ICoreWebView2Settings4, ICoreWebView2Settings6,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
     BytesReceivedChangedEventHandler, ContainsFullScreenElementChangedEventHandler,
     ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler,
     DownloadStartingEventHandler, FaviconChangedEventHandler, GetFaviconCompletedHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, ProcessFailedEventHandler,
-    ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
-    StateChangedEventHandler, TrySuspendCompletedHandler, WebResourceRequestedEventHandler,
-    take_pwstr,
+    PermissionRequestedEventHandler, ProcessFailedEventHandler, StateChangedEventHandler,
+    TrySuspendCompletedHandler, WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{ERROR_SUCCESS, HWND};
 use windows::Win32::Graphics::Dwm::{
@@ -59,21 +55,17 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
-use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, IStream};
+use windows::Win32::System::Com::IStream;
 use windows::Win32::System::Memory::{SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_0, VK_1, VK_9, VK_ADD, VK_CONTROL, VK_E, VK_F, VK_F5, VK_G, VK_H,
-    VK_L, VK_LEFT, VK_MENU, VK_N, VK_NUMPAD0, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PLUS, VK_P, VK_R,
+    GetKeyState, VK_0, VK_1, VK_9, VK_ADD, VK_CONTROL, VK_F, VK_F5, VK_G, VK_H, VK_L,
+    VK_LEFT, VK_MENU, VK_N, VK_NUMPAD0, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PLUS, VK_P, VK_R,
     VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_T, VK_TAB, VK_W,
 };
-use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-use windows::Win32::UI::Shell::{
-    FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog,
-    SHCreateMemStream, SIGDN_FILESYSPATH,
-};
+use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
     HWND_TOP, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, SystemParametersInfoW,
@@ -382,8 +374,6 @@ impl PlatformBackend for WindowsBackend {
                     Some(BrowserShortcut::PrivateWindow)
                 } else if ctrl && !alt && shift && vk == VK_G.0 as u32 {
                     Some(BrowserShortcut::ToggleProfileWheel)
-                } else if ctrl && !alt && shift && vk == VK_E.0 as u32 {
-                    Some(BrowserShortcut::ToggleExtensions)
                 } else if ctrl && !alt && !shift && vk == VK_F.0 as u32 {
                     Some(BrowserShortcut::FindInPage)
                 } else if ctrl && !alt && shift && vk == VK_F.0 as u32 {
@@ -859,8 +849,6 @@ impl PlatformBackend for WindowsBackend {
                     if lower.starts_with("http://lumen.localhost/")
                         || lower.starts_with("https://lumen.localhost/")
                         || lower.starts_with("lumen://")
-                        || lower.starts_with("chrome-extension://")
-                        || lower.starts_with("extension://")
                         || lower.starts_with("about:")
                         || lower.starts_with("data:")
                         || lower.starts_with("blob:")
@@ -973,341 +961,9 @@ impl PlatformBackend for WindowsBackend {
                 .map_err(|e| format!("add_WebResourceRequested: {e}"))?;
         }
 
-        // 10. Subtle 60fps cursor motion blur (idle-zero CPU when cursor rests)
-        {
-            let blur_h = HSTRING::from(CURSOR_MOTION_BLUR_JS);
-            let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
-                move |_hr, _id| Ok(()),
-            ));
-            unsafe {
-                let _ = core.AddScriptToExecuteOnDocumentCreated(&blur_h, &done);
-            }
-        }
-
         Ok(())
     }
-
-    fn install_browser_extension(
-        &self,
-        webview: &WebView,
-        folder_path: &Path,
-        on_done: Box<dyn FnOnce(Result<(String, bool), String>) + Send>,
-    ) {
-        let core = match unsafe { webview.controller().CoreWebView2() } {
-            Ok(c) => c,
-            Err(e) => {
-                on_done(Err(format!("CoreWebView2 unavailable: {e}")));
-                return;
-            }
-        };
-        let profile7 = match core
-            .cast::<ICoreWebView2_13>()
-            .and_then(|wv13| unsafe { wv13.Profile() })
-            .and_then(|prof| prof.cast::<ICoreWebView2Profile7>())
-        {
-            Ok(p) => p,
-            Err(e) => {
-                on_done(Err(format!("WebView2 Profile7 extensions API unavailable: {e}")));
-                return;
-            }
-        };
-
-        let slot_arc: Arc<Mutex<Option<Box<dyn FnOnce(Result<(String, bool), String>) + Send>>>> =
-            Arc::new(Mutex::new(Some(on_done)));
-        let slot_cb = Arc::clone(&slot_arc);
-        let path_h = HSTRING::from(folder_path.to_string_lossy().as_ref());
-        let handler = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(
-            move |hr, ext_opt: Option<ICoreWebView2BrowserExtension>| {
-                if let Some(cb) = slot_cb.lock().ok().and_then(|mut g| g.take()) {
-                    if let Err(e) = hr {
-                        cb(Err(format!("AddBrowserExtension failed: {e}")));
-                    } else if let Some(ext) = ext_opt {
-                        let mut id_pw = PWSTR::null();
-                        let id = if unsafe { ext.Id(&mut id_pw) }.is_ok() {
-                            take_pwstr(id_pw)
-                        } else {
-                            String::new()
-                        };
-                        let mut enabled_b = BOOL::from(true);
-                        let _ = unsafe { ext.IsEnabled(&mut enabled_b) };
-                        cb(Ok((id, enabled_b.as_bool())));
-                    } else {
-                        cb(Err("WebView2 returned no extension handle".to_string()));
-                    }
-                }
-                Ok(())
-            },
-        ));
-        if let Err(e) = unsafe { profile7.AddBrowserExtension(&path_h, &handler) }
-            && let Some(cb) = slot_arc.lock().ok().and_then(|mut g| g.take())
-        {
-            cb(Err(format!("AddBrowserExtension call failed: {e}")));
-        }
-    }
-
-    fn set_browser_extension_enabled(&self, webview: &WebView, wv_ext_id: &str, enabled: bool) {
-        if wv_ext_id.is_empty() {
-            return;
-        }
-        let target_id = wv_ext_id.to_string();
-        with_webview_profile7(webview, move |profile7| {
-            let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(
-                move |hr, list_opt| {
-                    if hr.is_ok()
-                        && let Some(list) = list_opt
-                    {
-                        let mut count = 0u32;
-                        if unsafe { list.Count(&mut count) }.is_ok() {
-                            for idx in 0..count {
-                                if let Ok(ext) = unsafe { list.GetValueAtIndex(idx) } {
-                                    let mut id_pw = PWSTR::null();
-                                    if unsafe { ext.Id(&mut id_pw) }.is_ok()
-                                        && take_pwstr(id_pw) == target_id
-                                    {
-                                        let done = BrowserExtensionEnableCompletedHandler::create(
-                                            Box::new(|_hr| Ok(())),
-                                        );
-                                        let _ = unsafe {
-                                            ext.Enable(enabled, &done)
-                                        };
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Ok(())
-                },
-            ));
-            let _ = unsafe { profile7.GetBrowserExtensions(&handler) };
-        });
-    }
-
-    fn remove_browser_extension(&self, webview: &WebView, wv_ext_id: &str) {
-        if wv_ext_id.is_empty() {
-            return;
-        }
-        let target_id = wv_ext_id.to_string();
-        with_webview_profile7(webview, move |profile7| {
-            let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(
-                move |hr, list_opt| {
-                    if hr.is_ok()
-                        && let Some(list) = list_opt
-                    {
-                        let mut count = 0u32;
-                        if unsafe { list.Count(&mut count) }.is_ok() {
-                            for idx in 0..count {
-                                if let Ok(ext) = unsafe { list.GetValueAtIndex(idx) } {
-                                    let mut id_pw = PWSTR::null();
-                                    if unsafe { ext.Id(&mut id_pw) }.is_ok()
-                                        && take_pwstr(id_pw) == target_id
-                                    {
-                                        let done = BrowserExtensionRemoveCompletedHandler::create(
-                                            Box::new(|_hr| Ok(())),
-                                        );
-                                        let _ = unsafe { ext.Remove(&done) };
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Ok(())
-                },
-            ));
-            let _ = unsafe { profile7.GetBrowserExtensions(&handler) };
-        });
-    }
-
-    fn sync_browser_extensions(
-        &self,
-        webview: &WebView,
-        on_done: Box<dyn FnOnce(Vec<(String, String, bool)>) + Send>,
-    ) {
-        let slot_arc: Arc<Mutex<Option<Box<dyn FnOnce(Vec<(String, String, bool)>) + Send>>>> =
-            Arc::new(Mutex::new(Some(on_done)));
-        let slot_cb = Arc::clone(&slot_arc);
-        let slot_outer = Arc::clone(&slot_arc);
-        let ok = with_webview_profile7(webview, move |profile7| {
-            let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(
-                move |hr, list_opt| {
-                    if let Some(cb) = slot_cb.lock().ok().and_then(|mut g| g.take()) {
-                        let mut out = Vec::new();
-                        if hr.is_ok()
-                            && let Some(list) = list_opt
-                        {
-                            let mut count = 0u32;
-                            if unsafe { list.Count(&mut count) }.is_ok() {
-                                for idx in 0..count {
-                                    if let Ok(ext) = unsafe { list.GetValueAtIndex(idx) } {
-                                        let mut id_pw = PWSTR::null();
-                                        let id = if unsafe { ext.Id(&mut id_pw) }.is_ok() {
-                                            take_pwstr(id_pw)
-                                        } else {
-                                            String::new()
-                                        };
-                                        let mut name_pw = PWSTR::null();
-                                        let name = if unsafe { ext.Name(&mut name_pw) }.is_ok() {
-                                            take_pwstr(name_pw)
-                                        } else {
-                                            String::new()
-                                        };
-                                        let mut enabled_b = BOOL::from(true);
-                                        let _ = unsafe { ext.IsEnabled(&mut enabled_b) };
-                                        out.push((id, name, enabled_b.as_bool()));
-                                    }
-                                }
-                            }
-                        }
-                        cb(out);
-                    }
-                    Ok(())
-                },
-            ));
-            if unsafe { profile7.GetBrowserExtensions(&handler) }.is_err()
-                && let Some(cb) = slot_outer.lock().ok().and_then(|mut g| g.take())
-            {
-                cb(Vec::new());
-            }
-        });
-        if !ok && let Some(cb) = slot_arc.lock().ok().and_then(|mut g| g.take()) {
-            cb(Vec::new());
-        }
-    }
-
-    fn pick_extension_folder(&self, window: &Window) -> Option<PathBuf> {
-        let hwnd = HWND(window.hwnd() as *mut _);
-        unsafe {
-            let dialog: IFileOpenDialog =
-                CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
-            let opts = dialog.GetOptions().ok()?;
-            dialog
-                .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
-                .ok()?;
-            let _ = dialog.SetTitle(w!("Select Unpacked Chrome Extension Folder"));
-            dialog.Show(Some(hwnd)).ok()?;
-            let item = dialog.GetResult().ok()?;
-            let pw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-            let path_str = pw.to_string().ok();
-            CoTaskMemFree(Some(pw.0.cast()));
-            path_str.map(PathBuf::from)
-        }
-    }
-
-    fn pick_extension_archive(&self, window: &Window) -> Option<PathBuf> {
-        let hwnd = HWND(window.hwnd() as *mut _);
-        unsafe {
-            let dialog: IFileOpenDialog =
-                CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
-            let opts = dialog.GetOptions().ok()?;
-            dialog
-                .SetOptions(opts | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM)
-                .ok()?;
-            let specs = [COMDLG_FILTERSPEC {
-                pszName: w!("Chrome Extension Packages (*.crx, *.zip)"),
-                pszSpec: w!("*.crx;*.zip"),
-            }];
-            let _ = dialog.SetFileTypes(&specs);
-            let _ = dialog.SetTitle(w!("Select Chrome Extension Package (.crx or .zip)"));
-            dialog.Show(Some(hwnd)).ok()?;
-            let item = dialog.GetResult().ok()?;
-            let pw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-            let path_str = pw.to_string().ok();
-            CoTaskMemFree(Some(pw.0.cast()));
-            path_str.map(PathBuf::from)
-        }
-    }
 }
-
-fn with_webview_profile7<F>(webview: &WebView, f: F) -> bool
-where
-    F: FnOnce(ICoreWebView2Profile7),
-{
-    let Ok(core) = (unsafe { webview.controller().CoreWebView2() }) else {
-        return false;
-    };
-    let Ok(wv13) = core.cast::<ICoreWebView2_13>() else {
-        return false;
-    };
-    let Ok(profile) = (unsafe { wv13.Profile() }) else {
-        return false;
-    };
-    let Ok(profile7) = profile.cast::<ICoreWebView2Profile7>() else {
-        return false;
-    };
-    f(profile7);
-    true
-}
-
-const CURSOR_MOTION_BLUR_JS: &str = r#"(function(){
-if(window.__lumenCursorBlur)return;
-window.__lumenCursorBlur=true;
-try{if(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;}catch(_){}
-var pts=[],raf=0,cv=null,ctx=null,dpr=1;
-function ensureCanvas(){
-  if(cv)return true;
-  var root=document.documentElement;
-  if(!root)return false;
-  cv=document.createElement('canvas');
-  cv.setAttribute('aria-hidden','true');
-  cv.style.cssText='position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:2147483646;';
-  root.appendChild(cv);
-  ctx=cv.getContext('2d',{alpha:true});
-  resize();
-  window.addEventListener('resize',resize,{passive:true});
-  return !!ctx;
-}
-function resize(){
-  if(!cv||!ctx)return;
-  dpr=Math.min(window.devicePixelRatio||1,2);
-  var w=Math.max(1,window.innerWidth||1),h=Math.max(1,window.innerHeight||1);
-  if(cv.width!==Math.round(w*dpr)||cv.height!==Math.round(h*dpr)){
-    cv.width=Math.round(w*dpr);
-    cv.height=Math.round(h*dpr);
-    ctx.setTransform(dpr,0,0,dpr,0,0);
-  }
-}
-function draw(){
-  raf=0;
-  if(!ctx)return;
-  var now=performance.now();
-  while(pts.length&&(now-pts[0].t)>95)pts.shift();
-  ctx.clearRect(0,0,window.innerWidth||1,window.innerHeight||1);
-  if(pts.length>=2){
-    ctx.lineCap='round';
-    ctx.lineJoin='round';
-    for(var i=1;i<pts.length;i++){
-      var a=pts[i-1],b=pts[i];
-      var age=(now-b.t)/95;
-      var k=Math.max(0,1-age);
-      var dx=b.x-a.x,dy=b.y-a.y;
-      if(dx*dx+dy*dy<4)continue;
-      ctx.beginPath();
-      ctx.moveTo(a.x,a.y);
-      ctx.lineTo(b.x,b.y);
-      ctx.strokeStyle='rgba(175,205,255,'+(k*0.14).toFixed(3)+')';
-      ctx.lineWidth=6.5*k+1.2;
-      ctx.stroke();
-      ctx.strokeStyle='rgba(255,255,255,'+(k*0.22).toFixed(3)+')';
-      ctx.lineWidth=2.0*k+0.5;
-      ctx.stroke();
-    }
-  }
-  if(pts.length){
-    raf=requestAnimationFrame(draw);
-  }
-}
-window.addEventListener('mousemove',function(e){
-  if(document.hidden)return;
-  if(!ensureCanvas())return;
-  var now=performance.now();
-  var last=pts[pts.length-1];
-  if(last&&Math.abs(last.x-e.clientX)+Math.abs(last.y-e.clientY)<3)return;
-  pts.push({x:e.clientX,y:e.clientY,t:now});
-  if(pts.length>6)pts.shift();
-  if(!raf)raf=requestAnimationFrame(draw);
-},{passive:true});
-})();"#;
 
 fn map_permission_kind(kind: COREWEBVIEW2_PERMISSION_KIND) -> Option<&'static str> {
     if kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA {

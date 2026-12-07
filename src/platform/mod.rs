@@ -1,7 +1,6 @@
 use crate::adblock::AdblockService;
 use crate::downloads::{DownloadId, DownloadItem, DownloadStatus};
 use crate::storage::StorageService;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tao::window::{Theme, Window};
 use wry::WebView;
@@ -35,7 +34,6 @@ pub enum BrowserShortcut {
     OpenSettings,
     OpenHistory,
     ToggleProfileWheel,
-    ToggleExtensions,
     NextTab,
     PrevTab,
     SelectTab(usize),
@@ -109,27 +107,6 @@ pub trait PlatformBackend {
         on_blocked: Box<dyn Fn() + Send + Sync>,
         callbacks: PageLifecycleCallbacks,
     ) -> Result<(), String>;
-
-    fn install_browser_extension(
-        &self,
-        webview: &WebView,
-        folder_path: &Path,
-        on_done: Box<dyn FnOnce(Result<(String, bool), String>) + Send>,
-    );
-
-    fn set_browser_extension_enabled(&self, webview: &WebView, wv_ext_id: &str, enabled: bool);
-
-    fn remove_browser_extension(&self, webview: &WebView, wv_ext_id: &str);
-
-    fn sync_browser_extensions(
-        &self,
-        webview: &WebView,
-        on_done: Box<dyn FnOnce(Vec<(String, String, bool)>) + Send>,
-    );
-
-    fn pick_extension_folder(&self, window: &Window) -> Option<PathBuf>;
-
-    fn pick_extension_archive(&self, window: &Window) -> Option<PathBuf>;
 }
 
 pub fn current_backend() -> Box<dyn PlatformBackend> {

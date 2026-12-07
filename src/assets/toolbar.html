@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none';" />
   <title>Lumen Toolbar</title>
   <style>
     :root {
@@ -262,72 +262,6 @@
       display: block;
     }
 
-    .ext-btn {
-      position: relative;
-      width: 32px;
-      height: 30px;
-      margin-right: auto;
-      margin-left: 0;
-      border-radius: 8px;
-      border: 1px solid var(--separator);
-      background: var(--surface-subtle);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      padding: 0;
-      flex-shrink: 0;
-      transition: transform 160ms var(--spring), background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
-    }
-
-    .ext-btn:hover {
-      background: var(--surface);
-      border-color: var(--separator);
-      transform: translateY(-0.5px) scale(1.06);
-      box-shadow: var(--shadow-field);
-    }
-
-    .ext-btn:active {
-      transform: scale(0.92);
-    }
-
-    .ext-btn img {
-      width: 22px;
-      height: 22px;
-      object-fit: contain;
-      display: block;
-      pointer-events: none;
-      filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.30));
-    }
-
-    .ext-badge {
-      position: absolute;
-      right: 1px;
-      top: 1px;
-      min-width: 13px;
-      height: 13px;
-      padding: 0 3px;
-      border-radius: 999px;
-      background: var(--accent);
-      color: #FFFFFF;
-      font-size: 9px;
-      font-weight: 700;
-      line-height: 13px;
-      text-align: center;
-      display: none;
-      pointer-events: none;
-      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
-    }
-
-    .ext-badge.visible {
-      display: block;
-    }
-
-    html[data-private="true"] .ext-badge {
-      color: #1A1D46;
-    }
-
     /* Centered address bar */
     .address-wrap {
       position: relative;
@@ -471,10 +405,6 @@
     </form>
 
     <div class="right-cluster" data-drag="true">
-      <button class="ext-btn" id="btn-extensions" title="Extensions" aria-label="Extensions">
-        <img src="data:image/png;base64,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" alt="" />
-        <span class="ext-badge" id="ext-badge">0</span>
-      </button>
       <span class="pill-badge private" id="private-pill">Private</span>
       <button class="pill-badge" id="zoom-pill" title="Reset Zoom (Ctrl+0)" aria-label="Reset Zoom">100%</button>
       <button class="icon-btn dl-btn" id="btn-downloads" title="Downloads" aria-label="Downloads">
@@ -499,8 +429,6 @@
       const privatePill = document.getElementById("private-pill");
       const zoomPill = document.getElementById("zoom-pill");
       const btnDownloads = document.getElementById("btn-downloads");
-      const btnExtensions = document.getElementById("btn-extensions");
-      const extBadge = document.getElementById("ext-badge");
       const iconReload = document.getElementById("icon-reload");
       const iconStop = document.getElementById("icon-stop");
       const lockIcon = document.getElementById("lock-icon");
@@ -554,7 +482,6 @@
       brandIdle.addEventListener("click", () => send({ type: "open_profile_wheel" }));
       zoomPill.addEventListener("click", () => send({ type: "zoom_reset" }));
       btnDownloads.addEventListener("click", () => send({ type: "toggle_downloads_panel" }));
-      btnExtensions.addEventListener("click", () => send({ type: "toggle_extensions_panel" }));
 
       addressInput.addEventListener("mousedown", () => {
         if (!isInputFocused) {
@@ -681,9 +608,6 @@
 
         btnDownloads.classList.toggle("visible", Boolean(state.hasDownloads));
         btnDownloads.classList.toggle("active", Boolean(state.downloadingActive));
-        const extCount = typeof state.extCount === "number" ? state.extCount : 0;
-        extBadge.classList.toggle("visible", extCount > 0);
-        extBadge.textContent = String(extCount);
         if (state.profileId && state.profileId !== lastProfileId) {
           lastProfileId = state.profileId;
           brandIdle.textContent = state.profileId === "default" ? "LUMEN" : `LUMEN · ${state.profileName.toUpperCase()}`;
@@ -692,56 +616,6 @@
       };
 
       send({ type: "ready" });
-
-      if (!window.matchMedia || !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        let pts = [], raf = 0, cv = null, ctx = null;
-        function drawBlur() {
-          raf = 0;
-          if (!ctx) return;
-          const now = performance.now();
-          while (pts.length && (now - pts[0].t) > 90) pts.shift();
-          ctx.clearRect(0, 0, window.innerWidth || 1, window.innerHeight || 1);
-          if (pts.length >= 2) {
-            ctx.lineCap = "round";
-            for (let i = 1; i < pts.length; i++) {
-              const a = pts[i - 1], b = pts[i];
-              const k = Math.max(0, 1 - (now - b.t) / 90);
-              const dx = b.x - a.x, dy = b.y - a.y;
-              if (dx * dx + dy * dy < 4) continue;
-              ctx.beginPath();
-              ctx.moveTo(a.x, a.y);
-              ctx.lineTo(b.x, b.y);
-              ctx.strokeStyle = "rgba(175,205,255," + (k * 0.14).toFixed(3) + ")";
-              ctx.lineWidth = 6 * k + 1;
-              ctx.stroke();
-              ctx.strokeStyle = "rgba(255,255,255," + (k * 0.22).toFixed(3) + ")";
-              ctx.lineWidth = 2 * k + 0.5;
-              ctx.stroke();
-            }
-          }
-          if (pts.length) raf = requestAnimationFrame(drawBlur);
-        }
-        window.addEventListener("mousemove", (e) => {
-          if (!cv) {
-            cv = document.createElement("canvas");
-            cv.style.cssText = "position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:9999;";
-            document.documentElement.appendChild(cv);
-            ctx = cv.getContext("2d", { alpha: true });
-          }
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          const w = Math.max(1, window.innerWidth || 1), h = Math.max(1, window.innerHeight || 1);
-          if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
-            cv.width = Math.round(w * dpr);
-            cv.height = Math.round(h * dpr);
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          }
-          const last = pts[pts.length - 1];
-          if (last && Math.abs(last.x - e.clientX) + Math.abs(last.y - e.clientY) < 3) return;
-          pts.push({ x: e.clientX, y: e.clientY, t: performance.now() });
-          if (pts.length > 6) pts.shift();
-          if (!raf) raf = requestAnimationFrame(drawBlur);
-        }, { passive: true });
-      }
     })();
   </script>
 </body>
