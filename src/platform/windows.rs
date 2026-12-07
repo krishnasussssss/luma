@@ -299,6 +299,7 @@ impl PlatformBackend for WindowsBackend {
                 }
             }
         }
+        inject_cursor_motion_blur(&core);
         self.set_low_memory_mode(webview, true);
     }
 
@@ -975,16 +976,8 @@ impl PlatformBackend for WindowsBackend {
                 .map_err(|e| format!("add_WebResourceRequested: {e}"))?;
         }
 
-        // 10. Subtle 60fps cursor motion blur across all pages (idle-zero CPU when resting)
-        {
-            let blur_h = HSTRING::from(CURSOR_MOTION_BLUR_JS);
-            let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
-                move |_hr, _id| Ok(()),
-            ));
-            unsafe {
-                let _ = core.AddScriptToExecuteOnDocumentCreated(&blur_h, &done);
-            }
-        }
+        // 10. Subtle 60fps cursor motion blur across all pages & frames (idle-zero CPU when resting)
+        inject_cursor_motion_blur(&core);
 
         Ok(())
     }
@@ -1111,18 +1104,41 @@ pub(super) fn extract_shell_icon_bmp_data_url(path: &Path) -> Option<String> {
     result
 }
 
+fn inject_cursor_motion_blur(core: &ICoreWebView2) {
+    let blur_h = HSTRING::from(CURSOR_MOTION_BLUR_JS);
+    let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+        move |_hr, _id| Ok(()),
+    ));
+    unsafe {
+        let _ = core.AddScriptToExecuteOnDocumentCreated(&blur_h, &done);
+        let _ = core.ExecuteScript(&blur_h, None);
+    }
+    let core_nav = core.clone();
+    let nav_done = NavigationCompletedEventHandler::create(Box::new(move |_s, _a| {
+        let bh = HSTRING::from(CURSOR_MOTION_BLUR_JS);
+        unsafe {
+            let _ = core_nav.ExecuteScript(&bh, None);
+        }
+        Ok(())
+    }));
+    let mut token = 0i64;
+    unsafe {
+        let _ = core.add_NavigationCompleted(&nav_done, &mut token);
+    }
+}
+
 const CURSOR_MOTION_BLUR_JS: &str = r#"(function(){
 if(window.__lumenCursorBlur)return;
 window.__lumenCursorBlur=true;
 try{if(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;}catch(_){}
-var pts=[],raf=0,cv=null,ctx=null,dpr=1;
+var pts=[],raf=0,cv=null,ctx=null,dpr=1,TTL=115;
 function ensureCanvas(){
-  if(cv)return true;
+  if(cv&&cv.isConnected)return true;
   var root=document.documentElement;
   if(!root)return false;
   cv=document.createElement('canvas');
   cv.setAttribute('aria-hidden','true');
-  cv.style.cssText='position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:2147483646;';
+  cv.style.cssText='position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;pointer-events:none!important;z-index:2147483647!important;margin:0!important;padding:0!important;border:0!important;background:transparent!important;';
   root.appendChild(cv);
   ctx=cv.getContext('2d',{alpha:true});
   resize();
@@ -1139,46 +1155,87 @@ function resize(){
     ctx.setTransform(dpr,0,0,dpr,0,0);
   }
 }
+function stampPointer(x,y,a){
+  ctx.save();
+  ctx.translate(x,y);
+  ctx.beginPath();
+  ctx.moveTo(0,0);ctx.lineTo(0,15);ctx.lineTo(3.8,11.6);
+  ctx.lineTo(6.6,17);ctx.lineTo(8.8,15.8);ctx.lineTo(6,10.3);
+  ctx.lineTo(10.8,9.8);ctx.closePath();
+  ctx.strokeStyle='rgba(10,14,24,'+(a*0.44).toFixed(3)+')';
+  ctx.lineWidth=1.5;
+  ctx.lineJoin='round';
+  ctx.stroke();
+  ctx.fillStyle='rgba(244,248,255,'+(a*0.58).toFixed(3)+')';
+  ctx.fill();
+  ctx.restore();
+}
 function draw(){
   raf=0;
   if(!ctx)return;
   var now=performance.now();
-  while(pts.length&&(now-pts[0].t)>95)pts.shift();
+  while(pts.length&&(now-pts[0].t)>TTL)pts.shift();
   ctx.clearRect(0,0,window.innerWidth||1,window.innerHeight||1);
   if(pts.length>=2){
+    ctx.save();
     ctx.lineCap='round';
     ctx.lineJoin='round';
+    for(var w=1;w<pts.length;w++){
+      var p0=pts[w-1],p1=pts[w];
+      var wd=Math.hypot(p1.x-p0.x,p1.y-p0.y);
+      if(wd<2||wd>260)continue;
+      var k=Math.max(0,1-(now-p1.t)/TTL);
+      ctx.beginPath();ctx.moveTo(p0.x,p0.y);ctx.lineTo(p1.x,p1.y);
+      ctx.strokeStyle='rgba(15,22,38,'+(k*0.14).toFixed(3)+')';
+      ctx.lineWidth=8.5*k+1.2;ctx.stroke();
+      ctx.strokeStyle='rgba(230,242,255,'+(k*0.26).toFixed(3)+')';
+      ctx.lineWidth=3.6*k+0.6;ctx.stroke();
+    }
+    try{ctx.filter='blur(1.6px)';}catch(_){}
     for(var i=1;i<pts.length;i++){
       var a=pts[i-1],b=pts[i];
-      var age=(now-b.t)/95;
-      var k=Math.max(0,1-age);
-      var dx=b.x-a.x,dy=b.y-a.y;
-      if(dx*dx+dy*dy<4)continue;
-      ctx.beginPath();
-      ctx.moveTo(a.x,a.y);
-      ctx.lineTo(b.x,b.y);
-      ctx.strokeStyle='rgba(175,205,255,'+(k*0.14).toFixed(3)+')';
-      ctx.lineWidth=6.5*k+1.2;
-      ctx.stroke();
-      ctx.strokeStyle='rgba(255,255,255,'+(k*0.22).toFixed(3)+')';
-      ctx.lineWidth=2.0*k+0.5;
-      ctx.stroke();
+      var dist=Math.hypot(b.x-a.x,b.y-a.y);
+      if(dist<2||dist>260)continue;
+      var steps=Math.min(8,Math.max(1,Math.floor(dist/5)));
+      for(var s=0;s<steps;s++){
+        var frac=s/steps;
+        var sx=a.x+(b.x-a.x)*frac;
+        var sy=a.y+(b.y-a.y)*frac;
+        var st=a.t+(b.t-a.t)*frac;
+        var gk=Math.max(0,1-(now-st)/TTL);
+        var fade=gk*gk*0.24;
+        if(fade>0.012)stampPointer(sx,sy,fade);
+      }
     }
+    ctx.restore();
   }
   if(pts.length){
     raf=requestAnimationFrame(draw);
   }
 }
-window.addEventListener('mousemove',function(e){
-  if(document.hidden)return;
-  if(!ensureCanvas())return;
+function pushSample(x,y){
   var now=performance.now();
   var last=pts[pts.length-1];
-  if(last&&Math.abs(last.x-e.clientX)+Math.abs(last.y-e.clientY)<3)return;
-  pts.push({x:e.clientX,y:e.clientY,t:now});
-  if(pts.length>6)pts.shift();
+  if(last&&Math.abs(last.x-x)+Math.abs(last.y-y)<1.5)return;
+  pts.push({x:x,y:y,t:now});
+  if(pts.length>14)pts.shift();
   if(!raf)raf=requestAnimationFrame(draw);
-},{passive:true});
+}
+function onMove(e){
+  if(document.hidden)return;
+  if(!ensureCanvas())return;
+  var list=typeof e.getCoalescedEvents==='function'?e.getCoalescedEvents():null;
+  if(list&&list.length){
+    for(var i=0;i<list.length;i++)pushSample(list[i].clientX,list[i].clientY);
+  }else{
+    pushSample(e.clientX,e.clientY);
+  }
+}
+if(window.PointerEvent){
+  window.addEventListener('pointermove',onMove,{passive:true,capture:true});
+}else{
+  window.addEventListener('mousemove',onMove,{passive:true,capture:true});
+}
 })();"#;
 
 fn map_permission_kind(kind: COREWEBVIEW2_PERMISSION_KIND) -> Option<&'static str> {
