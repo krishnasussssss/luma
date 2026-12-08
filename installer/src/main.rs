@@ -13,7 +13,7 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::{Icon, WindowBuilder};
-use windows::Win32::Foundation::{ERROR_SUCCESS, HWND};
+use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS, HWND, RPC_E_CHANGED_MODE};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DwmSetWindowAttribute,
@@ -23,9 +23,9 @@ use windows::Win32::System::Com::{
     CoTaskMemFree, CoUninitialize, IPersistFile,
 };
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
-    RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_EXPAND_SZ,
+    REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW,
+    RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_Programs, FOS_FORCEFILESYSTEM,
@@ -44,8 +44,25 @@ const LUMEN_ICON_PNG: &[u8] = include_bytes!("../../src/assets/lumen-icon.png");
 const LUMEN_ICON_RGBA: &[u8] = include_bytes!("../../src/assets/lumen-icon-64.rgba");
 const SETUP_HTML: &str = include_str!("assets/setup.html");
 
-const APP_VERSION: &str = "0.2.0";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+struct ComGuard(bool);
+
+impl ComGuard {
+    fn new() -> Self {
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        Self(hr.is_ok() && hr != RPC_E_CHANGED_MODE)
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
 
 const UNINSTALL_REG_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Lumen";
 const CLIENTS_REG_PATH: &str = r"Software\Clients\StartMenuInternet\Lumen";
@@ -70,9 +87,7 @@ enum SetupIpc {
         set_default_browser: bool,
     },
     Uninstall,
-    Launch {
-        exe_path: String,
-    },
+    Launch,
 }
 
 #[derive(Debug)]
@@ -104,6 +119,7 @@ struct InstallOptions {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let silent = args.iter().any(|a| a == "--silent" || a == "/S");
+    let relaunch = args.iter().any(|a| a == "--relaunch");
     let uninstall = args.iter().any(|a| a == "--uninstall" || a == "/U");
     let cli_dir = arg_value(&args, "--dir=").map(PathBuf::from);
     let cli_engine = arg_value(&args, "--engine=");
@@ -126,7 +142,11 @@ fn main() {
             },
             |_, _| {},
         )
-        .map(|_| ())
+        .map(|summary| {
+            if relaunch {
+                let _ = Command::new(&summary.exe_path).spawn();
+            }
+        })
     } else {
         run_gui()
     };
@@ -224,6 +244,7 @@ fn run_gui() -> Result<(), String> {
         .build(&window)
         .map_err(|e| format!("Failed creating WebView2 setup canvas: {e}"))?;
 
+    let mut busy = false;
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
@@ -231,7 +252,9 @@ fn run_gui() -> Result<(), String> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                *control_flow = ControlFlow::Exit;
+                if !busy {
+                    *control_flow = ControlFlow::Exit;
+                }
             }
             Event::UserEvent(ev) => match ev {
                 SetupEvent::Ipc(cmd) => match cmd {
@@ -249,7 +272,9 @@ fn run_gui() -> Result<(), String> {
                         ));
                     }
                     SetupIpc::Close => {
-                        *control_flow = ControlFlow::Exit;
+                        if !busy {
+                            *control_flow = ControlFlow::Exit;
+                        }
                     }
                     SetupIpc::Minimize => {
                         window.set_minimized(true);
@@ -259,21 +284,25 @@ fn run_gui() -> Result<(), String> {
                     }
                     SetupIpc::BrowseFolder { current } => {
                         let hwnd = HWND(window.hwnd() as *mut _);
-                        if let Some(chosen) = pick_install_folder(hwnd, &current) {
-                            if let Ok(json) = serde_json::to_string(&chosen) {
+                        if let Some(chosen) = pick_install_folder(hwnd, &current)
+                            && let Ok(json) = serde_json::to_string(&chosen) {
                                 let _ = webview.evaluate_script(&format!(
                                     "window.__setupSetFolder && window.__setupSetFolder({json});"
                                 ));
                             }
-                        }
                     }
                     SetupIpc::Install {
                         install_dir,
                         search_engine,
                         set_default_browser,
                     } => {
+                        if busy {
+                            return;
+                        }
+                        busy = true;
                         let p = proxy.clone();
                         std::thread::spawn(move || {
+                            let _com = ComGuard::new();
                             let opts = InstallOptions {
                                 install_dir: PathBuf::from(install_dir.trim()),
                                 search_engine: Some(search_engine),
@@ -290,20 +319,41 @@ fn run_gui() -> Result<(), String> {
                         });
                     }
                     SetupIpc::Uninstall => {
+                        if busy {
+                            return;
+                        }
+                        busy = true;
                         let p = proxy.clone();
                         std::thread::spawn(move || {
+                            let _com = ComGuard::new();
                             let res = run_uninstall();
                             let _ = p.send_event(SetupEvent::UninstallDone(res));
                         });
                     }
-                    SetupIpc::Launch { exe_path } => {
-                        let exe = if exe_path.trim().is_empty() {
-                            resolve_default_or_existing_dir().join("lumen.exe")
-                        } else {
-                            PathBuf::from(exe_path)
-                        };
-                        let _ = Command::new(&exe).spawn();
-                        *control_flow = ControlFlow::Exit;
+                    SetupIpc::Launch => {
+                        let exe = resolve_default_or_existing_dir().join("lumen.exe");
+                        if !exe.is_file() {
+                            let payload = serde_json::json!({
+                                "ok": false,
+                                "error": format!("Installed executable not found at {}", exe.display()),
+                            });
+                            let _ = webview.evaluate_script(&format!(
+                                "window.__setupDone && window.__setupDone({payload});"
+                            ));
+                            return;
+                        }
+                        match Command::new(&exe).spawn() {
+                            Ok(_) => *control_flow = ControlFlow::Exit,
+                            Err(e) => {
+                                let payload = serde_json::json!({
+                                    "ok": false,
+                                    "error": format!("Failed to launch Lumen: {e}"),
+                                });
+                                let _ = webview.evaluate_script(&format!(
+                                    "window.__setupDone && window.__setupDone({payload});"
+                                ));
+                            }
+                        }
                     }
                 },
                 SetupEvent::Progress { pct, message } => {
@@ -314,6 +364,7 @@ fn run_gui() -> Result<(), String> {
                     }
                 }
                 SetupEvent::InstallDone(res) => {
+                    busy = false;
                     let payload = match res {
                         Ok(summary) => serde_json::json!({
                             "ok": true,
@@ -331,6 +382,7 @@ fn run_gui() -> Result<(), String> {
                     ));
                 }
                 SetupEvent::UninstallDone(res) => {
+                    busy = false;
                     let payload = match res {
                         Ok(()) => serde_json::json!({
                             "ok": true,
@@ -380,16 +432,34 @@ fn pick_install_folder(hwnd: HWND, current: &str) -> Option<String> {
     }
 }
 
+fn validate_install_dir(dir: &Path) -> Result<(), String> {
+    if dir.as_os_str().is_empty() {
+        return Err("Install folder cannot be empty.".to_string());
+    }
+    if !dir.is_absolute() {
+        return Err("Please choose an absolute install folder path.".to_string());
+    }
+    if dir.parent().is_none() {
+        return Err("Cannot install directly to a drive root.".to_string());
+    }
+    fs::create_dir_all(dir)
+        .map_err(|e| format!("Failed to create {}: {e}", dir.display()))?;
+    let probe = dir.join(".lumen_write_probe");
+    fs::write(&probe, b"ok")
+        .map_err(|e| format!("Cannot write to {}: {e}", dir.display()))?;
+    let _ = fs::remove_file(&probe);
+    Ok(())
+}
+
 fn install_lumen<F>(opts: &InstallOptions, mut on_progress: F) -> Result<InstallSummary, String>
 where
     F: FnMut(u32, &str),
 {
+    let install_dir = &opts.install_dir;
+    validate_install_dir(install_dir)?;
+
     on_progress(15, "Stopping any running Lumen instances…");
     kill_running_browser();
-
-    let install_dir = &opts.install_dir;
-    fs::create_dir_all(install_dir)
-        .map_err(|e| format!("Failed to create {}: {e}", install_dir.display()))?;
 
     let exe_path = install_dir.join("lumen.exe");
     let ico_path = install_dir.join("lumen.ico");
@@ -401,24 +471,59 @@ where
         let mut decoder = ZlibDecoder::new(LUMEN_ZLIB_PAYLOAD);
         let mut out = File::create(&tmp_exe)
             .map_err(|e| format!("Failed to create {}: {e}", tmp_exe.display()))?;
-        io::copy(&mut decoder, &mut out)
-            .map_err(|e| format!("Failed to decompress Lumen payload: {e}"))?;
-        out.flush().map_err(|e| format!("Flush error: {e}"))?;
+        if let Err(e) = io::copy(&mut decoder, &mut out) {
+            drop(out);
+            let _ = fs::remove_file(&tmp_exe);
+            return Err(format!("Failed to decompress Lumen payload: {e}"));
+        }
+        if let Err(e) = out.flush() {
+            drop(out);
+            let _ = fs::remove_file(&tmp_exe);
+            return Err(format!("Flush error: {e}"));
+        }
     }
+
+    let backup_exe = install_dir.join("lumen.exe.bak");
+    let _ = fs::remove_file(&backup_exe);
+    let mut had_backup = false;
     if exe_path.exists() {
-        fs::remove_file(&exe_path)
-            .map_err(|e| format!("Cannot replace {}: {e}", exe_path.display()))?;
+        let mut last_err = None;
+        for _ in 0..30 {
+            match fs::rename(&exe_path, &backup_exe) {
+                Ok(()) => {
+                    last_err = None;
+                    had_backup = true;
+                    break;
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
+        }
+        if let Some(e) = last_err {
+            let _ = fs::remove_file(&tmp_exe);
+            return Err(format!("Cannot replace {}: {e}", exe_path.display()));
+        }
     }
-    fs::rename(&tmp_exe, &exe_path)
-        .map_err(|e| format!("Failed to finalize {}: {e}", exe_path.display()))?;
+    if let Err(e) = fs::rename(&tmp_exe, &exe_path) {
+        let _ = fs::remove_file(&tmp_exe);
+        if had_backup {
+            let _ = fs::rename(&backup_exe, &exe_path);
+        }
+        return Err(format!("Failed to finalize {}: {e}", exe_path.display()));
+    }
+    if had_backup {
+        let _ = fs::remove_file(&backup_exe);
+    }
 
     fs::write(&ico_path, LUMEN_ICO).map_err(|e| format!("Failed to write icon: {e}"))?;
 
-    if let Ok(self_exe) = std::env::current_exe() {
-        if self_exe != uninst_path {
-            let _ = fs::copy(&self_exe, &uninst_path);
+    if let Ok(self_exe) = std::env::current_exe()
+        && self_exe != uninst_path {
+            fs::copy(&self_exe, &uninst_path)
+                .map_err(|e| format!("Failed to write uninstaller: {e}"))?;
         }
-    }
 
     on_progress(70, "Saving search engine preference & shortcuts…");
     if let Some(ref engine) = opts.search_engine {
@@ -426,10 +531,10 @@ where
     }
 
     if let Some(desktop) = known_folder(FOLDERID_Desktop) {
-        let _ = create_shortcut(&desktop.join("Lumen.lnk"), &exe_path, &ico_path);
+        create_shortcut(&desktop.join("Lumen.lnk"), &exe_path, &ico_path)?;
     }
     if let Some(programs) = known_folder(FOLDERID_Programs) {
-        let _ = create_shortcut(&programs.join("Lumen.lnk"), &exe_path, &ico_path);
+        create_shortcut(&programs.join("Lumen.lnk"), &exe_path, &ico_path)?;
     }
 
     register_uninstall_entry(install_dir, &ico_path, &uninst_path, &exe_path)?;
@@ -437,7 +542,7 @@ where
     let mut opened_default_apps = false;
     if opts.register_default_browser {
         on_progress(88, "Registering Lumen as a Windows Web Browser…");
-        register_default_browser_capabilities(&exe_path, &ico_path);
+        register_default_browser_capabilities(&exe_path, &ico_path)?;
         if opts.open_default_apps_ui {
             opened_default_apps = open_windows_default_apps();
         }
@@ -453,12 +558,24 @@ where
 fn run_uninstall() -> Result<(), String> {
     kill_running_browser();
     let install_dir = resolve_default_or_existing_dir();
-    let _ = fs::remove_file(install_dir.join("lumen.exe"));
-    let _ = fs::remove_file(install_dir.join("lumen.ico"));
+    let exe_path = install_dir.join("lumen.exe");
+    if exe_path.exists() {
+        fs::remove_file(&exe_path)
+            .map_err(|e| format!("Failed to remove {}: {e}", exe_path.display()))?;
+    }
+    let ico_path = install_dir.join("lumen.ico");
+    if ico_path.exists() {
+        fs::remove_file(&ico_path)
+            .map_err(|e| format!("Failed to remove {}: {e}", ico_path.display()))?;
+    }
+    let uninst = install_dir.join("lumen-uninstall.exe");
+    let mut schedule_self_delete = false;
     if let Ok(self_exe) = std::env::current_exe() {
-        let uninst = install_dir.join("lumen-uninstall.exe");
-        if self_exe != uninst {
-            let _ = fs::remove_file(uninst);
+        if self_exe == uninst {
+            schedule_self_delete = true;
+        } else if uninst.exists() {
+            fs::remove_file(&uninst)
+                .map_err(|e| format!("Failed to remove {}: {e}", uninst.display()))?;
         }
     }
 
@@ -484,22 +601,33 @@ fn run_uninstall() -> Result<(), String> {
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
     }
 
-    let _ = fs::remove_dir(&install_dir);
+    if schedule_self_delete {
+        let cmd_script = format!(
+            "ping 127.0.0.1 -n 3 > nul & del /F /Q \"{}\" & rmdir \"{}\"",
+            uninst.display(),
+            install_dir.display()
+        );
+        let _ = Command::new("cmd.exe")
+            .args(["/C", &cmd_script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    } else if install_dir.exists() {
+        let _ = fs::remove_dir(&install_dir);
+    }
     Ok(())
 }
 
-fn register_default_browser_capabilities(exe_path: &Path, ico_path: &Path) {
+fn register_default_browser_capabilities(exe_path: &Path, ico_path: &Path) -> Result<(), String> {
     let exe_str = exe_path.to_string_lossy().to_string();
     let ico_str = format!("{},0", ico_path.to_string_lossy());
     let open_cmd = format!("\"{exe_str}\" \"%1\"");
 
     // 1. ProgID for URL & HTML file associations
-    if let Ok(hk_prog) = reg_create_key(PROGID_REG_PATH) {
-        set_reg_sz(hk_prog, "", "Lumen HTML Document");
-        set_reg_sz(hk_prog, "FriendlyTypeName", "Lumen Web Document");
-        set_reg_sz(hk_prog, "URL Protocol", "");
-        close_reg_key(hk_prog);
-    }
+    let hk_prog = reg_create_key(PROGID_REG_PATH)?;
+    set_reg_sz(hk_prog, "", "Lumen HTML Document");
+    set_reg_sz(hk_prog, "FriendlyTypeName", "Lumen Web Document");
+    set_reg_sz(hk_prog, "URL Protocol", "");
+    close_reg_key(hk_prog);
     if let Ok(hk_icon) = reg_create_key(&format!(r"{PROGID_REG_PATH}\DefaultIcon")) {
         set_reg_sz(hk_icon, "", &ico_str);
         close_reg_key(hk_icon);
@@ -510,10 +638,9 @@ fn register_default_browser_capabilities(exe_path: &Path, ico_path: &Path) {
         set_reg_sz(hk_app, "ApplicationDescription", "Fast, minimal desktop browser with built-in ad blocking");
         close_reg_key(hk_app);
     }
-    if let Ok(hk_cmd) = reg_create_key(&format!(r"{PROGID_REG_PATH}\shell\open\command")) {
-        set_reg_sz(hk_cmd, "", &open_cmd);
-        close_reg_key(hk_cmd);
-    }
+    let hk_cmd = reg_create_key(&format!(r"{PROGID_REG_PATH}\shell\open\command"))?;
+    set_reg_sz(hk_cmd, "", &open_cmd);
+    close_reg_key(hk_cmd);
 
     // 2. StartMenuInternet browser registration & Capabilities
     if let Ok(hk_client) = reg_create_key(CLIENTS_REG_PATH) {
@@ -548,14 +675,14 @@ fn register_default_browser_capabilities(exe_path: &Path, ico_path: &Path) {
         set_reg_sz(hk_start, "StartMenuInternet", "Lumen");
         close_reg_key(hk_start);
     }
-    if let Ok(hk_regapps) = reg_create_key(REGISTERED_APPS_REG_PATH) {
-        set_reg_sz(hk_regapps, "Lumen", CAPABILITIES_REG_PATH);
-        close_reg_key(hk_regapps);
-    }
+    let hk_regapps = reg_create_key(REGISTERED_APPS_REG_PATH)?;
+    set_reg_sz(hk_regapps, "Lumen", CAPABILITIES_REG_PATH);
+    close_reg_key(hk_regapps);
 
     unsafe {
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
     }
+    Ok(())
 }
 
 fn open_windows_default_apps() -> bool {
@@ -595,18 +722,15 @@ fn save_search_engine_preference(engine: &str) {
     write_engine_to_settings_file(&root.join("settings.json"), normalized);
 
     // Also update any active non-default profile's settings.json if present.
-    if let Ok(raw) = fs::read_to_string(root.join("profiles.json")) {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-            if let Some(active_id) = val.get("activeId").and_then(|v| v.as_str()) {
-                if active_id != "default" && !active_id.is_empty() {
+    if let Ok(raw) = fs::read_to_string(root.join("profiles.json"))
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+            && let Some(active_id) = val.get("activeId").and_then(|v| v.as_str())
+                && active_id != "default" && !active_id.is_empty() {
                     let prof_dir = root.join("profiles").join(active_id);
                     if prof_dir.exists() {
                         write_engine_to_settings_file(&prof_dir.join("settings.json"), normalized);
                     }
                 }
-            }
-        }
-    }
 }
 
 fn write_engine_to_settings_file(path: &Path, engine: &str) {
@@ -624,11 +748,10 @@ fn write_engine_to_settings_file(path: &Path, engine: &str) {
 }
 
 fn resolve_default_or_existing_dir() -> PathBuf {
-    if let Some(existing) = read_registered_install_location() {
-        if !existing.as_os_str().is_empty() {
+    if let Some(existing) = read_registered_install_location()
+        && !existing.as_os_str().is_empty() {
             return existing;
         }
-    }
     known_folder(FOLDERID_LocalAppData)
         .unwrap_or_else(std::env::temp_dir)
         .join("Lumen")
@@ -643,29 +766,36 @@ fn read_registered_install_location() -> Option<PathBuf> {
         if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(sub.as_ptr()), None, KEY_READ, &mut hkey).0 != 0 {
             return None;
         }
-        let mut buf = [0u16; 512];
-        let mut bytes = (buf.len() * 2) as u32;
+        let mut buf = vec![0u16; 1024];
         let mut ty = REG_SZ;
-        let status = RegQueryValueExW(
-            hkey,
-            PCWSTR(name.as_ptr()),
-            None,
-            Some(&raw mut ty),
-            Some(buf.as_mut_ptr().cast()),
-            Some(&raw mut bytes),
-        );
+        let result = loop {
+            let mut bytes = (buf.len() * 2) as u32;
+            let status = RegQueryValueExW(
+                hkey,
+                PCWSTR(name.as_ptr()),
+                None,
+                Some(&raw mut ty),
+                Some(buf.as_mut_ptr().cast()),
+                Some(&raw mut bytes),
+            );
+            if status == ERROR_MORE_DATA && bytes > (buf.len() * 2) as u32 {
+                buf.resize((bytes as usize).div_ceil(2) + 1, 0);
+                continue;
+            }
+            if status != ERROR_SUCCESS || bytes < 2 || (ty != REG_SZ && ty != REG_EXPAND_SZ) {
+                break None;
+            }
+            let u16_len = (bytes as usize) / 2;
+            let raw = String::from_utf16_lossy(&buf[..u16_len]);
+            let trimmed = raw.trim_end_matches('\0').trim();
+            break if trimmed.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(trimmed))
+            };
+        };
         let _ = RegCloseKey(hkey);
-        if status != ERROR_SUCCESS || bytes < 2 {
-            return None;
-        }
-        let u16_len = (bytes as usize / 2).saturating_sub(1);
-        let text = String::from_utf16_lossy(&buf[..u16_len]);
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(PathBuf::from(trimmed))
-        }
+        result
     }
 }
 
@@ -801,4 +931,25 @@ fn show_error(msg: &str) {
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_install_dir_safety() {
+        assert!(validate_install_dir(Path::new("")).is_err());
+        assert!(validate_install_dir(Path::new("relative\\Lumen")).is_err());
+        assert!(validate_install_dir(Path::new(r"C:\")).is_err());
+
+        let temp_dir = std::env::temp_dir().join(format!("lumen_setup_test_{}", std::process::id()));
+        assert!(validate_install_dir(&temp_dir).is_ok());
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn version_matches_cargo_package() {
+        assert_eq!(APP_VERSION, "0.3.2");
+    }
 }

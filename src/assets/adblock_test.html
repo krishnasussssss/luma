@@ -2,16 +2,18 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src https://ads.lumen-adtest.invalid; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
   <link rel="icon" type="image/png" href="/icon.png" />
   <title>Lumen Adblock Test</title>
   <style>
     :root {
+      color-scheme: light dark;
       --bg: #F5F5F7;
       --surface: #FFFFFF;
       --text: #1D1D1F;
-      --muted: #6E6E73;
-      --ok: #28C840;
-      --fail: #FF5F57;
+      --muted: #57575C;
+      --ok: #187A35;
+      --fail: #C62828;
       --border: rgba(0, 0, 0, 0.08);
     }
     @media (prefers-color-scheme: dark) {
@@ -19,9 +21,19 @@
         --bg: #1E1E1E;
         --surface: #2C2C2E;
         --text: #F5F5F7;
-        --muted: #98989D;
+        --muted: #A1A1A6;
+        --ok: #1E823C;
+        --fail: #C9302C;
         --border: rgba(255, 255, 255, 0.10);
       }
+    }
+    html[data-private="true"] {
+      color-scheme: dark;
+      --bg: #1A1D46;
+      --surface: #3B3B5E;
+      --text: #F4F0EB;
+      --muted: #D5B0B0;
+      --border: rgba(213, 176, 176, 0.22);
     }
     * { box-sizing: border-box; }
     body {
@@ -57,7 +69,7 @@
       padding: 3px 10px;
       border-radius: 999px;
       color: #fff;
-      background: var(--muted);
+      background: #5A5A62;
     }
     .badge.pass { background: var(--ok); }
     .badge.fail { background: var(--fail); }
@@ -97,21 +109,36 @@
       // 3. Document-start scriptlet check
       mark("r-scr", window.__lumenScriptletTest === "blocked", window.__lumenScriptletTest === "blocked" ? "PASS" : "FAIL");
 
-      // 2. Cosmetic hiding check (give MutationObserver a frame if head wasn't ready)
-      function checkCosmetic() {
-        var el = document.getElementById("cosmetic-probe");
-        var hidden = getComputedStyle(el).display === "none";
-        mark("r-cos", hidden, hidden ? "PASS (hidden)" : "FAIL (visible)");
+      // 2. Cosmetic hiding check (observe DOM/style until hidden or timeout)
+      var probe = document.getElementById("cosmetic-probe");
+      function isProbeHidden() {
+        return getComputedStyle(probe).display === "none";
       }
-      setTimeout(checkCosmetic, 60);
+      if (isProbeHidden()) {
+        mark("r-cos", true, "PASS (hidden)");
+      } else {
+        var settled = false;
+        var finishCos = function () {
+          if (settled) return;
+          settled = true;
+          observer.disconnect();
+          var hidden = isProbeHidden();
+          mark("r-cos", hidden, hidden ? "PASS (hidden)" : "FAIL (visible)");
+        };
+        var observer = new MutationObserver(function () {
+          if (isProbeHidden()) finishCos();
+        });
+        observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
+        setTimeout(finishCos, 500);
+      }
 
-      // 1. Network blocking check
+      // 1. Network blocking check (must receive 403 blocked response, not generic error)
       fetch("https://ads.lumen-adtest.invalid/banner.js")
         .then(function (res) {
           mark("r-net", res.status === 403, res.status === 403 ? "PASS (403 blocked)" : "FAIL (" + res.status + ")");
         })
         .catch(function () {
-          mark("r-net", true, "PASS (blocked)");
+          mark("r-net", false, "FAIL (not intercepted)");
         });
     })();
   </script>

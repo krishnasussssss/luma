@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub type DownloadId = u64;
+const MAX_DOWNLOAD_ITEMS: usize = 100;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -13,6 +14,7 @@ pub enum DownloadStatus {
     InProgress,
     Completed,
     Cancelled,
+    Failed,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -35,18 +37,26 @@ pub struct DownloadManager {
 impl DownloadManager {
     pub fn load(mut items: Vec<DownloadItem>) -> Self {
         items.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.id.cmp(&a.id)));
-        items.truncate(100);
+        items.truncate(MAX_DOWNLOAD_ITEMS);
         Self { items }
     }
 
     pub fn add_or_update(&mut self, item: DownloadItem) -> Option<DownloadItem> {
         if let Some(existing) = self.items.iter_mut().find(|d| d.id == item.id) {
             *existing = item.clone();
-            return Some(existing.clone());
+            return Some(item);
         }
         self.items.insert(0, item.clone());
-        if self.items.len() > 100 {
-            self.items.truncate(100);
+        while self.items.len() > MAX_DOWNLOAD_ITEMS {
+            if let Some(pos) = self
+                .items
+                .iter()
+                .rposition(|d| d.status != DownloadStatus::InProgress)
+            {
+                self.items.remove(pos);
+            } else {
+                break;
+            }
         }
         Some(item)
     }
@@ -67,7 +77,13 @@ impl DownloadManager {
 
     pub fn update_status(&mut self, id: DownloadId, status: DownloadStatus) -> Option<DownloadItem> {
         let item = self.items.iter_mut().find(|d| d.id == id)?;
+        if item.status == DownloadStatus::Completed && status != DownloadStatus::Completed {
+            return Some(item.clone());
+        }
         item.status = status;
+        if status == DownloadStatus::Completed && item.total_bytes > 0 {
+            item.received_bytes = item.total_bytes;
+        }
         Some(item.clone())
     }
 
@@ -109,10 +125,49 @@ pub fn default_download_dir() -> PathBuf {
 pub fn reveal_in_folder(path: &str) {
     #[cfg(target_os = "windows")]
     {
-        let _ = std::process::Command::new("explorer.exe")
-            .arg(format!("/select,{path}"))
+        use std::os::windows::process::CommandExt;
+        let windir = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let explorer = windir.join("explorer.exe");
+        let sanitized = path.replace('"', "");
+        let _ = std::process::Command::new(explorer)
+            .raw_arg(format!("/select,\"{sanitized}\""))
             .spawn();
     }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+    }
+}
+
+pub fn is_executable_or_script(filename: &str) -> bool {
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "exe"
+            | "msi"
+            | "msix"
+            | "bat"
+            | "cmd"
+            | "ps1"
+            | "vbs"
+            | "vbe"
+            | "scr"
+            | "lnk"
+            | "jar"
+            | "js"
+            | "jse"
+            | "com"
+            | "pif"
+            | "hta"
+            | "reg"
+            | "wsf"
+    )
 }
 
 pub fn media_kind_and_mime(filename: &str) -> (&'static str, &'static str, &'static str) {
@@ -122,74 +177,55 @@ pub fn media_kind_and_mime(filename: &str) -> (&'static str, &'static str, &'sta
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
 
-    let (kind, mime): (&'static str, &'static str) = match ext.as_str() {
-        "png" => ("image", "image/png"),
-        "jpg" | "jpeg" => ("image", "image/jpeg"),
-        "webp" => ("image", "image/webp"),
-        "gif" => ("image", "image/gif"),
-        "svg" => ("image", "image/svg+xml"),
-        "bmp" => ("image", "image/bmp"),
-        "ico" => ("image", "image/x-icon"),
-        "avif" => ("image", "image/avif"),
-        "mp4" | "m4v" => ("video", "video/mp4"),
-        "webm" => ("video", "video/webm"),
-        "mov" => ("video", "video/quicktime"),
-        "mkv" => ("video", "video/x-matroska"),
-        "ogv" => ("video", "video/ogg"),
-        "mp3" => ("audio", "audio/mpeg"),
-        "wav" => ("audio", "audio/wav"),
-        "flac" => ("audio", "audio/flac"),
-        "m4a" | "aac" => ("audio", "audio/mp4"),
-        "ogg" | "opus" => ("audio", "audio/ogg"),
-        "pdf" => ("pdf", "application/pdf"),
-        "zip" | "7z" | "rar" | "tar" | "gz" | "xz" | "crx" => ("archive", "application/zip"),
-        "exe" | "msi" => ("executable", "application/octet-stream"),
-        "txt" | "md" | "json" | "csv" | "log" | "rs" | "js" | "ts" | "html" | "css" | "xml" => {
-            ("document", "text/plain; charset=utf-8")
-        }
-        _ => ("file", "application/octet-stream"),
-    };
-
-    let ext_label = match ext.as_str() {
-        "png" => "PNG",
-        "jpg" | "jpeg" => "JPEG",
-        "webp" => "WEBP",
-        "gif" => "GIF",
-        "svg" => "SVG",
-        "bmp" => "BMP",
-        "ico" => "ICO",
-        "avif" => "AVIF",
-        "mp4" => "MP4",
-        "m4v" => "M4V",
-        "webm" => "WEBM",
-        "mov" => "MOV",
-        "mkv" => "MKV",
-        "ogv" => "OGV",
-        "mp3" => "MP3",
-        "wav" => "WAV",
-        "flac" => "FLAC",
-        "m4a" => "M4A",
-        "aac" => "AAC",
-        "ogg" => "OGG",
-        "opus" => "OPUS",
-        "pdf" => "PDF",
-        "zip" => "ZIP",
-        "7z" => "7Z",
-        "rar" => "RAR",
-        "tar" => "TAR",
-        "gz" => "GZ",
-        "crx" => "CRX",
-        "exe" => "EXE",
-        "msi" => "MSI",
-        "txt" => "TXT",
-        "md" => "MD",
-        "json" => "JSON",
-        "csv" => "CSV",
-        "html" => "HTML",
-        _ => "FILE",
-    };
-
-    (kind, mime, ext_label)
+    match ext.as_str() {
+        "png" => ("image", "image/png", "PNG"),
+        "jpg" | "jpeg" => ("image", "image/jpeg", "JPEG"),
+        "webp" => ("image", "image/webp", "WEBP"),
+        "gif" => ("image", "image/gif", "GIF"),
+        "svg" => ("image", "image/svg+xml", "SVG"),
+        "bmp" => ("image", "image/bmp", "BMP"),
+        "ico" => ("image", "image/x-icon", "ICO"),
+        "avif" => ("image", "image/avif", "AVIF"),
+        "mp4" => ("video", "video/mp4", "MP4"),
+        "m4v" => ("video", "video/mp4", "M4V"),
+        "webm" => ("video", "video/webm", "WEBM"),
+        "mov" => ("video", "video/quicktime", "MOV"),
+        "mkv" => ("video", "video/x-matroska", "MKV"),
+        "ogv" => ("video", "video/ogg", "OGV"),
+        "mp3" => ("audio", "audio/mpeg", "MP3"),
+        "wav" => ("audio", "audio/wav", "WAV"),
+        "flac" => ("audio", "audio/flac", "FLAC"),
+        "m4a" => ("audio", "audio/mp4", "M4A"),
+        "aac" => ("audio", "audio/aac", "AAC"),
+        "ogg" => ("audio", "audio/ogg", "OGG"),
+        "opus" => ("audio", "audio/ogg", "OPUS"),
+        "pdf" => ("pdf", "application/pdf", "PDF"),
+        "zip" => ("archive", "application/zip", "ZIP"),
+        "7z" => ("archive", "application/x-7z-compressed", "7Z"),
+        "rar" => ("archive", "application/vnd.rar", "RAR"),
+        "tar" => ("archive", "application/x-tar", "TAR"),
+        "gz" => ("archive", "application/gzip", "GZ"),
+        "xz" => ("archive", "application/x-xz", "XZ"),
+        "crx" => ("archive", "application/x-chrome-extension", "CRX"),
+        "exe" => ("executable", "application/octet-stream", "EXE"),
+        "msi" => ("executable", "application/octet-stream", "MSI"),
+        "msix" => ("executable", "application/octet-stream", "MSIX"),
+        "bat" => ("executable", "text/plain; charset=utf-8", "BAT"),
+        "cmd" => ("executable", "text/plain; charset=utf-8", "CMD"),
+        "ps1" => ("executable", "text/plain; charset=utf-8", "PS1"),
+        "txt" => ("document", "text/plain; charset=utf-8", "TXT"),
+        "md" => ("document", "text/plain; charset=utf-8", "MD"),
+        "json" => ("document", "application/json; charset=utf-8", "JSON"),
+        "csv" => ("document", "text/csv; charset=utf-8", "CSV"),
+        "log" => ("document", "text/plain; charset=utf-8", "LOG"),
+        "rs" => ("document", "text/plain; charset=utf-8", "RS"),
+        "js" => ("executable", "text/plain; charset=utf-8", "JS"),
+        "ts" => ("document", "text/plain; charset=utf-8", "TS"),
+        "html" => ("document", "text/html; charset=utf-8", "HTML"),
+        "css" => ("document", "text/css; charset=utf-8", "CSS"),
+        "xml" => ("document", "application/xml; charset=utf-8", "XML"),
+        _ => ("file", "application/octet-stream", "FILE"),
+    }
 }
 
 /// Extracts an embedded ID3v2 APIC cover image from an MP3 file if present.
@@ -201,7 +237,7 @@ pub fn extract_mp3_cover_data_url(path: &Path) -> Option<String> {
         return None;
     }
     let version = header[3];
-    if version < 3 || version > 4 {
+    if !(3..=4).contains(&version) {
         return None;
     }
     let tag_size = (((header[6] & 0x7F) as usize) << 21)
@@ -209,8 +245,9 @@ pub fn extract_mp3_cover_data_url(path: &Path) -> Option<String> {
         | (((header[8] & 0x7F) as usize) << 7)
         | ((header[9] & 0x7F) as usize);
     let capped = tag_size.min(8 * 1024 * 1024);
-    let mut body = vec![0u8; capped];
-    file.read_exact(&mut body).ok()?;
+    let mut body = Vec::new();
+    let mut limited = file.take(capped as u64);
+    limited.read_to_end(&mut body).ok()?;
 
     let mut pos = 0usize;
     while pos + 10 <= body.len() {
@@ -228,20 +265,17 @@ pub fn extract_mp3_cover_data_url(path: &Path) -> Option<String> {
                 as usize
         };
         pos += 10;
-        if fsize == 0 || pos + fsize > body.len() {
+        let Some(end_pos) = pos.checked_add(fsize) else {
+            break;
+        };
+        if fsize == 0 || end_pos > body.len() {
             break;
         }
         if frame_id == b"APIC" && fsize > 4 {
-            let frame = &body[pos..pos + fsize];
+            let frame = &body[pos..end_pos];
             let enc = frame[0];
             let rest = &frame[1..];
             let mime_end = rest.iter().position(|&b| b == 0)?;
-            let mime_raw = std::str::from_utf8(&rest[..mime_end]).unwrap_or("image/jpeg");
-            let mime = if mime_raw.starts_with("image/") {
-                mime_raw
-            } else {
-                "image/jpeg"
-            };
             let after_mime = &rest[mime_end + 1..];
             if after_mime.is_empty() {
                 return None;
@@ -262,15 +296,30 @@ pub fn extract_mp3_cover_data_url(path: &Path) -> Option<String> {
                 after_type.iter().position(|&b| b == 0)? + 1
             };
             let img_bytes = &after_type[desc_end..];
-            if !img_bytes.is_empty() && img_bytes.len() <= 6 * 1024 * 1024 {
-                let b64 = encode_base64(img_bytes);
-                return Some(format!("data:{mime};base64,{b64}"));
+            if img_bytes.is_empty() || img_bytes.len() > 6 * 1024 * 1024 {
+                return None;
             }
-            return None;
+            let safe_mime = detect_raster_image_mime(img_bytes)?;
+            let b64 = encode_base64(img_bytes);
+            return Some(format!("data:{safe_mime};base64,{b64}"));
         }
-        pos += fsize;
+        pos = end_pos;
     }
     None
+}
+
+fn detect_raster_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

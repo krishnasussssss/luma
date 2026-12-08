@@ -54,7 +54,7 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for chunk in bytes.chunks_exact(4) {
+    for chunk in bytes.as_chunks::<4>().0 {
         let a = val(chunk[0])?;
         let b = val(chunk[1])?;
         let c = if chunk[2] == b'=' { 0 } else { val(chunk[2])? };
@@ -132,6 +132,9 @@ pub fn known_resources() -> Vec<Resource> {
   else if (rawVal === 'null') val = null;
   else if (rawVal === 'undefined') val = undefined;
   else if (rawVal === 'noopFunc') val = function(){};
+  else if (rawVal === 'noopPromiseResolve') val = function(){ return Promise.resolve(); };
+  else if (rawVal === 'noopPromiseReject') val = function(){ return Promise.reject(); };
+  else if (rawVal === 'throwFunc') val = function(){ throw new Error(); };
   else if (rawVal === 'trueFunc') val = function(){ return true; };
   else if (rawVal === 'falseFunc') val = function(){ return false; };
   else if (rawVal === 'emptyArr') val = [];
@@ -140,14 +143,16 @@ pub fn known_resources() -> Vec<Resource> {
   else if (/^-?\d+(\.\d+)?$/.test(rawVal)) val = Number(rawVal);
   else val = rawVal;
 
+  const isFuncVal = typeof val === 'function';
   const parts = String(chain).split('.');
   let obj = window;
   for (let i = 0; i < parts.length - 1; i++) {
     const key = parts[i];
-    if (!obj[key] || typeof obj[key] !== 'object') obj[key] = {};
+    if (!obj[key] || (typeof obj[key] !== 'object' && typeof obj[key] !== 'function')) obj[key] = {};
     obj = obj[key];
   }
   const prop = parts[parts.length - 1];
+  if (!isFuncVal && typeof obj[prop] === 'function') return;
   try {
     Object.defineProperty(obj, prop, {
       configurable: true,
@@ -215,7 +220,8 @@ pub fn known_resources() -> Vec<Resource> {
             &["acs.js", "abort-current-inline-script.js", "abort-current-script"],
             r#"function lumenAbortCurrentScript(target, needle) {
   if (!target) return;
-  const re = needle ? new RegExp(needle.replace(/^\/|\/[a-z]*$/g, '')) : null;
+  const toRe = (s) => { if (!s) return null; try { const m = /^\/(.+)\/([dgimsuvy]*)$/.exec(s); return m ? new RegExp(m[1], m[2]) : new RegExp(s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')); } catch (_) { return /$^/; } };
+  const re = toRe(needle);
   const tag = '__lumenAcs_' + Math.random().toString(36).slice(2);
   const parts = String(target).split('.');
   let obj = window;
@@ -242,7 +248,8 @@ pub fn known_resources() -> Vec<Resource> {
             "no-setTimeout-if.js",
             &["nostif.js", "setTimeout-defuser.js", "no-setTimeout-if"],
             r#"function lumenNoSetTimeoutIf(needle, delayMatch) {
-  const re = needle ? new RegExp(needle.replace(/^\/|\/[a-z]*$/g, '')) : null;
+  const toRe = (s) => { if (!s) return null; try { const m = /^\/(.+)\/([dgimsuvy]*)$/.exec(s); return m ? new RegExp(m[1], m[2]) : new RegExp(s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')); } catch (_) { return /$^/; } };
+  const re = toRe(needle);
   const orig = window.setTimeout;
   window.setTimeout = function(fn, delay) {
     const src = typeof fn === 'function' ? fn.toString() : String(fn || '');
@@ -258,7 +265,8 @@ pub fn known_resources() -> Vec<Resource> {
             "no-setInterval-if.js",
             &["nosiif.js", "setInterval-defuser.js", "no-setInterval-if"],
             r#"function lumenNoSetIntervalIf(needle, delayMatch) {
-  const re = needle ? new RegExp(needle.replace(/^\/|\/[a-z]*$/g, '')) : null;
+  const toRe = (s) => { if (!s) return null; try { const m = /^\/(.+)\/([dgimsuvy]*)$/.exec(s); return m ? new RegExp(m[1], m[2]) : new RegExp(s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')); } catch (_) { return /$^/; } };
+  const re = toRe(needle);
   const orig = window.setInterval;
   window.setInterval = function(fn, delay) {
     const src = typeof fn === 'function' ? fn.toString() : String(fn || '');
@@ -274,11 +282,12 @@ pub fn known_resources() -> Vec<Resource> {
             "no-fetch-if.js",
             &["prevent-fetch.js", "no-fetch-if"],
             r#"function lumenNoFetchIf(needle) {
-  const re = needle ? new RegExp(needle.replace(/^\/|\/[a-z]*$/g, '')) : null;
+  const toRe = (s) => { if (!s) return null; try { const m = /^\/(.+)\/([dgimsuvy]*)$/.exec(s); return m ? new RegExp(m[1], m[2]) : new RegExp(s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')); } catch (_) { return /$^/; } };
+  const re = toRe(needle);
   const orig = window.fetch;
   if (!orig) return;
   window.fetch = function(input) {
-    const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+    const url = typeof input === 'string' ? input : (typeof URL !== 'undefined' && input instanceof URL ? input.href : (input && input.url ? input.url : ''));
     if (!re || re.test(url)) {
       return Promise.resolve(new Response('', { status: 200 }));
     }
@@ -290,18 +299,32 @@ pub fn known_resources() -> Vec<Resource> {
             "no-xhr-if.js",
             &["prevent-xhr.js", "no-xhr-if"],
             r#"function lumenNoXhrIf(needle) {
-  const re = needle ? new RegExp(needle.replace(/^\/|\/[a-z]*$/g, '')) : null;
+  if (!needle) return;
+  const toRe = (s) => { try { const m = /^\/(.+)\/([dgimsuvy]*)$/.exec(s); return m ? new RegExp(m[1], m[2]) : new RegExp(s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')); } catch (_) { return /$^/; } };
+  const re = toRe(needle);
+  const blockedXhrs = new WeakSet();
   const origOpen = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function(_method, url) {
-    this.__lumenBlocked = !re || re.test(String(url || ''));
+    if (re.test(String(url || ''))) blockedXhrs.add(this);
+    else blockedXhrs.delete(this);
     return origOpen.apply(this, arguments);
   };
   const origSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.send = function() {
-    if (this.__lumenBlocked) {
-      Object.defineProperty(this, 'readyState', { value: 4 });
-      Object.defineProperty(this, 'status', { value: 200 });
-      Object.defineProperty(this, 'responseText', { value: '' });
+    if (blockedXhrs.has(this)) {
+      const xhr = this;
+      Object.defineProperty(xhr, 'readyState', { configurable: true, get: () => 4 });
+      Object.defineProperty(xhr, 'status', { configurable: true, get: () => 200 });
+      Object.defineProperty(xhr, 'statusText', { configurable: true, get: () => 'OK' });
+      Object.defineProperty(xhr, 'responseText', { configurable: true, get: () => '' });
+      Object.defineProperty(xhr, 'response', { configurable: true, get: () => '' });
+      setTimeout(() => {
+        try {
+          xhr.dispatchEvent(new Event('readystatechange'));
+          xhr.dispatchEvent(new ProgressEvent('load'));
+          xhr.dispatchEvent(new ProgressEvent('loadend'));
+        } catch (_) {}
+      }, 0);
       return;
     }
     return origSend.apply(this, arguments);
@@ -347,7 +370,8 @@ pub fn known_resources() -> Vec<Resource> {
   if (!rawPaths || !window.fetch) return;
   const paths = String(rawPaths).split(/\s+/).filter(Boolean);
   const needles = rawNeedles ? String(rawNeedles).split(/\s+/).filter(Boolean) : [];
-  const urlRe = urlNeedle ? new RegExp(urlNeedle.replace(/^\/|\/[a-z]*$/g, '')) : null;
+  const toRe = (s) => { if (!s) return null; try { const m = /^\/(.+)\/([dgimsuvy]*)$/.exec(s); return m ? new RegExp(m[1], m[2]) : new RegExp(s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')); } catch (_) { return /$^/; } };
+  const urlRe = toRe(urlNeedle);
   const pruneObj = (obj) => {
     if (!obj || typeof obj !== 'object') return obj;
     for (const p of paths) {
@@ -366,6 +390,8 @@ pub fn known_resources() -> Vec<Resource> {
     const res = await origFetch.apply(this, arguments);
     const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
     if (urlRe && !urlRe.test(url)) return res;
+    const ct = (res.headers && res.headers.get && res.headers.get('content-type')) || '';
+    if (!ct.toLowerCase().includes('json')) return res;
     try {
       const text = await res.clone().text();
       if (needles.length > 0 && !needles.every(n => text.includes(n))) return res;
@@ -390,7 +416,8 @@ pub fn known_resources() -> Vec<Resource> {
             "window.open-defuser.js",
             &["nowoif.js", "no-window-open-if.js", "window.open-defuser"],
             r#"function lumenWindowOpenDefuser(needle) {
-  const re = needle ? new RegExp(needle.replace(/^\/|\/[a-z]*$/g, '')) : null;
+  const toRe = (s) => { if (!s) return null; try { const m = /^\/(.+)\/([dgimsuvy]*)$/.exec(s); return m ? new RegExp(m[1], m[2]) : new RegExp(s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')); } catch (_) { return /$^/; } };
+  const re = toRe(needle);
   const orig = window.open;
   window.open = function(url) {
     if (!re || re.test(String(url || ''))) return null;
@@ -405,7 +432,8 @@ pub fn known_resources() -> Vec<Resource> {
   if (!rawPaths) return;
   const paths = String(rawPaths).split(/\s+/).filter(Boolean);
   const needles = rawNeedles ? String(rawNeedles).split(/\s+/).filter(Boolean) : [];
-  const urlRe = urlNeedle ? new RegExp(urlNeedle.replace(/^\/|\/[a-z]*$/g, '')) : null;
+  const toRe = (s) => { if (!s) return null; try { const m = /^\/(.+)\/([dgimsuvy]*)$/.exec(s); return m ? new RegExp(m[1], m[2]) : new RegExp(s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')); } catch (_) { return /$^/; } };
+  const urlRe = toRe(urlNeedle);
   const pruneObj = (obj) => {
     if (!obj || typeof obj !== 'object') return obj;
     for (const p of paths) {
@@ -447,7 +475,8 @@ pub fn known_resources() -> Vec<Resource> {
             "nano-setTimeout-booster.js",
             &["nano-stb.js", "nano-stb", "nano-setTimeout-booster"],
             r#"function lumenNanoStb(needle, delayMatch, boost) {
-  const re = needle ? new RegExp(needle.replace(/^\/|\/[a-z]*$/g, '')) : null;
+  const toRe = (s) => { if (!s) return null; try { const m = /^\/(.+)\/([dgimsuvy]*)$/.exec(s); return m ? new RegExp(m[1], m[2]) : new RegExp(s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')); } catch (_) { return /$^/; } };
+  const re = toRe(needle);
   const orig = window.setTimeout;
   const factor = Number(boost) || 0.05;
   window.setTimeout = function(fn, delay) {

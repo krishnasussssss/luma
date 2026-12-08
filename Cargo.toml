@@ -1,6 +1,6 @@
 [package]
 name = "lumen"
-version = "0.1.0"
+version = "0.3.2"
 edition = "2024"
 rust-version = "1.92"
 description = "Lumen — A minimal, fast, macOS-style desktop browser built in Rust with tao and wry."
@@ -30,6 +30,7 @@ webview2-com = "0.39.1"
 windows-core = "0.62"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
@@ -43,15 +44,9 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6.5"
-objc2-foundation = "0.3.2"
-objc2-app-kit = "0.3.2"
-objc2-web-kit = "0.3.2"
-
 [profile.release]
 lto = "fat"
 codegen-units = 1
-opt-level = 3
+opt-level = "z"
 strip = true
 panic = "abort"

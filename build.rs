@@ -40,15 +40,16 @@ fn main() {
 }
 
 fn find_rc_exe() -> Option<PathBuf> {
-    if let Ok(output) = Command::new("where.exe").arg("rc.exe").output() {
-        if output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            if let Some(first) = stdout.lines().map(str::trim).find(|l| !l.is_empty()) {
-                let p = PathBuf::from(first);
-                if p.exists() {
-                    return Some(p);
-                }
-            }
+    if let Ok(output) = Command::new("where.exe").arg("rc.exe").output()
+        && output.status.success()
+        && let Some(first) = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+    {
+        let p = PathBuf::from(first);
+        if p.exists() {
+            return Some(p);
         }
     }
 

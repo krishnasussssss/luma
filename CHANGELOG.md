@@ -2,9 +2,17 @@
 
 All notable changes to **Lumen Browser** are documented in this file.
 
-## [Unreleased]
+## [v0.3.2] — 2026-12-08
+
+### Security & Stability
+- Hardened internal `http://lumen.localhost` / `lumen://localhost` API routes with strict host, `Origin`/`Referer`, and per-session `X-Lumen-Token` checks; opened downloaded executables/scripts safely in Windows Explorer rather than executing them.
+- Fixed browser single-instance IPC mutex, profile ID traversal validation + `.json.bak` corrupt registry backup, ephemeral incognito profile storage (`lumen_incog_<pid>_<id>`), and clean folder deletion on profile removal.
+- Fixed adblock list offline retry/backwards-clock handling, subdomain toggling, YouTube-scoped `googlevideo.com` allowances, safe scriptlet regex escaping, and self-test `.catch()` false pass.
+- Prevented Downloads Vault (`lumen://downloads`) media playback restarts during polling, paused polling when hidden, fixed invalid `reduce-motion` CSS, and enabled keyboard navigation for address-bar suggestions, tabs, download cards, and installer controls.
+- Fixed Windows installer COM initialization on GUI worker threads (`CoInitializeEx`), safe backup-and-swap updates, folder validation before closing running instances, uninstall cleanup, aligned version metadata (`0.3.1`), and Windows SDK (`rc.exe`) build documentation.
 
 ### Added
+- **In-App Auto-Updater (12:00 AM IST)**: Checks GitHub Releases once daily at 12:00 AM IST for newer builds and displays a bottom-right restart notification when an update is ready.
 - **Import Browser Data (`lumen://settings`)**: Added an **Import Data…** modal under *Tabs, Privacy & Data* to detect installed browser profiles (Google Chrome, Microsoft Edge, Brave, Opera, Opera GX, Vivaldi, Arc, Mozilla Firefox, LibreWolf, and Zen Browser) and import browsing history and bookmarks/New Tab favorites.
 - **Safe Locked-DB Copy & Bulk Upsert**: Copies locked browser SQLite databases (`History` / `places.sqlite`) to temporary files with RAII cleanup so imports succeed even while other browsers are open, and performs transactional upserts into Lumen's SQLite history.
 

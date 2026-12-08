@@ -136,9 +136,11 @@
       transition: background-color 100ms ease, transform 120ms var(--spring);
     }
 
-    .menu-item:hover:not(:disabled) {
+    .menu-item:hover:not(:disabled),
+    .menu-item:focus-visible:not(:disabled) {
       background: var(--accent);
       color: #FFFFFF;
+      outline: none;
     }
 
     .menu-item:active:not(:disabled) {
@@ -178,22 +180,20 @@
 
     #ctx-menu,
     #shield-panel,
-    #downloads-panel,
     #find-bar,
-    #perm-prompt {
+    #perm-prompt,
+    #update-toast {
       backdrop-filter: blur(22px) saturate(1.2);
       -webkit-backdrop-filter: blur(22px) saturate(1.2);
     }
 
     #suggestions::-webkit-scrollbar,
-    #shield-panel::-webkit-scrollbar,
-    #downloads-panel::-webkit-scrollbar {
+    #shield-panel::-webkit-scrollbar {
       width: 6px;
     }
 
     #suggestions::-webkit-scrollbar-thumb,
-    #shield-panel::-webkit-scrollbar-thumb,
-    #downloads-panel::-webkit-scrollbar-thumb {
+    #shield-panel::-webkit-scrollbar-thumb {
       background: var(--surface-subtle);
       border-radius: 999px;
     }
@@ -220,7 +220,8 @@
       transition: background-color 100ms ease, transform 120ms var(--spring);
     }
 
-    .sug-row:hover {
+    .sug-row:hover,
+    .sug-row.selected {
       background: var(--surface-subtle);
     }
 
@@ -405,90 +406,6 @@
       display: block;
     }
 
-    /* Downloads drawer */
-    #downloads-panel {
-      position: fixed;
-      top: 8px;
-      right: 12px;
-      width: 320px;
-      max-height: 380px;
-      overflow-y: auto;
-      padding: 12px;
-      border-radius: 12px;
-      background: var(--panel);
-      box-shadow: var(--shadow-panel);
-      opacity: 0;
-      transform: translateY(-6px) scale(0.98);
-      pointer-events: none;
-      transition: opacity 160ms var(--spring), transform 180ms var(--spring);
-      z-index: 21;
-    }
-
-    #downloads-panel.open {
-      opacity: 1;
-      transform: translateY(0) scale(1);
-      pointer-events: auto;
-    }
-
-    .dl-item {
-      padding: 8px 0;
-      border-top: 1px solid var(--separator);
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
-    }
-
-    .dl-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-
-    .dl-name {
-      font-size: 12px;
-      font-weight: 500;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .dl-meta {
-      font-size: 11px;
-      color: var(--muted);
-    }
-
-    .dl-bar {
-      width: 100%;
-      height: 4px;
-      border-radius: 999px;
-      background: var(--surface-subtle);
-      overflow: hidden;
-    }
-
-    .dl-fill {
-      height: 100%;
-      background: var(--accent);
-      transform-origin: left center;
-      transition: transform 120ms linear;
-    }
-
-    .dl-actions {
-      display: flex;
-      gap: 6px;
-    }
-
-    .dl-mini-btn {
-      border: none;
-      border-radius: 6px;
-      background: var(--surface-subtle);
-      color: var(--text);
-      font-family: inherit;
-      font-size: 11px;
-      padding: 3px 8px;
-      cursor: pointer;
-    }
-
     /* Find bar */
     #find-bar {
       position: fixed;
@@ -564,6 +481,58 @@
     .perm-text {
       font-size: 12.5px;
       line-height: 1.4;
+    }
+
+    /* Update available notification (bottom-right) */
+    #update-toast {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      width: 328px;
+      padding: 12px 14px;
+      border-radius: 13px;
+      background: var(--panel);
+      box-shadow: var(--shadow-panel);
+      display: none;
+      flex-direction: column;
+      gap: 9px;
+      z-index: 24;
+      transform: translateY(10px) scale(0.98);
+      opacity: 0;
+      transition: transform 180ms var(--spring), opacity 160ms var(--spring);
+    }
+
+    #update-toast.open {
+      display: flex;
+      transform: translateY(0) scale(1);
+      opacity: 1;
+    }
+
+    .upd-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .upd-title {
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+
+    .upd-ver {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--accent);
+      background: rgba(0, 122, 255, 0.14);
+      padding: 2px 7px;
+      border-radius: 999px;
+    }
+
+    .upd-sub {
+      font-size: 11.5px;
+      color: var(--muted);
+      line-height: 1.35;
     }
 
     #sp-custom-rules {
@@ -1022,9 +991,15 @@
     .hud-bar.over { background: #FF5F57; }
 
     html.reduce-motion *,
+    html.reduce-motion *::before,
+    html.reduce-motion *::after {
+      transition-duration: 0.01ms !important;
+      animation-duration: 0.01ms !important;
+    }
     @media (prefers-reduced-motion: reduce) {
-      * {
+      *, *::before, *::after {
         transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
       }
     }
   </style>
@@ -1070,7 +1045,7 @@
     </div>
 
     <div class="sp-custom-wrap" id="sp-custom-wrap">
-      <textarea id="sp-custom-rules" spellcheck="false" placeholder="! Add custom rules (untrusted permissions)"></textarea>
+      <textarea id="sp-custom-rules" aria-label="Custom ad-block filter rules" spellcheck="false" placeholder="! Add custom rules (untrusted permissions)"></textarea>
       <div class="sp-actions">
         <button class="sp-btn primary" id="sp-save-rules">Save &amp; Rebuild</button>
       </div>
@@ -1080,19 +1055,11 @@
     <div class="sp-licenses" id="sp-licenses"></div>
   </section>
 
-  <section id="downloads-panel" aria-label="Downloads">
-    <div class="sp-head">
-      <span class="sp-title">Downloads</span>
-      <span class="sp-stat" id="dl-count">0 items</span>
-    </div>
-    <div id="dl-list"></div>
-  </section>
-
   <div id="find-bar" role="search" aria-label="Find in page">
-    <input id="find-input" type="text" placeholder="Find in page…" spellcheck="false" />
-    <button class="find-btn" id="find-prev" title="Previous (Shift+Enter)">↑</button>
-    <button class="find-btn" id="find-next" title="Next (Enter)">↓</button>
-    <button class="find-btn" id="find-close" title="Close (Esc)">×</button>
+    <input id="find-input" type="text" placeholder="Find in page…" aria-label="Find in page" spellcheck="false" />
+    <button class="find-btn" id="find-prev" title="Previous (Shift+Enter)" aria-label="Previous match">↑</button>
+    <button class="find-btn" id="find-next" title="Next (Enter)" aria-label="Next match">↓</button>
+    <button class="find-btn" id="find-close" title="Close (Esc)" aria-label="Close find bar">×</button>
   </div>
 
   <div id="perm-prompt" role="alertdialog" aria-label="Permission request">
@@ -1103,10 +1070,10 @@
     </div>
   </div>
 
-  <div id="frame-hud" aria-live="polite">
+  <div id="frame-hud">
     <div class="hud-head">
       <span class="hud-title">Frame Timing (16.7ms · 60fps)</span>
-      <button class="hud-close" id="hud-close" title="Close (Ctrl+Shift+F)">×</button>
+      <button class="hud-close" id="hud-close" title="Close (Ctrl+Shift+F)" aria-label="Close frame timing HUD">×</button>
     </div>
     <div class="hud-grid">
       <span class="hud-k">Rate</span><span class="hud-v" id="hud-fps">—</span>
@@ -1144,6 +1111,18 @@
     </div>
   </div>
 
+  <aside id="update-toast" role="status" aria-live="polite">
+    <div class="upd-head">
+      <span class="upd-title">Lumen Update Ready</span>
+      <span class="upd-ver" id="upd-ver">v0.3.2</span>
+    </div>
+    <div class="upd-sub">Restart the browser to update to the latest build.</div>
+    <div class="sp-actions">
+      <button class="sp-btn" id="upd-later" type="button">Later</button>
+      <button class="sp-btn primary" id="upd-restart" type="button">Restart</button>
+    </div>
+  </aside>
+
   <script>
     (function () {
       const backdrop = document.getElementById("backdrop");
@@ -1171,9 +1150,6 @@
       const hudMax = document.getElementById("hud-max");
       const hudBudget = document.getElementById("hud-budget");
       const hudBars = document.getElementById("hud-bars");
-      const downloadsPanel = document.getElementById("downloads-panel");
-      const dlCount = document.getElementById("dl-count");
-      const dlList = document.getElementById("dl-list");
       const findBar = document.getElementById("find-bar");
       const findInput = document.getElementById("find-input");
       const permPrompt = document.getElementById("perm-prompt");
@@ -1192,10 +1168,17 @@
       const ptOrb = document.getElementById("pt-orb");
       const ptSwatch = document.getElementById("pt-swatch");
       const ptLabel = document.getElementById("pt-label");
+      const updateToast = document.getElementById("update-toast");
+      const updVer = document.getElementById("upd-ver");
+      const updLater = document.getElementById("upd-later");
+      const updRestart = document.getElementById("upd-restart");
 
       let currentShield = null;
       let currentPerm = null;
       let customDirty = false;
+      let lastMenuFp = "";
+      let lastSugFp = "";
+      let selectedSugIdx = -1;
       let wasFindOpen = false;
       let pwData = null;
       let pwCards = [];
@@ -1250,21 +1233,25 @@
 
       document.getElementById("perm-deny").addEventListener("click", () => {
         if (!currentPerm) return;
+        const p = currentPerm;
+        currentPerm = null;
         send({
           type: "respond_permission",
-          req_id: currentPerm.reqId,
-          host: currentPerm.host,
-          kind: currentPerm.kind,
+          req_id: p.reqId,
+          host: p.host,
+          kind: p.kind,
           allow: false
         });
       });
       document.getElementById("perm-allow").addEventListener("click", () => {
         if (!currentPerm) return;
+        const p = currentPerm;
+        currentPerm = null;
         send({
           type: "respond_permission",
-          req_id: currentPerm.reqId,
-          host: currentPerm.host,
-          kind: currentPerm.kind,
+          req_id: p.reqId,
+          host: p.host,
+          kind: p.kind,
           allow: true
         });
       });
@@ -1317,6 +1304,7 @@
       function addMenuItem(label, enabled, action) {
         const btn = document.createElement("button");
         btn.className = "menu-item";
+        btn.setAttribute("role", "menuitem");
         btn.disabled = !enabled;
         btn.textContent = label;
         btn.addEventListener("click", () => {
@@ -1327,11 +1315,18 @@
       }
 
       function renderContextMenu(menu) {
-        menuEl.replaceChildren();
         if (!menu) {
+          lastMenuFp = "";
+          menuEl.replaceChildren();
           menuEl.classList.remove("open");
           return;
         }
+        const fp = `${menu.tabId}:${menu.x}:${menu.y}:${menu.isPinned ? 1 : 0}:${menu.canReopenClosed ? 1 : 0}:${menu.canCloseOthers ? 1 : 0}`;
+        if (fp === lastMenuFp && menuEl.classList.contains("open")) {
+          return;
+        }
+        lastMenuFp = fp;
+        menuEl.replaceChildren();
         const x = Math.max(8, Math.min(window.innerWidth - 212, menu.x));
         const y = Math.max(6, Math.min(window.innerHeight - 210, menu.y - 48));
         menuEl.style.transform = `translate3d(${x}px, ${y}px, 0) scale(1)`;
@@ -1350,15 +1345,41 @@
         menuEl.classList.add("open");
       }
 
+      function applySuggestionHighlight() {
+        const rows = suggestions.querySelectorAll(".sug-row");
+        rows.forEach((row, i) => {
+          const sel = i === selectedSugIdx;
+          row.classList.toggle("selected", sel);
+          row.setAttribute("aria-selected", sel ? "true" : "false");
+        });
+      }
+
+      window.__lumenSelectSuggestion = function (idx) {
+        selectedSugIdx = typeof idx === "number" ? idx : -1;
+        applySuggestionHighlight();
+      };
+
       function renderSuggestions(items) {
-        suggestions.replaceChildren();
         if (!items || items.length === 0) {
+          lastSugFp = "";
+          selectedSugIdx = -1;
+          suggestions.replaceChildren();
           suggestions.classList.remove("open");
           return;
         }
-        items.forEach((item) => {
+        const fp = JSON.stringify(items);
+        if (fp === lastSugFp && suggestions.classList.contains("open")) {
+          return;
+        }
+        lastSugFp = fp;
+        selectedSugIdx = -1;
+        suggestions.replaceChildren();
+        items.forEach((item, idx) => {
           const btn = document.createElement("button");
           btn.className = "sug-row";
+          btn.id = `sug-opt-${idx}`;
+          btn.setAttribute("role", "option");
+          btn.setAttribute("aria-selected", "false");
 
           const badge = document.createElement("span");
           badge.className = "sug-badge";
@@ -1379,6 +1400,7 @@
           btn.appendChild(txt);
 
           btn.addEventListener("mousedown", (e) => {
+            if (e.button !== 0) return;
             e.preventDefault();
             if (item.tabId !== null && item.tabId !== undefined) {
               send({ type: "select_tab", id: item.tabId });
@@ -1397,7 +1419,6 @@
         currentShield = panel;
         if (!panel) {
           shieldPanel.classList.remove("open");
-          customDirty = false;
           return;
         }
         shieldPanel.classList.add("open");
@@ -1479,81 +1500,6 @@
         hudBars.replaceChildren(frag);
       }
 
-      function formatBytes(n) {
-        if (!n || n < 0) return "0 B";
-        if (n < 1024) return `${n} B`;
-        if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
-        return `${(n / 1048576).toFixed(1)} MB`;
-      }
-
-      function renderDownloads(items) {
-        if (!items) {
-          downloadsPanel.classList.remove("open");
-          return;
-        }
-        downloadsPanel.classList.add("open");
-        dlCount.textContent = `${items.length} item${items.length === 1 ? "" : "s"}`;
-        dlList.replaceChildren();
-        if (items.length === 0) {
-          const empty = document.createElement("div");
-          empty.className = "sp-sub";
-          empty.textContent = "No downloads in this session.";
-          dlList.appendChild(empty);
-          return;
-        }
-        items.forEach((d) => {
-          const row = document.createElement("div");
-          row.className = "dl-item";
-
-          const top = document.createElement("div");
-          top.className = "dl-top";
-          const name = document.createElement("span");
-          name.className = "dl-name";
-          name.textContent = d.filename || "download";
-          const meta = document.createElement("span");
-          meta.className = "dl-meta";
-          if (d.status === "in_progress") {
-            meta.textContent = d.totalBytes > 0
-              ? `${formatBytes(d.receivedBytes)} / ${formatBytes(d.totalBytes)}`
-              : formatBytes(d.receivedBytes);
-          } else {
-            meta.textContent = d.status;
-          }
-          top.appendChild(name);
-          top.appendChild(meta);
-          row.appendChild(top);
-
-          if (d.status === "in_progress") {
-            const bar = document.createElement("div");
-            bar.className = "dl-bar";
-            const fill = document.createElement("div");
-            fill.className = "dl-fill";
-            const ratio = d.totalBytes > 0 ? Math.max(0.05, Math.min(1, d.receivedBytes / d.totalBytes)) : 0.35;
-            fill.style.transform = `scaleX(${ratio.toFixed(3)})`;
-            bar.appendChild(fill);
-            row.appendChild(bar);
-          }
-
-          const actions = document.createElement("div");
-          actions.className = "dl-actions";
-          if (d.status === "in_progress") {
-            const cancelBtn = document.createElement("button");
-            cancelBtn.className = "dl-mini-btn";
-            cancelBtn.textContent = "Cancel";
-            cancelBtn.addEventListener("click", () => send({ type: "cancel_download", id: d.id }));
-            actions.appendChild(cancelBtn);
-          } else if (d.status === "completed" && d.path) {
-            const showBtn = document.createElement("button");
-            showBtn.className = "dl-mini-btn";
-            showBtn.textContent = "Show in Folder";
-            showBtn.addEventListener("click", () => send({ type: "reveal_download", path: d.path }));
-            actions.appendChild(showBtn);
-          }
-          row.appendChild(actions);
-          dlList.appendChild(row);
-        });
-      }
-
       function renderFindBar(fb) {
         const open = Boolean(fb && fb.visible);
         findBar.classList.toggle("open", open);
@@ -1574,6 +1520,18 @@
         }
         permText.textContent = `${perm.host || "This site"} wants to use your ${perm.kind}.`;
         permPrompt.classList.add("open");
+      }
+
+      updLater.addEventListener("click", () => send({ type: "dismiss_update_banner" }));
+      updRestart.addEventListener("click", () => send({ type: "restart_to_update" }));
+
+      function renderUpdateToast(upd) {
+        if (!upd || !upd.version) {
+          updateToast.classList.remove("open");
+          return;
+        }
+        updVer.textContent = upd.version;
+        updateToast.classList.add("open");
       }
 
       function pwMaxCardIdx() {
@@ -1719,11 +1677,33 @@
       }, { passive: false });
 
       window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          if (currentPerm) {
+            e.preventDefault();
+            const p = currentPerm;
+            currentPerm = null;
+            send({
+              type: "respond_permission",
+              req_id: p.reqId,
+              host: p.host,
+              kind: p.kind,
+              allow: false
+            });
+            return;
+          }
+          if (menuEl.classList.contains("open") || shieldPanel.classList.contains("open")) {
+            e.preventDefault();
+            send({ type: "dismiss_overlay" });
+            return;
+          }
+        }
         if (!profileWheel.classList.contains("open")) return;
-        if (document.activeElement === pwNewName) {
+        if (pwCreateForm.contains(document.activeElement)) {
           if (e.key === "Escape") {
             pwCreateForm.classList.remove("open");
-            pwNewName.blur();
+            if (document.activeElement && typeof document.activeElement.blur === "function") {
+              document.activeElement.blur();
+            }
           }
           return;
         }
@@ -1786,7 +1766,7 @@
           }
           return;
         }
-        const fp = pw.profiles.map((p) => `${p.id}:${p.name}:${p.colorA}:${p.colorB}:${p.openTabs}:${p.isActive ? 1 : 0}`).join("|");
+        const fp = pw.profiles.map((p) => `${p.id}:${p.name}:${p.isIncognito ? 1 : 0}:${p.colorA}:${p.colorB}:${p.openTabs}:${p.isActive ? 1 : 0}`).join("|");
         pwData = pw;
         pwHint.textContent = "Click any profile card or dock pill to switch · Drag, scroll or use ← →";
 
@@ -1823,9 +1803,11 @@
               del.type = "button";
               del.className = "pw-del-btn";
               del.title = "Delete profile";
+              del.setAttribute("aria-label", `Delete profile ${p.name}`);
               del.textContent = "×";
               del.addEventListener("click", (e) => {
                 e.stopPropagation();
+                if (!window.confirm(`Delete profile "${p.name}" and its local data?`)) return;
                 send({ type: "delete_profile", id: p.id });
               });
               topRight.appendChild(del);
@@ -1973,7 +1955,6 @@
         const hasModal =
           Boolean(state.contextMenu) ||
           Boolean(state.shieldPanel) ||
-          Boolean(state.downloadsPanel) ||
           Boolean(state.permissionPrompt) ||
           Boolean(state.profileWheel) ||
           (state.suggestions && state.suggestions.length > 0);
@@ -1982,11 +1963,11 @@
         renderContextMenu(state.contextMenu);
         renderSuggestions(state.suggestions);
         renderShieldPanel(state.shieldPanel);
-        renderDownloads(state.downloadsPanel);
         renderFindBar(state.findBar);
         renderPermPrompt(state.permissionPrompt);
         renderProfileWheel(state.profileWheel);
         renderProfileTransition(state.profileTransition);
+        renderUpdateToast(state.updateBanner);
         renderFrameHud(state.frameStats);
       };
 

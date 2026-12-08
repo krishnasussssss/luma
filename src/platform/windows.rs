@@ -16,17 +16,17 @@ use std::sync::{Arc, Mutex, RwLock};
 use tao::platform::windows::WindowExtWindows;
 use tao::window::{Theme, Window};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
+    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
     COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
     COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
     COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
     COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
+    COREWEBVIEW2_PHYSICAL_KEY_STATUS,
     COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
-    COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
-    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
-    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE, COREWEBVIEW2_WEB_ERROR_STATUS,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED, COREWEBVIEW2_WEB_ERROR_STATUS,
     COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_CSP_VIOLATION_REPORT,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
@@ -102,11 +102,22 @@ pub struct WindowsBackend {
     cursor_blur_enabled: Arc<AtomicBool>,
 }
 
+fn random_download_seed() -> u64 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = RandomState::new().build_hasher();
+    h.write_u32(std::process::id());
+    // 51-bit positive seed above SQLite row IDs and well within JS MAX_SAFE_INTEGER.
+    (h.finish() & ((1u64 << 50) - 1)).saturating_add(1_000_000_000)
+}
+
 impl WindowsBackend {
+    // WebView2 COM handles in the maps are only ever accessed on the UI thread.
+    #[allow(clippy::arc_with_non_send_sync)]
     pub fn new() -> Self {
         Self {
             downloads: Arc::new(Mutex::new(HashMap::new())),
-            next_download_id: Arc::new(AtomicU64::new(1_000_000_000)),
+            next_download_id: Arc::new(AtomicU64::new(random_download_seed())),
             pending_permissions: Arc::new(Mutex::new(HashMap::new())),
             next_perm_id: Arc::new(AtomicU64::new(1)),
             cursor_blur_enabled: Arc::new(AtomicBool::new(true)),
@@ -251,13 +262,12 @@ impl PlatformBackend for WindowsBackend {
     }
 
     fn cancel_download(&self, id: DownloadId) {
-        if let Ok(guard) = self.downloads.lock() {
-            if let Some(op) = guard.get(&id) {
+        if let Ok(guard) = self.downloads.lock()
+            && let Some(op) = guard.get(&id) {
                 unsafe {
                     let _ = op.Cancel();
                 }
             }
-        }
     }
 
     fn resolve_permission(&self, req_id: u64, allow: bool) {
@@ -378,6 +388,11 @@ impl PlatformBackend for WindowsBackend {
                     return Ok(());
                 }
 
+                let mut phys = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                if args.PhysicalKeyStatus(&mut phys).is_ok() && phys.WasKeyDown.as_bool() {
+                    return Ok(());
+                }
+
                 let mut vk: u32 = 0;
                 args.VirtualKey(&mut vk)?;
 
@@ -488,14 +503,14 @@ impl PlatformBackend for WindowsBackend {
                             fav_cb_inner(None);
                             return Ok(());
                         }
-                        if let Some(stream) = stream {
-                            let bytes = read_istream_bytes(&stream, 256 * 1024);
-                            if !bytes.is_empty() {
+                        if let Some(stream) = stream
+                            && let Some(bytes) = read_istream_bytes_exact(&stream, 256 * 1024)
+                                && !bytes.is_empty()
+                            {
                                 let encoded = encode_base64(&bytes);
                                 fav_cb_inner(Some(format!("data:image/png;base64,{encoded}")));
                                 return Ok(());
                             }
-                        }
                         fav_cb_inner(None);
                         Ok(())
                     },
@@ -552,6 +567,10 @@ impl PlatformBackend for WindowsBackend {
                         return Ok(());
                     }
 
+                    if !is_allowed_link_scheme(&link_uri) {
+                        return Ok(());
+                    }
+
                     let item = env9.CreateContextMenuItem(
                         w!("Open link in new tab"),
                         None,
@@ -584,15 +603,29 @@ impl PlatformBackend for WindowsBackend {
                     return Ok(());
                 };
                 unsafe {
-                    let mut uri_pwstr = PWSTR::null();
+                let mut uri_pwstr = PWSTR::null();
                     args.Uri(&mut uri_pwstr)?;
                     let uri = take_pwstr(uri_pwstr);
                     let mut is_user = BOOL::from(false);
                     args.IsUserInitiated(&mut is_user)?;
-                    args.SetHandled(true)?;
                     if !is_user.as_bool() && block_popups.load(Ordering::Relaxed) {
+                        args.SetHandled(true)?;
                         popup_cb();
-                    } else if !uri.is_empty() {
+                        return Ok(());
+                    }
+                    let is_sized_popup = args.WindowFeatures().ok().is_some_and(|wf| {
+                        let mut hp = BOOL::from(false);
+                        let mut hs = BOOL::from(false);
+                        let _ = wf.HasPosition(&mut hp);
+                        let _ = wf.HasSize(&mut hs);
+                        hp.as_bool() || hs.as_bool()
+                    });
+                    if is_sized_popup {
+                        // Let user-triggered sized popups (OAuth/payments) open natively with window.opener intact.
+                        return Ok(());
+                    }
+                    args.SetHandled(true)?;
+                    if !uri.is_empty() && is_allowed_link_scheme(&uri) {
                         new_tab_win(uri);
                     }
                 }
@@ -613,7 +646,11 @@ impl PlatformBackend for WindowsBackend {
                 };
                 unsafe {
                     let op = args.DownloadOperation()?;
-                    let mut uri_pwstr = PWSTR::null();
+                    let mut canceled = BOOL::from(false);
+                    if args.Cancel(&mut canceled).is_ok() && canceled.as_bool() {
+                        return Ok(());
+                    }
+                let mut uri_pwstr = PWSTR::null();
                     op.Uri(&mut uri_pwstr)?;
                     let url = take_pwstr(uri_pwstr);
 
@@ -628,8 +665,12 @@ impl PlatformBackend for WindowsBackend {
 
                     let dest_path = unique_download_path(&file_name);
                     let dest_str = dest_path.to_string_lossy().to_string();
-                    let _ = args.SetResultFilePath(&HSTRING::from(dest_str.clone()));
-                    let _ = args.SetHandled(true);
+                    let final_path = if args.SetResultFilePath(&HSTRING::from(dest_str.clone())).is_ok() {
+                        let _ = args.SetHandled(true);
+                        dest_str
+                    } else {
+                        orig_path
+                    };
 
                     let mut total: i64 = -1;
                     let _ = op.TotalBytesToReceive(&mut total);
@@ -643,7 +684,7 @@ impl PlatformBackend for WindowsBackend {
                         id,
                         filename: file_name,
                         url,
-                        path: dest_str,
+                        path: final_path,
                         received_bytes: 0,
                         total_bytes: total,
                         status: DownloadStatus::InProgress,
@@ -679,7 +720,13 @@ impl PlatformBackend for WindowsBackend {
                                 let mapped = if st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
                                     Some(DownloadStatus::Completed)
                                 } else if st == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
-                                    Some(DownloadStatus::Cancelled)
+                                    let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON(0);
+                                    let _ = op_state.InterruptReason(&mut reason);
+                                    if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED {
+                                        Some(DownloadStatus::Cancelled)
+                                    } else {
+                                        Some(DownloadStatus::Failed)
+                                    }
                                 } else {
                                     None
                                 };
@@ -717,14 +764,14 @@ impl PlatformBackend for WindowsBackend {
                     let Some(kind_str) = map_permission_kind(kind) else {
                         return Ok(());
                     };
-                    let mut uri_pwstr = PWSTR::null();
+                let mut uri_pwstr = PWSTR::null();
                     args.Uri(&mut uri_pwstr)?;
                     let uri = take_pwstr(uri_pwstr);
-                    let host = host_from_url(&uri);
-                    if host.is_empty() {
+                    let origin = origin_from_url(&uri);
+                    if origin.is_empty() {
                         return Ok(());
                     }
-                    if let Some(saved) = storage_perm.get_permission(&host, kind_str) {
+                    if let Some(saved) = storage_perm.get_permission(&origin, kind_str) {
                         args.SetState(if saved {
                             COREWEBVIEW2_PERMISSION_STATE_ALLOW
                         } else {
@@ -739,7 +786,7 @@ impl PlatformBackend for WindowsBackend {
                     }
                     perm_cb(PermissionPromptRequest {
                         req_id,
-                        host,
+                        host: origin,
                         kind: kind_str.to_string(),
                     });
                 }
@@ -762,6 +809,10 @@ impl PlatformBackend for WindowsBackend {
                 let Some(args) = args else {
                     return Ok(());
                 };
+                let mut canceled = BOOL::from(false);
+                if unsafe { args.Cancel(&mut canceled) }.is_ok() && canceled.as_bool() {
+                    return Ok(());
+                }
                 let mut uri_pwstr = PWSTR::null();
                 if unsafe { args.Uri(&mut uri_pwstr) }.is_ok() {
                     let uri = take_pwstr(uri_pwstr);
@@ -826,17 +877,15 @@ impl PlatformBackend for WindowsBackend {
                     let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
                     if unsafe { args.ProcessFailedKind(&mut kind) }.is_ok() {
                         let label = if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
-                            "Browser process exited"
-                        } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE {
-                            "Page became unresponsive"
-                        } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED {
-                            "Subframe crashed"
+                            Some("Browser process exited")
                         } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
-                            "Page renderer crashed"
+                            Some("Page renderer crashed")
                         } else {
-                            "Web process failed"
+                            None
                         };
-                        fail_cb(label.to_string());
+                        if let Some(msg) = label {
+                            fail_cb(msg.to_string());
+                        }
                     }
                     Ok(())
                 }));
@@ -871,7 +920,7 @@ impl PlatformBackend for WindowsBackend {
                         return Ok(());
                     };
                     let request = unsafe { args.Request() }?;
-                    let mut uri_pwstr = PWSTR::null();
+                let mut uri_pwstr = PWSTR::null();
                     unsafe { request.Uri(&mut uri_pwstr) }?;
                     let url = take_pwstr(uri_pwstr);
 
@@ -888,7 +937,7 @@ impl PlatformBackend for WindowsBackend {
 
                     let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
                     let _ = unsafe { args.ResourceContext(&mut ctx) };
-                    let req_type = map_resource_context(ctx);
+                    let mut req_type = map_resource_context(ctx);
 
                     let mut method_pwstr = PWSTR::null();
                     let method = if unsafe { request.Method(&mut method_pwstr) }.is_ok() {
@@ -907,6 +956,11 @@ impl PlatformBackend for WindowsBackend {
                         .read()
                         .map(|s| s.clone())
                         .unwrap_or_default();
+                    if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
+                        && (main_url.is_empty() || main_url == url)
+                    {
+                        req_type = "main_frame";
+                    }
                     let source_url = referer
                         .filter(|r| !r.is_empty())
                         .unwrap_or_else(|| {
@@ -942,9 +996,6 @@ impl PlatformBackend for WindowsBackend {
                     ) {
                         NetworkDecision::Allow => {}
                         NetworkDecision::Block => {
-                            if youtube::is_youtube_host(&page_host) {
-                                eprintln!("[Lumen YT] Layer 1 (Network): blocked {url}");
-                            }
                             let response = unsafe {
                                 env.CreateWebResourceResponse(
                                     None,
@@ -957,17 +1008,15 @@ impl PlatformBackend for WindowsBackend {
                             blocked_cb();
                         }
                         NetworkDecision::Redirect { data_url } => {
-                            if youtube::is_youtube_host(&page_host) {
-                                eprintln!("[Lumen YT] Layer 1 (Network): redirected {url}");
-                            }
                             if let Some((mime, bytes)) = parse_base64_data_url(&data_url) {
+                                let clean_mime = mime.replace(['\r', '\n'], "");
                                 let stream = if bytes.is_empty() {
                                     None
                                 } else {
                                     unsafe { SHCreateMemStream(Some(&bytes)) }
                                 };
                                 let headers = HSTRING::from(format!(
-                                    "Content-Type: {mime}\r\nAccess-Control-Allow-Origin: *"
+                                    "Content-Type: {clean_mime}\r\nAccess-Control-Allow-Origin: *"
                                 ));
                                 let response = unsafe {
                                     env.CreateWebResourceResponse(
@@ -975,6 +1024,17 @@ impl PlatformBackend for WindowsBackend {
                                         200,
                                         w!("OK"),
                                         &headers,
+                                    )
+                                }?;
+                                unsafe { args.SetResponse(&response) }?;
+                                blocked_cb();
+                            } else {
+                                let response = unsafe {
+                                    env.CreateWebResourceResponse(
+                                        None,
+                                        403,
+                                        w!("Blocked by Lumen"),
+                                        w!("Content-Length: 0\r\nAccess-Control-Allow-Origin: *"),
                                     )
                                 }?;
                                 unsafe { args.SetResponse(&response) }?;
@@ -1048,14 +1108,16 @@ pub(super) fn extract_shell_icon_bmp_data_url(path: &Path) -> Option<String> {
         {
             let w = bm.bmWidth;
             let h = bm.bmHeight;
-            let mut bi = BITMAPINFO::default();
-            bi.bmiHeader = BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
+            let mut bi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             let pixel_bytes_len = (w as usize) * (h as usize) * 4;
@@ -1293,7 +1355,12 @@ fn map_permission_kind(kind: COREWEBVIEW2_PERMISSION_KIND) -> Option<&'static st
 fn unique_download_path(file_name: &str) -> PathBuf {
     let dir = default_download_dir();
     let _ = std::fs::create_dir_all(&dir);
-    let candidate = dir.join(file_name);
+    let safe_name = Path::new(file_name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("download");
+    let candidate = dir.join(safe_name);
     if !candidate.exists() {
         return candidate;
     }
@@ -1313,12 +1380,32 @@ fn unique_download_path(file_name: &str) -> PathBuf {
             return next;
         }
     }
-    candidate
+    dir.join(format!("{stem}_{}{ext}", now_epoch_i64()))
+}
+
+fn origin_from_url(raw: &str) -> String {
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return host_from_url(raw);
+    };
+    let Some(host) = parsed.host_str() else {
+        return String::new();
+    };
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    match parsed.port() {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
+    }
+}
+
+fn is_allowed_link_scheme(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://") || lower == "about:blank"
 }
 
 #[derive(Default)]
 struct FrameScriptCache {
     registered_id: Option<String>,
+    latest_seq: u64,
     host_scripts: HashMap<String, String>,
     order: Vec<String>,
 }
@@ -1337,10 +1424,7 @@ fn refresh_document_start_script(
     }
 
     let mut script_for_frame = String::new();
-    if let Some((res, base_script)) = adblock.cosmetic_for_url(frame_url, page_host) {
-        if youtube::is_youtube_host(&frame_host) && !res.injected_script.is_empty() {
-            eprintln!("[Lumen YT] Layer 1 (FilterList): active scriptlets for {frame_host}");
-        }
+    if let Some((_, base_script)) = adblock.cosmetic_for_url(frame_url, page_host) {
         script_for_frame.push_str(&base_script);
     }
     if youtube::is_youtube_host(&frame_host) && adblock.is_enabled_for_host(page_host) {
@@ -1348,10 +1432,9 @@ fn refresh_document_start_script(
             script_for_frame.push('\n');
         }
         script_for_frame.push_str(&youtube::build_youtube_document_start_script());
-        eprintln!("[Lumen YT] Layers 2-4 armed at document_start for {frame_host}");
     }
 
-    let combined = {
+    let (combined, seq) = {
         let Ok(mut guard) = cache.lock() else {
             return;
         };
@@ -1376,6 +1459,8 @@ fn refresh_document_start_script(
             guard.host_scripts.insert(frame_host, script_for_frame);
         }
 
+        guard.latest_seq = guard.latest_seq.wrapping_add(1);
+        let seq = guard.latest_seq;
         if let Some(old_id) = guard.registered_id.take() {
             let old_h = HSTRING::from(old_id);
             unsafe {
@@ -1394,17 +1479,36 @@ fn refresh_document_start_script(
             }
         }
         js.push_str("};\nvar fn=m[h];\nif(fn){try{fn();}catch(_){}}\n})();");
-        js
+        (js, seq)
     };
 
     let cache_for_cb = Arc::clone(cache);
+    let core_cb = core.clone();
     let completed = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
         move |hr, id| {
             if hr.is_ok() {
                 let id_str = id.to_string();
                 if !id_str.is_empty() {
-                    if let Ok(mut guard) = cache_for_cb.lock() {
-                        guard.registered_id = Some(id_str);
+                    let stale = if let Ok(mut guard) = cache_for_cb.lock() {
+                        if seq < guard.latest_seq {
+                            true
+                        } else {
+                            if let Some(prev) = guard.registered_id.replace(id_str.clone()) {
+                                let prev_h = HSTRING::from(prev);
+                                unsafe {
+                                    let _ = core_cb.RemoveScriptToExecuteOnDocumentCreated(&prev_h);
+                                }
+                            }
+                            false
+                        }
+                    } else {
+                        true
+                    };
+                    if stale {
+                        let stale_h = HSTRING::from(id_str);
+                        unsafe {
+                            let _ = core_cb.RemoveScriptToExecuteOnDocumentCreated(&stale_h);
+                        }
                     }
                 }
             }
@@ -1445,7 +1549,7 @@ fn map_resource_context(ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str 
     }
 }
 
-fn read_istream_bytes(stream: &IStream, max_bytes: usize) -> Vec<u8> {
+fn read_istream_bytes_exact(stream: &IStream, max_bytes: usize) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut buf = [0u8; 4096];
     loop {
@@ -1454,11 +1558,10 @@ fn read_istream_bytes(stream: &IStream, max_bytes: usize) -> Vec<u8> {
         if hr.is_err() || read == 0 {
             break;
         }
-        let take = (read as usize).min(max_bytes.saturating_sub(out.len()));
-        out.extend_from_slice(&buf[..take]);
-        if out.len() >= max_bytes {
-            break;
+        if out.len() + (read as usize) > max_bytes {
+            return None;
         }
+        out.extend_from_slice(&buf[..read as usize]);
     }
-    out
+    Some(out)
 }

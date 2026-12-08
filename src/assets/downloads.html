@@ -3,12 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self';" />
-  <title>Downloads</title>
+  <link rel="icon" type="image/png" href="/icon.png" />
+  <title>Downloads — Lumen</title>
   <style>
     :root {
+      color-scheme: dark;
       --bg: #0D0E12;
       --grid-line: rgba(255, 255, 255, 0.055);
       --panel: rgba(22, 24, 30, 0.88);
+      --mast-top: rgba(13, 14, 18, 0.94);
+      --mast-bot: rgba(13, 14, 18, 0.65);
+      --dock-bg: rgba(20, 22, 28, 0.88);
       --card: rgba(20, 22, 28, 0.94);
       --card-elev: rgba(30, 33, 42, 0.96);
       --border: rgba(255, 255, 255, 0.11);
@@ -22,9 +27,32 @@
       --spring: cubic-bezier(0.22, 1, 0.36, 1);
     }
 
+    @media (prefers-color-scheme: light) {
+      :root {
+        color-scheme: light;
+        --bg: #F3F4F6;
+        --grid-line: rgba(0, 0, 0, 0.05);
+        --panel: rgba(255, 255, 255, 0.92);
+        --mast-top: rgba(243, 244, 246, 0.96);
+        --mast-bot: rgba(243, 244, 246, 0.72);
+        --dock-bg: rgba(255, 255, 255, 0.90);
+        --card: rgba(255, 255, 255, 0.96);
+        --card-elev: rgba(248, 249, 251, 0.98);
+        --border: rgba(0, 0, 0, 0.10);
+        --text: #1D1D1F;
+        --muted: #6E6E73;
+        --accent: #007AFF;
+        --accent-soft: rgba(0, 122, 255, 0.14);
+      }
+    }
+
     html[data-private="true"] {
+      color-scheme: dark;
       --bg: #1A1D46;
       --panel: rgba(59, 59, 94, 0.90);
+      --mast-top: rgba(26, 29, 70, 0.94);
+      --mast-bot: rgba(26, 29, 70, 0.68);
+      --dock-bg: rgba(44, 46, 82, 0.92);
       --card: rgba(44, 46, 82, 0.94);
       --card-elev: rgba(59, 59, 94, 0.96);
       --border: rgba(213, 176, 176, 0.24);
@@ -79,7 +107,7 @@
       grid-template-columns: 1fr auto 1fr;
       align-items: center;
       gap: 16px;
-      background: linear-gradient(180deg, rgba(13, 14, 18, 0.94), rgba(13, 14, 18, 0.65));
+      background: linear-gradient(180deg, var(--mast-top), var(--mast-bot));
       backdrop-filter: blur(16px);
       -webkit-backdrop-filter: blur(16px);
       border-bottom: 1px solid var(--border);
@@ -87,7 +115,7 @@
     }
 
     html[data-private="true"] .masthead {
-      background: linear-gradient(180deg, rgba(26, 29, 70, 0.94), rgba(26, 29, 70, 0.68));
+      background: linear-gradient(180deg, var(--mast-top), var(--mast-bot));
     }
 
     .mast-left {
@@ -133,24 +161,35 @@
     }
 
     .search-box {
-      width: 210px;
+      width: 100%;
+      max-width: 210px;
+      min-width: 90px;
+      flex: 1 1 140px;
       height: 32px;
       padding: 0 11px;
       border-radius: 8px;
       border: 1px solid var(--border);
-      background: rgba(255, 255, 255, 0.05);
+      background: rgba(128, 128, 128, 0.10);
       color: var(--text);
       font-family: inherit;
       font-size: 12px;
       outline: none;
       user-select: text;
       -webkit-user-select: text;
-      transition: border-color 140ms ease, width 180ms var(--spring);
+      transition: border-color 140ms ease, max-width 180ms var(--spring);
     }
 
     .search-box:focus {
       border-color: var(--accent);
-      width: 250px;
+      max-width: 250px;
+    }
+    .dl-card:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .dl-name, .bento-title {
+      user-select: text;
+      -webkit-user-select: text;
     }
 
     .btn {
@@ -643,7 +682,7 @@
       transform: translateX(-50%);
       padding: 7px 14px;
       border-radius: 10px;
-      background: rgba(20, 22, 28, 0.88);
+      background: var(--dock-bg);
       border: 1px solid var(--border);
       backdrop-filter: blur(14px);
       font-size: 11px;
@@ -690,7 +729,7 @@
     </div>
   </main>
 
-  <section id="detail-overlay" aria-label="Download Details">
+  <section id="detail-overlay" role="dialog" aria-modal="true" aria-label="Download Details">
     <div class="bento-shell" id="bento-shell"></div>
   </section>
 
@@ -712,7 +751,10 @@
       let allItems = [];
       let activeItemId = null;
       let pollTimer = null;
+      let loadInFlight = false;
       let lastGridFingerprint = "";
+      let lastDetailFingerprint = "";
+      let lastFocusBeforeDetail = null;
       const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
       // 60fps smooth spring plane camera (scroll + 3D parallax pan/tilt + directional X/Y motion blur)
@@ -840,27 +882,35 @@
       }
 
       function formatDate(epoch) {
-        if (!epoch) return "Just now";
+        if (typeof epoch !== "number" || epoch <= 0) return "Unknown date";
         try {
-          return new Date(epoch * 1000).toLocaleString();
+          const d = new Date(epoch * 1000);
+          return Number.isNaN(d.getTime()) ? "Unknown date" : d.toLocaleString();
         } catch (_) {
-          return String(epoch);
+          return "Unknown date";
         }
       }
 
       function statusMeta(item) {
         if (item.status === "completed") return { label: "Completed", cls: "ok" };
         if (item.status === "cancelled") return { label: "Cancelled", cls: "cancel" };
-        return { label: "Downloading", cls: "prog" };
+        if (item.status === "failed") return { label: "Failed", cls: "cancel" };
+        if (item.status === "in_progress") return { label: "Downloading", cls: "prog" };
+        return { label: item.status || "Unknown", cls: "cancel" };
       }
 
       async function postAction(endpoint, payload) {
-        await fetch(endpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload || {})
-        });
-        await loadDownloads();
+        try {
+          const res = await fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload || {})
+          });
+          await loadDownloads();
+          return res.ok;
+        } catch (_) {
+          return false;
+        }
       }
 
       function buildCoverNode(item, hero) {
@@ -983,7 +1033,7 @@
         });
         countPill.textContent = `${visible.length} ${visible.length === 1 ? "file" : "files"}`;
 
-        const fp = JSON.stringify([q, allItems.length === 0, visible.map((x) => [x.id, x.status, x.fileExists, x.diskBytes])]);
+        const fp = JSON.stringify([q, allItems.length === 0, visible.map((x) => [x.id, x.filename, x.status, x.fileExists, x.diskBytes, x.coverDataUrl ? x.coverDataUrl.length : 0])]);
         if (!forceRebuild && fp === lastGridFingerprint) {
           for (const it of visible) {
             const fill = document.getElementById("prog-fill-" + it.id);
@@ -1037,6 +1087,15 @@
         for (const item of visible) {
           const card = document.createElement("article");
           card.className = "dl-card";
+          card.tabIndex = 0;
+          card.setAttribute("role", "button");
+          card.setAttribute("aria-label", item.filename || "Download");
+          card.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              openDetail(item.id);
+            }
+          });
           card.appendChild(buildCoverNode(item, false));
 
           const meta = document.createElement("div");
@@ -1108,10 +1167,14 @@
       function renderDetail() {
         const item = allItems.find((it) => it.id === activeItemId);
         if (!item) {
-          detailOverlay.classList.remove("visible");
-          activeItemId = null;
+          closeDetail();
           return;
         }
+        const detailFp = JSON.stringify([item.id, item.filename, item.status, item.fileExists, item.diskBytes, item.receivedBytes, item.totalBytes, item.mediaUrl, item.coverDataUrl ? item.coverDataUrl.length : 0]);
+        if (detailFp === lastDetailFingerprint && detailOverlay.classList.contains("visible")) {
+          return;
+        }
+        lastDetailFingerprint = detailFp;
         detailOverlay.classList.add("visible");
 
         const top = document.createElement("div");
@@ -1226,35 +1289,62 @@
       }
 
       function openDetail(id) {
+        if (activeItemId !== id) {
+          lastFocusBeforeDetail = document.activeElement;
+          lastDetailFingerprint = "";
+        }
         activeItemId = id;
         renderDetail();
+        const firstFocus = detailOverlay.querySelector("button:not(:disabled), [tabindex='0']");
+        if (firstFocus && typeof firstFocus.focus === "function") {
+          firstFocus.focus();
+        }
       }
 
       function closeDetail() {
-        const media = detailOverlay.querySelector("video, audio");
-        if (media && typeof media.pause === "function") {
-          try { media.pause(); } catch (_) {}
-        }
+        detailOverlay.querySelectorAll("video, audio").forEach((m) => {
+          try { m.pause(); m.removeAttribute("src"); m.load(); } catch (_) {}
+        });
+        detailOverlay.querySelectorAll("iframe").forEach((f) => {
+          try { f.src = "about:blank"; } catch (_) {}
+        });
         activeItemId = null;
+        lastDetailFingerprint = "";
         detailOverlay.classList.remove("visible");
+        bentoShell.replaceChildren();
+        if (lastFocusBeforeDetail && typeof lastFocusBeforeDetail.focus === "function") {
+          lastFocusBeforeDetail.focus();
+          lastFocusBeforeDetail = null;
+        }
+      }
+
+      function syncPollTimer() {
+        const hasActive = allItems.some((it) => it.status === "in_progress");
+        const visible = !document.hidden;
+        if (hasActive && visible && !pollTimer) {
+          pollTimer = setInterval(loadDownloads, 600);
+        } else if ((!hasActive || !visible) && pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
       }
 
       async function loadDownloads() {
+        if (loadInFlight) return;
+        loadInFlight = true;
         try {
           const res = await fetch("/api/downloads");
           if (!res.ok) return;
           allItems = await res.json();
           renderGrid(false);
           if (activeItemId !== null) renderDetail();
-          const hasActive = allItems.some((it) => it.status === "in_progress");
-          if (hasActive && !pollTimer) {
-            pollTimer = setInterval(loadDownloads, 600);
-          } else if (!hasActive && pollTimer) {
-            clearInterval(pollTimer);
-            pollTimer = null;
-          }
-        } catch (_) {}
+          syncPollTimer();
+        } catch (_) {
+        } finally {
+          loadInFlight = false;
+        }
       }
+      window.__lumenRefreshDownloads = loadDownloads;
 
       filterInput.addEventListener("input", () => renderGrid(true));
       btnOpenFolder.addEventListener("click", () => postAction("/api/downloads/open-dir", {}));
@@ -1262,10 +1352,31 @@
         if (e.target === detailOverlay) closeDetail();
       });
       window.addEventListener("keydown", (e) => {
-        if (e.key === "Escape" && activeItemId !== null) {
+        if (activeItemId === null) return;
+        if (e.key === "Escape") {
           e.preventDefault();
           closeDetail();
+        } else if (e.key === "Tab") {
+          const focusables = Array.from(detailOverlay.querySelectorAll("button:not(:disabled), [tabindex='0'], a[href]")).filter((el) => el.offsetParent !== null);
+          if (focusables.length === 0) return;
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
         }
+      });
+      document.addEventListener("visibilitychange", () => {
+        syncPollTimer();
+        if (!document.hidden) loadDownloads();
+      });
+      window.addEventListener("resize", () => {
+        targetScroll = clampScroll(targetScroll);
+        kickCamera();
       });
       window.addEventListener("focus", loadDownloads);
       loadDownloads();

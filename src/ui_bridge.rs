@@ -1,4 +1,4 @@
-use crate::downloads::{DownloadId, DownloadItem};
+use crate::downloads::DownloadId;
 use crate::tabs::TabId;
 use serde::{Deserialize, Serialize};
 
@@ -31,7 +31,6 @@ pub enum UiCommand {
     SaveCustomRules { rules: String },
     ToggleDownloadsPanel,
     CancelDownload { id: DownloadId },
-    RevealDownload { path: String },
     FindQuery { query: String, forward: bool },
     CloseFindBar,
     ZoomReset,
@@ -59,11 +58,14 @@ pub enum UiCommand {
     DeleteProfile { id: String },
     DismissOverlay,
     AddressBarInput { query: String, focused: bool },
+    SuggestionStep { delta: i8 },
     DragWindow,
     WindowControl { action: WindowAction },
     ReturnFocusToPage,
     ReportFrameSamples { samples_ms: Vec<f64> },
     CloseFrameOverlay,
+    RestartToUpdate,
+    DismissUpdateBanner,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -116,6 +118,7 @@ pub struct ToolbarState {
     pub theme: &'static str,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
+    pub suggestions_open: bool,
 }
 
 /// Sidebar tab list & expansion state sent from Rust to the sidebar WebView.
@@ -214,12 +217,18 @@ pub struct OverlayState {
     pub context_menu: Option<ContextMenuPayload>,
     pub suggestions: Option<Vec<SuggestionItem>>,
     pub shield_panel: Option<ShieldPanelPayload>,
-    pub downloads_panel: Option<Vec<DownloadItem>>,
     pub find_bar: Option<FindBarPayload>,
     pub permission_prompt: Option<PermissionPromptPayload>,
     pub profile_wheel: Option<ProfileWheelPayload>,
     pub profile_transition: Option<ProfileTransitionPayload>,
+    pub update_banner: Option<UpdateBannerPayload>,
     pub frame_stats: FrameStatsPayload,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateBannerPayload {
+    pub version: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -257,18 +266,27 @@ pub struct ProfileWheelPayload {
 /// Validates that an IPC message came from our trusted UI origin and parses it into `UiCommand`.
 pub fn parse_ui_command(origin_uri: &str, body: &str) -> Result<UiCommand, String> {
     if !is_trusted_ui_uri(origin_uri) {
-        return Err(format!("Untrusted IPC origin rejected: {origin_uri}"));
+        return Err("Untrusted IPC origin rejected".to_string());
+    }
+    if body.len() > 64 * 1024 {
+        return Err("IPC payload too large".to_string());
     }
     serde_json::from_str::<UiCommand>(body).map_err(|e| format!("Invalid UI command JSON: {e}"))
 }
 
-fn is_trusted_ui_uri(uri: &str) -> bool {
-    let lower = uri.to_ascii_lowercase();
-    lower == "about:blank"
-        || lower.starts_with("http://lumen.localhost/")
-        || lower.starts_with("https://lumen.localhost/")
-        || lower.starts_with("lumen://")
-        || lower.starts_with("data:text/html")
+pub fn is_trusted_ui_uri(uri: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(uri) else {
+        return false;
+    };
+    match parsed.scheme() {
+        "http" | "https" => parsed
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("lumen.localhost")),
+        "lumen" => parsed
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("localhost")),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -278,7 +296,7 @@ mod tests {
     #[test]
     fn parses_valid_ui_commands() {
         let cmd = parse_ui_command(
-            "http://lumen.localhost/toolbar",
+            "http://lumen.localhost/__ui/toolbar",
             r#"{"type":"navigate","input":"rust-lang.org"}"#,
         )
         .expect("valid command");
@@ -290,7 +308,7 @@ mod tests {
         );
 
         let perm = parse_ui_command(
-            "about:blank",
+            "lumen://localhost/__ui/overlay",
             r#"{"type":"respond_permission","req_id":7,"host":"meet.example","kind":"camera","allow":true}"#,
         )
         .expect("valid perm");
@@ -303,11 +321,22 @@ mod tests {
                 allow: true,
             }
         );
+
+        let step = parse_ui_command(
+            "lumen://localhost/__ui/toolbar",
+            r#"{"type":"suggestion_step","delta":1}"#,
+        )
+        .expect("valid suggestion step");
+        assert_eq!(step, UiCommand::SuggestionStep { delta: 1 });
     }
 
     #[test]
     fn rejects_untrusted_origins_and_bad_json() {
         assert!(parse_ui_command("https://evil.com/", r#"{"type":"back"}"#).is_err());
+        assert!(parse_ui_command("about:blank", r#"{"type":"back"}"#).is_err());
+        assert!(parse_ui_command("data:text/html,<h1>x</h1>", r#"{"type":"back"}"#).is_err());
+        assert!(parse_ui_command("http://lumen.localhost.evil.com/", r#"{"type":"back"}"#).is_err());
         assert!(parse_ui_command("http://lumen.localhost/toolbar", r#"{"type":"unknown"}"#).is_err());
+        assert!(parse_ui_command("http://lumen.localhost/toolbar", "{bad json").is_err());
     }
 }

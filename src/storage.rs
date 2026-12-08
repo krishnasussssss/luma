@@ -7,18 +7,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemePreference {
+    #[default]
     System,
     Light,
     Dark,
-}
-
-impl Default for ThemePreference {
-    fn default() -> Self {
-        Self::System
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -113,7 +108,9 @@ impl StorageService {
         } else {
             let db_path = base_dir.join("lumen.db");
             let c = Connection::open(&db_path).map_err(|e| format!("SQLite open: {e}"))?;
-            let _ = c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+            let _ = c.execute_batch(
+                "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA secure_delete = ON;",
+            );
             c
         };
 
@@ -169,6 +166,11 @@ impl StorageService {
         )
         .map_err(|e| format!("SQLite schema error: {e}"))?;
 
+        let _ = conn.execute_batch(
+            "DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY last_visited DESC LIMIT 5000);
+             DELETE FROM downloads WHERE id NOT IN (SELECT id FROM downloads ORDER BY created_at DESC, id DESC LIMIT 500);",
+        );
+
         Ok(Self {
             conn: Mutex::new(conn),
             settings_path,
@@ -180,22 +182,32 @@ impl StorageService {
         let Ok(raw) = fs::read_to_string(&self.settings_path) else {
             return BrowserSettings::default();
         };
-        let mut parsed: BrowserSettings = serde_json::from_str(&raw).unwrap_or_default();
+        let mut parsed: BrowserSettings = match serde_json::from_str(&raw) {
+            Ok(s) => s,
+            Err(_) => {
+                if !self.is_private {
+                    let bak = self.settings_path.with_extension("json.bak");
+                    let _ = fs::rename(&self.settings_path, &bak);
+                }
+                return BrowserSettings::default();
+            }
+        };
         parsed.favorites.truncate(8);
         parsed.tab_sleep_minutes = parsed.tab_sleep_minutes.clamp(1, 240);
         parsed
     }
 
-    pub fn save_settings(&self, settings: &BrowserSettings) {
+    pub fn save_settings(&self, settings: &BrowserSettings) -> Result<(), String> {
         if self.is_private {
-            return;
+            return Ok(());
         }
         let mut clean = settings.clone();
         clean.favorites.truncate(8);
         clean.tab_sleep_minutes = clean.tab_sleep_minutes.clamp(1, 240);
-        if let Ok(json) = serde_json::to_string_pretty(&clean) {
-            let _ = write_atomic(&self.settings_path, json.as_bytes());
-        }
+        let json = serde_json::to_string_pretty(&clean)
+            .map_err(|e| format!("Settings serialize error: {e}"))?;
+        write_atomic(&self.settings_path, json.as_bytes())
+            .map_err(|e| format!("Settings write error: {e}"))
     }
 
     pub fn record_visit(&self, url: &str, title: &str) {
@@ -203,16 +215,34 @@ impl StorageService {
             return;
         }
         let now = now_epoch_i64();
-        let clean_title = if title.trim().is_empty() { url } else { title };
+        let trimmed_title = title.trim();
+        let initial_title = if trimmed_title.is_empty() {
+            url
+        } else {
+            trimmed_title
+        };
         if let Ok(conn) = self.conn.lock() {
             let _ = conn.execute(
                 "INSERT INTO history (url, title, visit_count, last_visited)
                  VALUES (?1, ?2, 1, ?3)
                  ON CONFLICT(url) DO UPDATE SET
-                   title = CASE WHEN length(?2) > 0 THEN ?2 ELSE history.title END,
+                   title = CASE WHEN length(?4) > 0 THEN ?4 ELSE history.title END,
                    visit_count = history.visit_count + 1,
                    last_visited = ?3",
-                params![url, clean_title, now],
+                params![url, initial_title, now, trimmed_title],
+            );
+        }
+    }
+
+    pub fn update_history_title(&self, url: &str, title: &str) {
+        let trimmed = title.trim();
+        if self.is_private || trimmed.is_empty() || !is_recordable_url(url) {
+            return;
+        }
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute(
+                "UPDATE history SET title = ?2 WHERE url = ?1",
+                params![url, trimmed],
             );
         }
     }
@@ -286,11 +316,12 @@ impl StorageService {
                 .map(|rows| rows.filter_map(Result::ok).collect())
                 .unwrap_or_default();
         }
-        let like = format!("%{q}%");
+        let escaped = escape_like_pattern(q);
+        let like = format!("%{escaped}%");
         let Ok(mut stmt) = conn.prepare(
             "SELECT id, url, title, visit_count, last_visited
              FROM history
-             WHERE url LIKE ?1 OR title LIKE ?1
+             WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'
              ORDER BY visit_count DESC, last_visited DESC
              LIMIT ?2",
         ) else {
@@ -303,7 +334,9 @@ impl StorageService {
 
     pub fn clear_history(&self) {
         if let Ok(conn) = self.conn.lock() {
-            let _ = conn.execute("DELETE FROM history", []);
+            let _ = conn.execute_batch(
+                "PRAGMA secure_delete = ON; DELETE FROM history; PRAGMA wal_checkpoint(TRUNCATE);",
+            );
         }
     }
 
@@ -322,6 +355,7 @@ impl StorageService {
             DownloadStatus::InProgress => "in_progress",
             DownloadStatus::Completed => "completed",
             DownloadStatus::Cancelled => "cancelled",
+            DownloadStatus::Failed => "failed",
         };
         let _ = conn.execute(
             "INSERT INTO downloads (filename, url, path, received_bytes, total_bytes, status, created_at)
@@ -331,7 +365,8 @@ impl StorageService {
                url = excluded.url,
                received_bytes = excluded.received_bytes,
                total_bytes = excluded.total_bytes,
-               status = excluded.status",
+               status = excluded.status,
+               created_at = excluded.created_at",
             params![
                 item.filename,
                 item.url,
@@ -361,6 +396,7 @@ impl StorageService {
             let status = match status_raw.as_str() {
                 "completed" => DownloadStatus::Completed,
                 "cancelled" => DownloadStatus::Cancelled,
+                "failed" => DownloadStatus::Failed,
                 _ => DownloadStatus::Cancelled,
             };
             Ok(DownloadItem {
@@ -378,10 +414,14 @@ impl StorageService {
         .unwrap_or_default()
     }
 
-    pub fn delete_history_entry(&self, id: i64) {
+    pub fn delete_history_entry(&self, id: i64) -> bool {
         if let Ok(conn) = self.conn.lock() {
-            let _ = conn.execute("DELETE FROM history WHERE id = ?1", params![id]);
+            return conn
+                .execute("DELETE FROM history WHERE id = ?1", params![id])
+                .map(|n| n > 0)
+                .unwrap_or(false);
         }
+        false
     }
 
     pub fn get_site_zoom(&self, host: &str) -> Option<f64> {
@@ -402,19 +442,20 @@ impl StorageService {
     }
 
     pub fn set_site_zoom(&self, host: &str, factor: f64) {
-        if self.is_private || host.is_empty() {
+        if self.is_private || host.is_empty() || !factor.is_finite() {
             return;
         }
+        let clamped = factor.clamp(0.25, 5.0);
         let Ok(conn) = self.conn.lock() else {
             return;
         };
-        if (factor - 1.0).abs() < 0.01 {
+        if (clamped - 1.0).abs() < 0.01 {
             let _ = conn.execute("DELETE FROM site_zoom WHERE host = ?1", params![host]);
         } else {
             let _ = conn.execute(
                 "INSERT INTO site_zoom (host, zoom_factor) VALUES (?1, ?2)
                  ON CONFLICT(host) DO UPDATE SET zoom_factor = ?2",
-                params![host, factor],
+                params![host, clamped],
             );
         }
     }
@@ -514,16 +555,37 @@ fn map_history_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
 
 fn is_recordable_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
-    lower.starts_with("https://") || lower.starts_with("http://") && !lower.starts_with("http://lumen.localhost/")
+    (lower.starts_with("https://") || lower.starts_with("http://"))
+        && !lower.starts_with("http://lumen.localhost/")
+        && !lower.starts_with("https://lumen.localhost/")
+        && lower != "http://lumen.localhost"
+        && lower != "https://lumen.localhost"
+}
+
+fn escape_like_pattern(q: &str) -> String {
+    let mut out = String::with_capacity(q.len());
+    for ch in q.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 fn write_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = target.with_extension("tmp");
-    fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, target)?;
+    let tmp = target.with_extension(format!("tmp.{}", std::process::id()));
+    if let Err(e) = fs::write(&tmp, bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     Ok(())
 }
 
@@ -569,7 +631,7 @@ mod tests {
 
         let mut settings = svc.load_settings();
         settings.search_engine = SearchEngine::Brave;
-        svc.save_settings(&settings);
+        svc.save_settings(&settings).expect("save settings");
         assert_eq!(svc.load_settings().search_engine, SearchEngine::Brave);
 
         svc.clear_history();

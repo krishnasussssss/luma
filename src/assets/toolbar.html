@@ -80,7 +80,7 @@
     #toolbar {
       position: relative;
       display: grid;
-      grid-template-columns: 1fr minmax(260px, 560px) 1fr;
+      grid-template-columns: minmax(0, 1fr) minmax(180px, 560px) minmax(0, 1fr);
       align-items: center;
       gap: 8px;
       height: 48px;
@@ -134,7 +134,8 @@
       transition: opacity 120ms var(--spring);
     }
 
-    .traffic-lights:hover .tl-btn svg {
+    .traffic-lights:hover .tl-btn svg,
+    .tl-btn:focus-visible svg {
       opacity: 1;
     }
 
@@ -353,6 +354,9 @@
       color: var(--accent);
     }
 
+    .lock-icon.insecure {
+      color: #D97706;
+    }
     .lock-icon svg {
       width: 13px;
       height: 13px;
@@ -405,10 +409,22 @@
       transform: scaleX(1);
     }
 
+    #brand-idle {
+      max-width: 160px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     html.reduce-motion *,
+    html.reduce-motion *::before,
+    html.reduce-motion *::after {
+      transition-duration: 0.01ms !important;
+      animation-duration: 0.01ms !important;
+    }
     @media (prefers-reduced-motion: reduce) {
-      * {
+      *, *::before, *::after {
         transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
       }
     }
   </style>
@@ -443,12 +459,16 @@
     </div>
 
     <form class="address-wrap" id="address-form" autocomplete="off">
-      <span class="lock-icon" id="lock-icon" aria-hidden="true">
-        <svg id="svg-lock" viewBox="0 0 16 16" style="display:none">
+      <span class="lock-icon" id="lock-icon" title="Connection security">
+        <svg id="svg-lock" viewBox="0 0 16 16" style="display:none" aria-hidden="true">
           <rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/>
           <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>
         </svg>
-        <svg id="svg-search" viewBox="0 0 16 16">
+        <svg id="svg-insecure" viewBox="0 0 16 16" style="display:none" aria-hidden="true">
+          <path d="M8 2.4L14 13H2L8 2.4z"/>
+          <path d="M8 6.4V9.2M8 11.2v.1"/>
+        </svg>
+        <svg id="svg-search" viewBox="0 0 16 16" aria-hidden="true">
           <circle cx="7" cy="7" r="4.25"/>
           <path d="M10.2 10.2L13.25 13.25"/>
         </svg>
@@ -456,6 +476,9 @@
       <input
         id="address-input"
         type="text"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded="false"
         spellcheck="false"
         placeholder="Search or enter website name"
         aria-label="Address bar"
@@ -493,6 +516,7 @@
       const iconStop = document.getElementById("icon-stop");
       const lockIcon = document.getElementById("lock-icon");
       const svgLock = document.getElementById("svg-lock");
+      const svgInsecure = document.getElementById("svg-insecure");
       const svgSearch = document.getElementById("svg-search");
       const loadingBar = document.getElementById("loading-bar");
 
@@ -500,7 +524,9 @@
       let isInputFocused = false;
       let shouldSelectAllOnFocus = false;
       let blurTimer = null;
-      let lastProfileId = "";
+      let lastProfileKey = "";
+      let transitionRaf = 0;
+      let transitionGen = 0;
 
       function send(cmd) {
         if (window.ipc && typeof window.ipc.postMessage === "function") {
@@ -508,22 +534,31 @@
         }
       }
 
-      // Measure frame timings only during active transitions (zero idle loop).
+      // Measure frame timings only during active transitions (zero overlapping loops).
       function measureTransition(durationMs) {
+        if (transitionRaf) {
+          cancelAnimationFrame(transitionRaf);
+          transitionRaf = 0;
+        }
+        const gen = ++transitionGen;
         const samples = [];
         let last = performance.now();
         const endAt = last + durationMs;
         function step(now) {
+          if (gen !== transitionGen) return;
           const dt = now - last;
           if (dt > 0.5 && dt < 100) samples.push(dt);
           last = now;
           if (now < endAt) {
-            requestAnimationFrame(step);
-          } else if (samples.length > 0) {
-            send({ type: "report_frame_samples", samples_ms: samples });
+            transitionRaf = requestAnimationFrame(step);
+          } else {
+            transitionRaf = 0;
+            if (samples.length > 0) {
+              send({ type: "report_frame_samples", samples_ms: samples });
+            }
           }
         }
-        requestAnimationFrame(step);
+        transitionRaf = requestAnimationFrame(step);
       }
 
       document.getElementById("btn-close").addEventListener("click", () => {
@@ -573,24 +608,39 @@
       addressInput.addEventListener("blur", () => {
         isInputFocused = false;
         addressWrap.classList.remove("focused");
-        addressInput.value = currentCommittedUrl;
+        addressInput.setAttribute("aria-expanded", "false");
         if (blurTimer) clearTimeout(blurTimer);
         blurTimer = setTimeout(() => {
           blurTimer = null;
           if (!isInputFocused) {
+            addressInput.value = currentCommittedUrl;
             send({ type: "address_bar_input", query: "", focused: false });
           }
-        }, 120);
+        }, 140);
       });
 
       addressInput.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          send({ type: "suggestion_step", delta: 1 });
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          send({ type: "suggestion_step", delta: -1 });
+        } else if (e.key === "Escape") {
           e.preventDefault();
           addressInput.value = currentCommittedUrl;
           addressInput.blur();
           send({ type: "return_focus_to_page" });
         }
       });
+
+      window.__lumenFillSuggestion = function (text) {
+        if (typeof text === "string" && isInputFocused) {
+          addressInput.value = text;
+          const len = text.length;
+          addressInput.setSelectionRange(len, len);
+        }
+      };
 
       addressForm.addEventListener("submit", (e) => {
         e.preventDefault();
@@ -625,7 +675,7 @@
       };
 
       window.__lumenApplyToolbar = function (state) {
-        document.documentElement.setAttribute("data-theme", state.theme);
+        document.documentElement.setAttribute("data-theme", state.theme || "system");
         document.documentElement.setAttribute("data-private", state.isPrivate ? "true" : "false");
         document.documentElement.classList.toggle("reduce-motion", Boolean(state.reduceMotion));
         document.documentElement.classList.toggle("reduce-transparency", Boolean(state.reduceTransparency));
@@ -634,6 +684,7 @@
         if (!isInputFocused) {
           addressInput.value = currentCommittedUrl;
         }
+        addressInput.setAttribute("aria-expanded", Boolean(state.suggestionsOpen) ? "true" : "false");
 
         btnBack.disabled = !state.canGoBack;
         btnForward.disabled = !state.canGoForward;
@@ -642,23 +693,37 @@
           iconReload.style.display = "none";
           iconStop.style.display = "block";
           btnReload.title = "Stop";
-          loadingBar.classList.remove("done");
+          btnReload.setAttribute("aria-label", "Stop loading");
+          if (loadingBar.classList.contains("done")) {
+            loadingBar.classList.remove("done");
+            loadingBar.style.transition = "none";
+            loadingBar.style.transform = "scaleX(0)";
+            void loadingBar.offsetWidth;
+            loadingBar.style.transition = "";
+            loadingBar.style.transform = "";
+          }
           loadingBar.classList.add("active");
           measureTransition(260);
         } else {
           iconReload.style.display = "block";
           iconStop.style.display = "none";
           btnReload.title = "Reload (Ctrl+R)";
+          btnReload.setAttribute("aria-label", "Reload");
           if (loadingBar.classList.contains("active")) {
             loadingBar.classList.remove("active");
             loadingBar.classList.add("done");
           }
         }
 
-        const showLock = !state.isNewTab && Boolean(state.url);
-        svgLock.style.display = showLock ? "block" : "none";
-        svgSearch.style.display = showLock ? "none" : "block";
-        lockIcon.classList.toggle("secure", showLock && Boolean(state.isSecure));
+        const showUrlIcon = !state.isNewTab && Boolean(state.url);
+        const isSecure = Boolean(state.isSecure);
+        svgLock.style.display = showUrlIcon && isSecure ? "block" : "none";
+        svgInsecure.style.display = showUrlIcon && !isSecure ? "block" : "none";
+        svgSearch.style.display = showUrlIcon ? "none" : "block";
+        lockIcon.classList.toggle("secure", showUrlIcon && isSecure);
+        lockIcon.classList.toggle("insecure", showUrlIcon && !isSecure);
+        lockIcon.title = !showUrlIcon ? "Search or enter URL" : (isSecure ? "Connection is secure" : "Connection is not secure");
+        lockIcon.setAttribute("aria-label", lockIcon.title);
 
         privatePill.classList.toggle("visible", Boolean(state.isPrivate));
 
@@ -669,10 +734,14 @@
         btnDownloads.classList.toggle("active", Boolean(state.downloadingActive));
         const dlCount = typeof state.downloadCount === "number" ? state.downloadCount : 0;
         dlBadge.classList.toggle("visible", dlCount > 0);
-        dlBadge.textContent = String(dlCount);
-        if (state.profileId && state.profileId !== lastProfileId) {
-          lastProfileId = state.profileId;
-          brandIdle.textContent = state.profileId === "default" ? "LUMEN" : `LUMEN · ${state.profileName.toUpperCase()}`;
+        dlBadge.textContent = dlCount > 99 ? "99+" : String(dlCount);
+        btnDownloads.setAttribute("aria-label", dlCount > 0 ? `Downloads (${dlCount})` : "Downloads");
+
+        const pName = typeof state.profileName === "string" && state.profileName ? state.profileName : "Default";
+        const pKey = `${state.profileId || ""}:${pName}`;
+        if (state.profileId && pKey !== lastProfileKey) {
+          lastProfileKey = pKey;
+          brandIdle.textContent = state.profileId === "default" ? "LUMEN" : `LUMEN · ${pName.toUpperCase()}`;
           measureTransition(240);
         }
       };

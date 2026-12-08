@@ -9,10 +9,43 @@ use std::process::Command;
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let root_dir = manifest_dir.parent().expect("lumen root dir");
-    let browser_exe = root_dir.join("target").join("release").join("lumen.exe");
+    let profile = env::var("PROFILE").unwrap_or_else(|_| "release".to_string());
+    let target_root = env::var_os("CARGO_TARGET_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root_dir.join("target"));
+    let target_triple = env::var("TARGET").ok();
+    let triple_exe = target_triple
+        .as_deref()
+        .map(|t| target_root.join(t).join("release").join("lumen.exe"));
+    let default_exe = target_root.join("release").join("lumen.exe");
+    let browser_exe = match triple_exe {
+        Some(ref p) if p.exists() => p.clone(),
+        _ => default_exe.clone(),
+    };
     let ico_path = root_dir.join("src").join("assets").join("lumen.ico");
 
+    if env::var_os("LUMEN_SKIP_BROWSER_BUILD").is_none() && (profile == "release" || !browser_exe.exists()) {
+        let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+        let mut cmd = Command::new(cargo);
+        cmd.arg("build").arg("--release").current_dir(root_dir);
+        if let Some(dir) = env::var_os("CARGO_TARGET_DIR").filter(|v| !v.is_empty()) {
+            cmd.env("CARGO_TARGET_DIR", dir);
+        }
+        let status = cmd.status().expect("invoke cargo build --release for lumen");
+        if !status.success() {
+            panic!("cargo build --release in lumen failed with status {status}");
+        }
+    }
+
+    let browser_exe = match triple_exe {
+        Some(ref p) if p.exists() => p.clone(),
+        _ => browser_exe,
+    };
+
     println!("cargo:rerun-if-changed={}", browser_exe.display());
+    println!("cargo:rerun-if-changed={}", root_dir.join("src").display());
+    println!("cargo:rerun-if-changed={}", root_dir.join("Cargo.toml").display());
     println!("cargo:rerun-if-changed={}", ico_path.display());
 
     if !browser_exe.exists() {
@@ -82,15 +115,16 @@ fn main() {
 }
 
 fn find_rc_exe() -> Option<PathBuf> {
-    if let Ok(output) = Command::new("where.exe").arg("rc.exe").output() {
-        if output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            if let Some(first) = stdout.lines().map(str::trim).find(|l| !l.is_empty()) {
-                let p = PathBuf::from(first);
-                if p.exists() {
-                    return Some(p);
-                }
-            }
+    if let Ok(output) = Command::new("where.exe").arg("rc.exe").output()
+        && output.status.success()
+        && let Some(first) = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+    {
+        let p = PathBuf::from(first);
+        if p.exists() {
+            return Some(p);
         }
     }
 

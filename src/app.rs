@@ -1,25 +1,25 @@
 use crate::adblock::{AdblockService, FILTER_LISTS, host_from_url};
 use crate::downloads::{
     DownloadId, DownloadManager, DownloadStatus, default_download_dir, extract_mp3_cover_data_url,
-    media_kind_and_mime, reveal_in_folder,
+    is_executable_or_script, media_kind_and_mime, reveal_in_folder,
 };
 use crate::platform::{
     BrowserShortcut, PageLifecycleCallbacks, PermissionPromptRequest, PlatformBackend,
     PlatformDownloadEvent, SystemAccessibility, current_backend, file_icon_data_url,
     open_path_in_os,
 };
-use crate::profiles::ProfileManager;
+use crate::profiles::{BrowserProfile, ProfileManager, cleanup_deleted_profile_disk};
 use crate::storage::{BrowserSettings, SavedSessionTab, StorageService, ThemePreference};
 use crate::tabs::{CloseResult, Tab, TabId, TabManager};
 use crate::ui_bridge::{
     ContextMenuPayload, FindBarPayload, FrameStatsPayload, OverlayState, PermissionPromptPayload,
     ProfileCardPayload, ProfileTransitionPayload, ProfileWheelPayload, ShieldListInfo,
     ShieldPanelPayload, SidebarState, SuggestionItem, TabSnapshot, ToolbarState, UiCommand,
-    WindowAction, parse_ui_command,
+    UpdateBannerPayload, WindowAction, parse_ui_command,
 };
 use crate::url_util::{
     INTERNAL_DOWNLOADS_URL, INTERNAL_HISTORY_URL, INTERNAL_NEWTAB_URL, INTERNAL_SETTINGS_URL,
-    SearchEngine, resolve_omnibox_input,
+    SearchEngine, normalize_internal_url, resolve_omnibox_input,
 };
 use crate::youtube;
 use serde::Deserialize;
@@ -27,7 +27,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
@@ -58,7 +58,7 @@ const LUMEN_ICON_ICO: &[u8] = include_bytes!("assets/lumen.ico");
 
 #[cfg(target_os = "windows")]
 const LOW_RESOURCE_BROWSER_ARGS: &str = "\
---disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msEdgeShoppingAssist,msEdgeSidebarV2,Translate,OptimizationHints \
+--disable-features=msWebOOUI,msPdfOOUI,msEdgeShoppingAssist,msEdgeSidebarV2,Translate,OptimizationHints \
 --disable-background-networking \
 --disable-component-update \
 --disable-domain-reliability \
@@ -81,6 +81,15 @@ const PROBE_DIRTY_AND_SCROLL_JS: &str = r#"(function(){
       if (el.checked !== el.defaultChecked) { dirty = true; break; }
     } else if ((el.value || '') !== (el.defaultValue || '') && el.value.trim().length > 0) {
       dirty = true; break;
+    }
+  }
+  if (!dirty && (document.designMode || '').toLowerCase() === 'on') {
+    if (document.body && (document.body.innerText || '').trim().length > 0) dirty = true;
+  }
+  if (!dirty) {
+    var eds = document.querySelectorAll('[contenteditable]:not([contenteditable="false"])');
+    for (var j = 0; j < eds.length; j++) {
+      if ((eds[j].innerText || '').trim().length > 0) { dirty = true; break; }
     }
   }
   return { dirty: dirty, x: window.scrollX || 0, y: window.scrollY || 0 };
@@ -128,7 +137,11 @@ enum AppEvent {
         playing: bool,
     },
     OpenInNewTab {
+        profile_id: String,
         url: String,
+    },
+    ExternalOpen {
+        urls: Vec<String>,
     },
     PopupBlocked,
     FullscreenChanged {
@@ -147,8 +160,15 @@ enum AppEvent {
         tab_id: TabId,
         reason: String,
     },
-    DownloadEvent(PlatformDownloadEvent),
-    PermissionRequest(PermissionPromptRequest),
+    DownloadEvent {
+        profile_id: String,
+        ev: PlatformDownloadEvent,
+    },
+    PermissionRequest {
+        profile_id: String,
+        tab_id: TabId,
+        req: PermissionPromptRequest,
+    },
     SettingsUpdated(BrowserSettings),
     DownloadsChanged,
     ClearBrowsingData,
@@ -156,7 +176,7 @@ enum AppEvent {
         id: String,
     },
     DeleteProfileRuntime {
-        id: String,
+        profile: BrowserProfile,
     },
     ProfilesChanged,
     ProfileTransitionEnd {
@@ -178,19 +198,25 @@ enum AppEvent {
     CosmeticProbeResult {
         profile_id: String,
         tab_id: TabId,
+        nav_seq: u64,
         url: String,
         raw_json: String,
     },
     YoutubeLogProbeResult {
         profile_id: String,
         tab_id: TabId,
+        nav_seq: u64,
         raw_json: String,
     },
     SleepTick,
     SleepProbeResult {
         profile_id: String,
         tab_id: TabId,
+        nav_seq: u64,
         raw_json: String,
+    },
+    UpdateReady {
+        version: String,
     },
 }
 
@@ -211,13 +237,15 @@ struct AppUiState {
     sidebar_hovered: bool,
     context_menu: Option<ContextMenuPayload>,
     suggestions: Option<Vec<SuggestionItem>>,
+    selected_sug_idx: Option<usize>,
     shield_panel_open: bool,
-    downloads_panel_open: bool,
     find_bar_visible: bool,
     permission_queue: VecDeque<PermissionPromptPayload>,
+    permission_owners: HashMap<u64, (String, TabId)>,
     profile_wheel_open: bool,
     profile_transition: Option<ProfileTransitionPayload>,
     profile_transition_fading: bool,
+    update_banner: Option<UpdateBannerPayload>,
     address_bar_focused: bool,
     transition_seq: u64,
     is_fullscreen: bool,
@@ -237,13 +265,15 @@ impl AppUiState {
             sidebar_hovered: false,
             context_menu: None,
             suggestions: None,
+            selected_sug_idx: None,
             shield_panel_open: false,
-            downloads_panel_open: false,
             find_bar_visible: false,
             permission_queue: VecDeque::new(),
+            permission_owners: HashMap::new(),
             profile_wheel_open: false,
             profile_transition: None,
             profile_transition_fading: false,
+            update_banner: None,
             address_bar_focused: false,
             transition_seq: 0,
             is_fullscreen: false,
@@ -316,7 +346,6 @@ impl AppUiState {
     fn has_modal_overlay(&self) -> bool {
         self.context_menu.is_some()
             || self.shield_panel_open
-            || self.downloads_panel_open
             || !self.permission_queue.is_empty()
             || self.profile_wheel_open
             || self.profile_transition.is_some()
@@ -325,7 +354,10 @@ impl AppUiState {
     }
 
     fn needs_overlay_visible(&self) -> bool {
-        self.has_modal_overlay() || self.find_bar_visible || self.frame_hud_visible
+        self.has_modal_overlay()
+            || self.find_bar_visible
+            || self.frame_hud_visible
+            || self.update_banner.is_some()
     }
 }
 
@@ -487,6 +519,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let toolbar_wv = build_ui_webview(
         &window,
         &mut web_context,
+        "/__ui/toolbar",
         TOOLBAR_HTML,
         toolbar_rect(&window),
         &proxy,
@@ -510,6 +543,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let sidebar_wv = build_ui_webview(
         &window,
         &mut web_context,
+        "/__ui/sidebar",
         SIDEBAR_HTML,
         sidebar_rect(&window, initial_expanded),
         &proxy,
@@ -519,6 +553,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let overlay_wv = build_ui_webview(
         &window,
         &mut web_context,
+        "/__ui/overlay",
         OVERLAY_HTML,
         overlay_modal_rect(&window),
         &proxy,
@@ -534,6 +569,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         env.settings.cursor_motion_blur,
     );
 
+    if !is_private {
+        start_instance_ipc_listener(&proxy);
+    }
+
     let sleep_proxy = proxy.clone();
     std::thread::spawn(move || {
         loop {
@@ -542,6 +581,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 break;
             }
         }
+    });
+
+    let upd_proxy = proxy.clone();
+    crate::updater::spawn_update_scheduler(move |version| {
+        let _ = upd_proxy.send_event(AppEvent::UpdateReady { version });
     });
 
     event_loop.run(move |event, _, control_flow| {
@@ -623,7 +667,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         &toolbar_wv,
                         &sidebar_wv,
                         &overlay_wv,
-                        current_theme,
+                        &mut current_theme,
                         platform.as_ref(),
                         control_flow,
                     );
@@ -634,19 +678,50 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     started,
                     url,
                 } => {
+                    let norm_url = normalize_internal_url(&url);
                     if profile_id != env.active_profile_id {
-                        if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs) {
-                            if let Some(tab) = target_tabs.tab_mut(tab_id) {
-                                tab.is_loading = started;
-                                if !url.is_empty()
-                                    && !url.starts_with("data:")
-                                    && !(url == "about:blank" && tab.url != "about:blank")
-                                {
-                                    tab.url = url;
-                                }
+                        if started
+                            && !norm_url.is_empty()
+                            && !norm_url.starts_with("data:")
+                            && norm_url != "about:blank"
+                        {
+                            cancel_pending_permissions_for_tab(
+                                &mut ui_state,
+                                &profile_id,
+                                tab_id,
+                                platform.as_ref(),
+                            );
+                        }
+                        if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs)
+                            && let Some(tab) = target_tabs.tab_mut(tab_id)
+                        {
+                            tab.is_loading = started;
+                            if started && !norm_url.is_empty() && tab.url != norm_url {
+                                tab.nav_seq = tab.nav_seq.wrapping_add(1);
+                                tab.last_failed_url = None;
+                            }
+                            if !norm_url.is_empty()
+                                && !norm_url.starts_with("data:")
+                                && !(norm_url == "about:blank" && tab.url != "about:blank")
+                            {
+                                tab.url = norm_url;
                             }
                         }
                         return;
+                    }
+
+                    if started
+                        && !norm_url.is_empty()
+                        && !norm_url.starts_with("data:")
+                        && norm_url != "about:blank"
+                        && tabs.tab(tab_id).is_some_and(|t| t.url != norm_url)
+                    {
+                        cancel_pending_permissions_for_tab(
+                            &mut ui_state,
+                            &profile_id,
+                            tab_id,
+                            platform.as_ref(),
+                        );
                     }
 
                     let mut restore_scroll: Option<(f64, f64)> = None;
@@ -654,24 +729,28 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     let mut finished_url = String::new();
                     let mut finished_title = String::new();
                     let mut apply_zoom: Option<f64> = None;
+                    let mut tab_nav_seq = 0u64;
 
                     if let Some(tab) = tabs.tab_mut(tab_id) {
                         tab.is_loading = started;
-                        if started && !url.is_empty() && tab.url != url {
+                        if started && !norm_url.is_empty() && tab.url != norm_url {
+                            tab.nav_seq = tab.nav_seq.wrapping_add(1);
                             tab.blocked_count = 0;
                             tab.youtube_logs.clear();
+                            tab.last_failed_url = None;
                         }
-                        if !url.is_empty()
-                            && !url.starts_with("data:")
-                            && !(url == "about:blank" && tab.url != "about:blank")
+                        if !norm_url.is_empty()
+                            && !norm_url.starts_with("data:")
+                            && !(norm_url == "about:blank" && tab.url != "about:blank")
                         {
-                            tab.url = url.clone();
+                            tab.url = norm_url.clone();
                         }
+                        tab_nav_seq = tab.nav_seq;
                         if let Some(wv) = tab.webview.as_ref() {
                             tab.can_go_back = wv.can_go_back().unwrap_or(false);
                             tab.can_go_forward = wv.can_go_forward().unwrap_or(false);
                         }
-                        if !started {
+                        if !started && !norm_url.starts_with("data:") && tab.last_failed_url.is_none() {
                             let host = host_from_url(&tab.url);
                             let target_zoom = env.storage.get_site_zoom(&host).unwrap_or(1.0);
                             if (tab.zoom_factor - target_zoom).abs() > 0.01 {
@@ -692,10 +771,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
 
-                    if let Some(factor) = apply_zoom {
-                        if let Some(wv) = tabs.tab(tab_id).and_then(|t| t.webview.as_ref()) {
-                            platform.set_zoom(wv, factor);
-                        }
+                    if let Some(factor) = apply_zoom
+                        && let Some(wv) = tabs.tab(tab_id).and_then(|t| t.webview.as_ref())
+                    {
+                        platform.set_zoom(wv, factor);
                     }
 
                     if !started && !finished_url.is_empty() {
@@ -703,38 +782,38 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         persist_session(&env, &tabs);
                     }
 
-                    if let Some((sx, sy)) = restore_scroll {
-                        if let Some(wv) = tabs.tab(tab_id).and_then(|t| t.webview.as_ref()) {
-                            let _ = wv.evaluate_script(&format!("window.scrollTo({sx}, {sy});"));
-                        }
+                    if let Some((sx, sy)) = restore_scroll
+                        && let Some(wv) = tabs.tab(tab_id).and_then(|t| t.webview.as_ref())
+                    {
+                        let _ = wv.evaluate_script(&format!("window.scrollTo({sx}, {sy});"));
                     }
 
                     if run_generic_cosmetic {
                         let page_host = host_from_url(&finished_url);
-                        if youtube::is_youtube_host(&page_host) {
-                            if let Some(wv) = tabs.tab(tab_id).and_then(|t| t.webview.as_ref()) {
-                                probe_youtube_logs(&profile_id, tab_id, wv, &env.proxy);
-                            }
+                        if youtube::is_youtube_host(&page_host)
+                            && let Some(wv) = tabs.tab(tab_id).and_then(|t| t.webview.as_ref())
+                        {
+                            probe_youtube_logs(&profile_id, tab_id, tab_nav_seq, wv, &env.proxy);
                         }
-                        if let Some((res, _)) = env.adblock.cosmetic_for_url(&finished_url, &page_host) {
-                            if !res.generichide {
-                                if let Some(wv) = tabs.tab(tab_id).and_then(|t| t.webview.as_ref()) {
-                                    let p = env.proxy.clone();
-                                    let url_copy = finished_url.clone();
-                                    let pid = profile_id.clone();
-                                    let _ = wv.evaluate_script_with_callback(
-                                        COLLECT_CLASSES_IDS_JS,
-                                        move |raw_json| {
-                                            let _ = p.send_event(AppEvent::CosmeticProbeResult {
-                                                profile_id: pid.clone(),
-                                                tab_id,
-                                                url: url_copy.clone(),
-                                                raw_json,
-                                            });
-                                        },
-                                    );
-                                }
-                            }
+                        if let Some((res, _)) = env.adblock.cosmetic_for_url(&finished_url, &page_host)
+                            && !res.generichide
+                            && let Some(wv) = tabs.tab(tab_id).and_then(|t| t.webview.as_ref())
+                        {
+                            let p = env.proxy.clone();
+                            let url_copy = finished_url.clone();
+                            let pid = profile_id.clone();
+                            let _ = wv.evaluate_script_with_callback(
+                                COLLECT_CLASSES_IDS_JS,
+                                move |raw_json| {
+                                    let _ = p.send_event(AppEvent::CosmeticProbeResult {
+                                        profile_id: pid.clone(),
+                                        tab_id,
+                                        nav_seq: tab_nav_seq,
+                                        url: url_copy.clone(),
+                                        raw_json,
+                                    });
+                                },
+                            );
                         }
                     }
 
@@ -758,10 +837,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 AppEvent::CosmeticProbeResult {
                     profile_id,
                     tab_id,
+                    nav_seq,
                     url,
                     raw_json,
                 } => {
                     if profile_id != env.active_profile_id {
+                        return;
+                    }
+                    if tabs
+                        .tab(tab_id)
+                        .is_none_or(|t| t.nav_seq != nav_seq || t.url != url)
+                    {
                         return;
                     }
                     let Ok(probe) = serde_json::from_str::<CosmeticProbe>(&raw_json) else {
@@ -779,20 +865,20 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         &probe.ids,
                         &res.exceptions,
                         &page_host,
-                    ) {
-                        if let Ok(css_json) = serde_json::to_string(&css) {
-                            if let Some(wv) = tabs.tab(tab_id).and_then(|t| t.webview.as_ref()) {
-                                let script = format!(
-                                    "(function(){{var p=document.head||document.documentElement;if(!p)return;var s=document.querySelector('style[data-lumen-generic=\"1\"]');if(!s){{s=document.createElement('style');s.setAttribute('data-lumen-generic','1');p.appendChild(s);}}s.textContent={css_json};}})();"
-                                );
-                                let _ = wv.evaluate_script(&script);
-                            }
-                        }
+                    )
+                        && let Ok(css_json) = serde_json::to_string(&css)
+                        && let Some(wv) = tabs.tab(tab_id).and_then(|t| t.webview.as_ref())
+                    {
+                        let script = format!(
+                            "(function(){{var p=document.head||document.documentElement;if(!p)return;var s=document.querySelector('style[data-lumen-generic=\"1\"]');if(!s){{s=document.createElement('style');s.setAttribute('data-lumen-generic','1');p.appendChild(s);}}s.textContent={css_json};}})();"
+                        );
+                        let _ = wv.evaluate_script(&script);
                     }
                 }
                 AppEvent::YoutubeLogProbeResult {
                     profile_id,
                     tab_id,
+                    nav_seq,
                     raw_json,
                 } => {
                     if profile_id != env.active_profile_id {
@@ -801,10 +887,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     let Ok(entries) = serde_json::from_str::<Vec<String>>(&raw_json) else {
                         return;
                     };
-                    if let Some(tab) = tabs.tab_mut(tab_id) {
+                    if let Some(tab) = tabs.tab_mut(tab_id)
+                        && tab.nav_seq == nav_seq
+                    {
                         for entry in &entries {
-                            if !tab.youtube_logs.contains(entry) {
-                                eprintln!("{entry}");
+                            if tab.youtube_logs.len() < 128 && !tab.youtube_logs.contains(entry) {
                                 tab.youtube_logs.push(entry.clone());
                             }
                         }
@@ -826,12 +913,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     title,
                 } => {
                     if profile_id != env.active_profile_id {
-                        if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs) {
-                            if let Some(tab) = target_tabs.tab_mut(tab_id) {
-                                if !title.is_empty() {
-                                    tab.title = title;
-                                }
-                            }
+                        if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs)
+                            && let Some(tab) = target_tabs.tab_mut(tab_id)
+                            && !title.is_empty()
+                        {
+                            tab.title = title;
                         }
                         return;
                     }
@@ -840,12 +926,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         if !title.is_empty() {
                             tab.title = title;
                         }
-                        if !tab.is_new_tab() {
+                        if !tab.is_new_tab() && tab.last_failed_url.is_none() {
                             visit = Some((tab.url.clone(), tab.title.clone()));
                         }
                     }
                     if let Some((u, t)) = visit {
-                        env.storage.record_visit(&u, &t);
+                        env.storage.update_history_title(&u, &t);
                     }
                     if tabs.active_id() == tab_id {
                         update_window_title(&window, tabs.active_tab(), env.active_profile_display_name().as_deref());
@@ -868,11 +954,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     favicon,
                 } => {
                     let is_curr = profile_id == env.active_profile_id;
-                    if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs) {
-                        if let Some(tab) = target_tabs.tab_mut(tab_id) {
+                    if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs)
+                        && let Some(tab) = target_tabs.tab_mut(tab_id) {
                             tab.favicon = favicon;
                         }
-                    }
                     if is_curr {
                         push_sidebar_state(
                             &tabs,
@@ -890,11 +975,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     playing,
                 } => {
                     let is_curr = profile_id == env.active_profile_id;
-                    if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs) {
-                        if let Some(tab) = target_tabs.tab_mut(tab_id) {
+                    if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs)
+                        && let Some(tab) = target_tabs.tab_mut(tab_id) {
                             tab.is_playing_audio = playing;
                         }
-                    }
                     if is_curr {
                         push_sidebar_state(
                             &tabs,
@@ -908,11 +992,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 AppEvent::AdBlocked { profile_id, tab_id } => {
                     let is_curr = profile_id == env.active_profile_id;
-                    if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs) {
-                        if let Some(tab) = target_tabs.tab_mut(tab_id) {
+                    if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs)
+                        && let Some(tab) = target_tabs.tab_mut(tab_id) {
                             tab.blocked_count = tab.blocked_count.saturating_add(1);
                         }
-                    }
                     if is_curr {
                         push_sidebar_state(
                             &tabs,
@@ -974,7 +1057,21 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }
                 }
-                AppEvent::OpenInNewTab { url } => {
+                AppEvent::OpenInNewTab { profile_id, url } => {
+                    if profile_id != env.active_profile_id {
+                        if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs) {
+                            let _ = target_tabs.new_tab(url, true);
+                        }
+                        return;
+                    }
+                    exit_fullscreen_and_reset_wheel(
+                        &window,
+                        &tabs,
+                        &mut ui_state,
+                        &toolbar_wv,
+                        &sidebar_wv,
+                        platform.as_ref(),
+                    );
                     let prev_id = tabs.active_id();
                     let new_id = tabs.new_tab(url, true);
                     switch_active_webview(
@@ -1004,9 +1101,56 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         platform.as_ref(),
                     );
                 }
-                AppEvent::PopupBlocked => {
-                    eprintln!("[Lumen] Blocked unrequested popup window");
+                AppEvent::ExternalOpen { urls } => {
+                    window.set_minimized(false);
+                    window.set_focus();
+                    if !urls.is_empty() {
+                        exit_fullscreen_and_reset_wheel(
+                            &window,
+                            &tabs,
+                            &mut ui_state,
+                            &toolbar_wv,
+                            &sidebar_wv,
+                            platform.as_ref(),
+                        );
+                        let mut last_new = None;
+                        let prev_id = tabs.active_id();
+                        for raw in urls {
+                            if let Some(resolved) = resolve_omnibox_input(&raw, env.settings.search_engine) {
+                                last_new = Some(tabs.new_tab(resolved, true));
+                            }
+                        }
+                        if let Some(new_id) = last_new {
+                            switch_active_webview(
+                                &window,
+                                &mut web_context,
+                                &mut tabs,
+                                &ui_state,
+                                &env,
+                                Some(prev_id),
+                                new_id,
+                                &sidebar_wv,
+                                &overlay_wv,
+                                current_theme,
+                                platform.as_ref(),
+                            );
+                            persist_session(&env, &tabs);
+                            update_window_title(&window, tabs.active_tab(), env.active_profile_display_name().as_deref());
+                            push_all_ui(
+                                &window,
+                                &tabs,
+                                &ui_state,
+                                &env,
+                                &toolbar_wv,
+                                &sidebar_wv,
+                                &overlay_wv,
+                                current_theme,
+                                platform.as_ref(),
+                            );
+                        }
+                    }
                 }
+                AppEvent::PopupBlocked => {}
                 AppEvent::FullscreenChanged {
                     profile_id,
                     tab_id,
@@ -1042,15 +1186,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     error,
                 } => {
                     let is_curr = profile_id == env.active_profile_id;
-                    if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs) {
-                        if let Some(tab) = target_tabs.tab_mut(tab_id) {
+                    if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs)
+                        && let Some(tab) = target_tabs.tab_mut(tab_id) {
                             tab.is_loading = false;
                             tab.url = url.clone();
+                            tab.last_failed_url = Some(url.clone());
                             if let Some(wv) = tab.webview.as_ref() {
                                 let _ = wv.load_html(&render_error_html(&url, &error));
                             }
                         }
-                    }
                     if is_curr && tabs.active_id() == tab_id {
                         push_all_ui(
                             &window,
@@ -1097,11 +1241,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }
                 }
-                AppEvent::DownloadEvent(ev) => {
+                AppEvent::DownloadEvent { profile_id, ev } => {
+                    let (target_storage, target_downloads) = if profile_id == env.active_profile_id {
+                        (&env.storage, &env.downloads)
+                    } else if let Some(rt) = env.inactive_profiles.get(&profile_id) {
+                        (&rt.storage, &rt.downloads)
+                    } else {
+                        return;
+                    };
                     match ev {
                         PlatformDownloadEvent::Started(item) => {
-                            env.storage.upsert_download(&item);
-                            if let Ok(mut dl) = env.downloads.lock() {
+                            target_storage.upsert_download(&item);
+                            if let Ok(mut dl) = target_downloads.lock() {
                                 dl.add_or_update(item);
                             }
                         }
@@ -1110,40 +1261,31 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                             received_bytes,
                             total_bytes,
                         } => {
-                            if let Ok(mut dl) = env.downloads.lock() {
+                            if let Ok(mut dl) = target_downloads.lock() {
                                 dl.update_progress(id, received_bytes, total_bytes);
                             }
                         }
                         PlatformDownloadEvent::Finished { id, status } => {
-                            let finished_item = env
-                                .downloads
+                            let finished_item = target_downloads
                                 .lock()
                                 .ok()
                                 .and_then(|mut dl| dl.update_status(id, status));
                             if let Some(item) = finished_item {
-                                env.storage.upsert_download(&item);
+                                target_storage.upsert_download(&item);
                             }
                         }
                     }
-                    push_toolbar_state(
-                        &window,
-                        &tabs,
-                        &ui_state,
-                        &env,
-                        &toolbar_wv,
-                        current_theme,
-                        platform.as_ref(),
-                    );
-                    refresh_downloads_tabs(&tabs);
-                    if ui_state.downloads_panel_open {
-                        push_overlay_state(
+                    if profile_id == env.active_profile_id {
+                        push_toolbar_state(
+                            &window,
                             &tabs,
                             &ui_state,
                             &env,
-                            &overlay_wv,
+                            &toolbar_wv,
                             current_theme,
                             platform.as_ref(),
                         );
+                        refresh_downloads_tabs(&tabs);
                     }
                 }
                 AppEvent::DownloadsChanged => {
@@ -1158,7 +1300,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     );
                     refresh_downloads_tabs(&tabs);
                 }
-                AppEvent::PermissionRequest(req) => {
+                AppEvent::PermissionRequest {
+                    profile_id,
+                    tab_id,
+                    req,
+                } => {
+                    if profile_id != env.active_profile_id || tabs.tab(tab_id).is_none() {
+                        platform.resolve_permission(req.req_id, false);
+                        return;
+                    }
+                    ui_state
+                        .permission_owners
+                        .insert(req.req_id, (profile_id, tab_id));
                     ui_state.permission_queue.push_back(PermissionPromptPayload {
                         req_id: req.req_id,
                         host: req.host,
@@ -1224,12 +1377,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
                 AppEvent::ClearBrowsingData => {
-                    for tab in tabs.tabs() {
-                        if let Some(wv) = tab.webview.as_ref() {
-                            platform.clear_browsing_data(wv);
-                        }
+                    if let Some(wv) = tabs.tabs().iter().find_map(|t| t.webview.as_ref()) {
+                        platform.clear_browsing_data(wv);
+                    } else if env.active_profile_id == "default" && !env.is_effective_private() {
+                        platform.clear_browsing_data(&toolbar_wv);
                     }
-                    let _ = platform.clear_browsing_data(&toolbar_wv);
                     push_all_ui(
                         &window,
                         &tabs,
@@ -1286,9 +1438,28 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         platform.as_ref(),
                     );
                 }
-                AppEvent::DeleteProfileRuntime { id } => {
-                    if id != env.active_profile_id {
-                        env.inactive_profiles.remove(&id);
+                AppEvent::UpdateReady { version } => {
+                    ui_state.update_banner = Some(UpdateBannerPayload { version });
+                    sync_overlay_visibility(
+                        &window,
+                        &ui_state,
+                        &env.settings,
+                        &overlay_wv,
+                        platform.as_ref(),
+                    );
+                    push_overlay_state(
+                        &tabs,
+                        &ui_state,
+                        &env,
+                        &overlay_wv,
+                        current_theme,
+                        platform.as_ref(),
+                    );
+                }
+                AppEvent::DeleteProfileRuntime { profile } => {
+                    if profile.id != env.active_profile_id {
+                        env.inactive_profiles.remove(&profile.id);
+                        cleanup_deleted_profile_disk(&app_data_root(), &webview_data_dir(), &profile);
                         platform.trim_process_memory();
                     }
                     if ui_state.profile_wheel_open {
@@ -1355,11 +1526,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                             current_theme,
                             platform.as_ref(),
                         );
-                        if !ui_state.needs_overlay_visible() {
-                            if let Some(wv) = tabs.active_tab().webview.as_ref() {
+                        if !ui_state.needs_overlay_visible()
+                            && let Some(wv) = tabs.active_tab().webview.as_ref() {
                                 let _ = wv.focus();
                             }
-                        }
                     }
                 }
                 AppEvent::Shortcut(sc) => {
@@ -1385,6 +1555,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     let pid = env.active_profile_id.clone();
                     for id in candidates {
                         if let Some(tab) = tabs.tab_mut(id) {
+                            let nav_seq = tab.nav_seq;
                             if let Some(wv) = tab.webview.as_ref() {
                                 if platform.is_playing_audio(wv) {
                                     tab.is_playing_audio = true;
@@ -1398,6 +1569,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                                         let _ = p.send_event(AppEvent::SleepProbeResult {
                                             profile_id: pid_c.clone(),
                                             tab_id: id,
+                                            nav_seq,
                                             raw_json,
                                         });
                                     },
@@ -1409,6 +1581,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 AppEvent::SleepProbeResult {
                     profile_id,
                     tab_id,
+                    nav_seq,
                     raw_json,
                 } => {
                     if profile_id != env.active_profile_id || tab_id == tabs.active_id() {
@@ -1420,13 +1593,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if probe.dirty {
                         return;
                     }
-                    if let Some(tab) = tabs.tab_mut(tab_id) {
-                        if !tab.is_playing_audio {
-                            tab.scroll_x = probe.x;
-                            tab.scroll_y = probe.y;
-                            tab.is_sleeping = true;
-                            tab.webview = None;
-                        }
+                    if let Some(tab) = tabs.tab_mut(tab_id)
+                        && tab.nav_seq == nav_seq
+                        && !tab.is_playing_audio
+                    {
+                        tab.scroll_x = probe.x;
+                        tab.scroll_y = probe.y;
+                        tab.is_sleeping = true;
+                        tab.webview = None;
                     }
                     platform.trim_process_memory();
                     push_sidebar_state(
@@ -1455,10 +1629,11 @@ fn handle_ui_command(
     toolbar_wv: &WebView,
     sidebar_wv: &WebView,
     overlay_wv: &WebView,
-    current_theme: Theme,
+    current_theme_ref: &mut Theme,
     platform: &dyn PlatformBackend,
     control_flow: &mut ControlFlow,
 ) {
+    let current_theme = *current_theme_ref;
     match cmd {
         UiCommand::Ready => {
             ui_state.last_toolbar_json.borrow_mut().clear();
@@ -1487,7 +1662,6 @@ fn handle_ui_command(
             ui_state.suggestions = None;
             ui_state.context_menu = None;
             ui_state.shield_panel_open = false;
-            ui_state.downloads_panel_open = false;
             ui_state.profile_wheel_open = false;
             set_background_blur(tabs, sidebar_wv, false);
             if let Some(target) = resolve_omnibox_input(&input, env.settings.search_engine) {
@@ -1517,21 +1691,20 @@ fn handle_ui_command(
             }
         }
         UiCommand::Back => {
-            if let Some(wv) = tabs.active_tab().webview.as_ref() {
-                if wv.can_go_back().unwrap_or(false) {
+            if let Some(wv) = tabs.active_tab().webview.as_ref()
+                && wv.can_go_back().unwrap_or(false) {
                     let _ = wv.go_back();
                 }
-            }
         }
         UiCommand::Forward => {
-            if let Some(wv) = tabs.active_tab().webview.as_ref() {
-                if wv.can_go_forward().unwrap_or(false) {
+            if let Some(wv) = tabs.active_tab().webview.as_ref()
+                && wv.can_go_forward().unwrap_or(false) {
                     let _ = wv.go_forward();
                 }
-            }
         }
         UiCommand::ReloadOrStop => {
             let tab = tabs.active_tab_mut();
+            let retry_url = tab.last_failed_url.take();
             if let Some(wv) = tab.webview.as_ref() {
                 if tab.is_loading {
                     let _ = platform.stop_loading(wv);
@@ -1539,7 +1712,12 @@ fn handle_ui_command(
                 } else {
                     tab.is_loading = true;
                     tab.blocked_count = 0;
-                    let _ = wv.reload();
+                    if let Some(u) = retry_url {
+                        tab.url = u.clone();
+                        let _ = wv.load_url(&u);
+                    } else {
+                        let _ = wv.reload();
+                    }
                 }
             }
             push_all_ui(
@@ -1555,6 +1733,14 @@ fn handle_ui_command(
             );
         }
         UiCommand::NewTab { url } => {
+            exit_fullscreen_and_reset_wheel(
+                window,
+                tabs,
+                ui_state,
+                toolbar_wv,
+                sidebar_wv,
+                platform,
+            );
             let prev_id = tabs.active_id();
             let target = url.unwrap_or_else(|| INTERNAL_NEWTAB_URL.to_string());
             let new_id = tabs.new_tab(target, true);
@@ -1599,6 +1785,14 @@ fn handle_ui_command(
             if id == tabs.active_id() {
                 return;
             }
+            exit_fullscreen_and_reset_wheel(
+                window,
+                tabs,
+                ui_state,
+                toolbar_wv,
+                sidebar_wv,
+                platform,
+            );
             if let Some((prev_id, next_id)) = tabs.select_tab(id) {
                 switch_active_webview(
                     window,
@@ -1646,6 +1840,14 @@ fn handle_ui_command(
             );
         }
         UiCommand::ReopenClosedTab => {
+            exit_fullscreen_and_reset_wheel(
+                window,
+                tabs,
+                ui_state,
+                toolbar_wv,
+                sidebar_wv,
+                platform,
+            );
             let prev_id = tabs.active_id();
             if let Some(new_id) = tabs.reopen_closed_tab() {
                 switch_active_webview(
@@ -1677,6 +1879,14 @@ fn handle_ui_command(
             }
         }
         UiCommand::DuplicateTab { id } => {
+            exit_fullscreen_and_reset_wheel(
+                window,
+                tabs,
+                ui_state,
+                toolbar_wv,
+                sidebar_wv,
+                platform,
+            );
             let prev_id = tabs.active_id();
             if let Some(new_id) = tabs.duplicate_tab(id) {
                 switch_active_webview(
@@ -1805,8 +2015,7 @@ fn handle_ui_command(
                 let can_close_others = tabs.tabs().iter().any(|t| t.id != id && !t.is_pinned);
                 ui_state.suggestions = None;
                 ui_state.shield_panel_open = false;
-                ui_state.downloads_panel_open = false;
-                ui_state.profile_wheel_open = false;
+                    ui_state.profile_wheel_open = false;
                 set_background_blur(tabs, sidebar_wv, false);
                 ui_state.context_menu = Some(ContextMenuPayload {
                     tab_id: id,
@@ -1823,16 +2032,15 @@ fn handle_ui_command(
         UiCommand::ToggleShieldPanel => {
             ui_state.context_menu = None;
             ui_state.suggestions = None;
-            ui_state.downloads_panel_open = false;
             ui_state.profile_wheel_open = false;
             set_background_blur(tabs, sidebar_wv, false);
             ui_state.shield_panel_open = !ui_state.shield_panel_open;
             if ui_state.shield_panel_open {
                 let tab = tabs.active_tab();
-                if youtube::is_youtube_host(&host_from_url(&tab.url)) {
-                    if let Some(wv) = tab.webview.as_ref() {
-                        probe_youtube_logs(&env.active_profile_id, tab.id, wv, &env.proxy);
-                    }
+                if youtube::is_youtube_host(&host_from_url(&tab.url))
+                    && let Some(wv) = tab.webview.as_ref()
+                {
+                    probe_youtube_logs(&env.active_profile_id, tab.id, tab.nav_seq, wv, &env.proxy);
                 }
             }
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
@@ -1911,20 +2119,15 @@ fn handle_ui_command(
             push_toolbar_state(window, tabs, ui_state, env, toolbar_wv, current_theme, platform);
             push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
         }
-        UiCommand::RevealDownload { path } => {
-            reveal_in_folder(&path);
-        }
         UiCommand::FindQuery { query, forward } => {
-            if !query.is_empty() {
-                if let Some(wv) = tabs.active_tab().webview.as_ref() {
-                    if let Ok(q_json) = serde_json::to_string(&query) {
+            if !query.is_empty()
+                && let Some(wv) = tabs.active_tab().webview.as_ref()
+                    && let Ok(q_json) = serde_json::to_string(&query) {
                         let backward = if forward { "false" } else { "true" };
                         let _ = wv.evaluate_script(&format!(
                             "window.find({q_json}, false, {backward}, true, false, false, false);"
                         ));
                     }
-                }
-            }
         }
         UiCommand::CloseFindBar => {
             ui_state.find_bar_visible = false;
@@ -1949,13 +2152,17 @@ fn handle_ui_command(
         }
         UiCommand::RespondPermission {
             req_id,
-            host,
-            kind,
+            host: _,
+            kind: _,
             allow,
         } => {
+            let Some(pos) = ui_state.permission_queue.iter().position(|p| p.req_id == req_id) else {
+                return;
+            };
+            let entry = ui_state.permission_queue.remove(pos).unwrap();
+            ui_state.permission_owners.remove(&req_id);
             platform.resolve_permission(req_id, allow);
-            env.storage.set_permission(&host, &kind, allow);
-            ui_state.permission_queue.retain(|p| p.req_id != req_id);
+            env.storage.set_permission(&entry.host, &entry.kind, allow);
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
             push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
         }
@@ -2023,15 +2230,14 @@ fn handle_ui_command(
             }
             ui_state.context_menu = None;
             ui_state.suggestions = None;
-            ui_state.downloads_panel_open = false;
             ui_state.profile_wheel_open = false;
             set_background_blur(tabs, sidebar_wv, false);
             if ui_state.shield_panel_open {
                 let tab = tabs.active_tab();
-                if youtube::is_youtube_host(&host_from_url(&tab.url)) {
-                    if let Some(wv) = tab.webview.as_ref() {
-                        probe_youtube_logs(&env.active_profile_id, tab.id, wv, &env.proxy);
-                    }
+                if youtube::is_youtube_host(&host_from_url(&tab.url))
+                    && let Some(wv) = tab.webview.as_ref()
+                {
+                    probe_youtube_logs(&env.active_profile_id, tab.id, tab.nav_seq, wv, &env.proxy);
                 }
             }
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
@@ -2052,7 +2258,6 @@ fn handle_ui_command(
             ui_state.context_menu = None;
             ui_state.suggestions = None;
             ui_state.shield_panel_open = false;
-            ui_state.downloads_panel_open = false;
             set_background_blur(tabs, sidebar_wv, ui_state.profile_wheel_open);
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
             push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
@@ -2088,20 +2293,35 @@ fn handle_ui_command(
             }
         }
         UiCommand::DeleteProfile { id } => {
-            let (deleted, fallback_id) = env
+            let deleted = env
                 .profiles
                 .lock()
                 .ok()
-                .map(|mut g| {
-                    let ok = g.delete_profile(&id);
-                    (ok, g.active_profile().id.clone())
-                })
-                .unwrap_or((false, "default".to_string()));
-            if deleted {
-                if id == env.active_profile_id {
-                    let _ = env.proxy.send_event(AppEvent::SwitchProfile { id: fallback_id });
+                .and_then(|mut g| g.delete_profile(&id));
+            if let Some(removed) = deleted {
+                if removed.id == env.active_profile_id {
+                    let fallback_id = env
+                        .profiles
+                        .lock()
+                        .ok()
+                        .map(|g| g.active_id().to_string())
+                        .unwrap_or_else(|| "default".to_string());
+                    switch_active_profile(
+                        &fallback_id,
+                        window,
+                        web_context,
+                        tabs,
+                        ui_state,
+                        env,
+                        toolbar_wv,
+                        sidebar_wv,
+                        overlay_wv,
+                        window.theme(),
+                        current_theme_ref,
+                        platform,
+                    );
                 }
-                let _ = env.proxy.send_event(AppEvent::DeleteProfileRuntime { id });
+                let _ = env.proxy.send_event(AppEvent::DeleteProfileRuntime { profile: removed });
             }
         }
         UiCommand::DismissOverlay => {
@@ -2109,18 +2329,16 @@ fn handle_ui_command(
             ui_state.context_menu = None;
             ui_state.suggestions = None;
             ui_state.shield_panel_open = false;
-            ui_state.downloads_panel_open = false;
             ui_state.profile_wheel_open = false;
             if had_wheel {
                 set_background_blur(tabs, sidebar_wv, false);
             }
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
             push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
-            if had_wheel && !ui_state.needs_overlay_visible() {
-                if let Some(wv) = tabs.active_tab().webview.as_ref() {
+            if had_wheel && !ui_state.needs_overlay_visible()
+                && let Some(wv) = tabs.active_tab().webview.as_ref() {
                     let _ = wv.focus();
                 }
-            }
             if !ui_state.is_sidebar_expanded(tabs) {
                 push_sidebar_state(
                     tabs,
@@ -2136,15 +2354,16 @@ fn handle_ui_command(
             ui_state.address_bar_focused = focused;
             ui_state.context_menu = None;
             ui_state.shield_panel_open = false;
-            ui_state.downloads_panel_open = false;
             if ui_state.profile_wheel_open {
                 ui_state.profile_wheel_open = false;
                 set_background_blur(tabs, sidebar_wv, false);
             }
             if !focused {
                 ui_state.suggestions = None;
+                ui_state.selected_sug_idx = None;
                 ui_state.online_sug_terms.clear();
             } else {
+                ui_state.selected_sug_idx = None;
                 ui_state.online_sug_query = query.clone();
                 ui_state.online_sug_terms.clear();
                 ui_state.online_sug_seq = ui_state.online_sug_seq.wrapping_add(1);
@@ -2158,14 +2377,23 @@ fn handle_ui_command(
                 let trimmed = query.trim().to_string();
                 if env.settings.online_suggestions
                     && trimmed.len() >= 2
+                    && trimmed.chars().count() <= 128
                     && !trimmed.contains("://")
+                    && !trimmed.contains(':')
+                    && !trimmed.contains('/')
                     && !trimmed.contains('.')
                 {
                     let seq = ui_state.online_sug_seq;
+                    let latest_seq = shared_latest_sug_seq();
+                    latest_seq.store(seq, Ordering::Release);
                     let p = env.proxy.clone();
                     std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(140));
+                        if latest_seq.load(Ordering::Acquire) != seq {
+                            return;
+                        }
                         let terms = fetch_online_suggestions(&trimmed);
-                        if !terms.is_empty() {
+                        if !terms.is_empty() && latest_seq.load(Ordering::Acquire) == seq {
                             let _ = p.send_event(AppEvent::OnlineSuggestions { seq, terms });
                         }
                     });
@@ -2173,6 +2401,34 @@ fn handle_ui_command(
             }
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
             push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+            push_toolbar_state(window, tabs, ui_state, env, toolbar_wv, current_theme, platform);
+        }
+        UiCommand::SuggestionStep { delta } => {
+            if let Some(items) = ui_state.suggestions.as_ref().filter(|v| !v.is_empty()) {
+                let len = items.len();
+                let next_idx = match ui_state.selected_sug_idx {
+                    None => {
+                        if delta < 0 { len - 1 } else { 0 }
+                    }
+                    Some(cur) => {
+                        if delta < 0 {
+                            (cur + len - 1) % len
+                        } else {
+                            (cur + 1) % len
+                        }
+                    }
+                };
+                ui_state.selected_sug_idx = Some(next_idx);
+                let _ = overlay_wv.evaluate_script(&format!(
+                    "window.__lumenSelectSuggestion && window.__lumenSelectSuggestion({next_idx});"
+                ));
+                if let Some(item) = items.get(next_idx)
+                    && let Ok(target_json) = serde_json::to_string(&item.target) {
+                        let _ = toolbar_wv.evaluate_script(&format!(
+                            "window.__lumenFillSuggestion && window.__lumenFillSuggestion({target_json});"
+                        ));
+                    }
+            }
         }
         UiCommand::DragWindow => {
             let _ = window.drag_window();
@@ -2210,6 +2466,17 @@ fn handle_ui_command(
             ui_state.frame_hud_visible = false;
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
             push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+        }
+        UiCommand::DismissUpdateBanner => {
+            ui_state.update_banner = None;
+            sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+            push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+        }
+        UiCommand::RestartToUpdate => {
+            ui_state.update_banner = None;
+            persist_session(env, tabs);
+            let _ = crate::updater::consume_pending_update_and_launch(true);
+            *control_flow = ControlFlow::Exit;
         }
     }
 }
@@ -2264,13 +2531,15 @@ fn open_or_navigate_internal(
 ) {
     ui_state.context_menu = None;
     ui_state.shield_panel_open = false;
-    ui_state.downloads_panel_open = false;
-    if ui_state.profile_wheel_open {
-        ui_state.profile_wheel_open = false;
-        set_background_blur(tabs, sidebar_wv, false);
-    }
+    exit_fullscreen_and_reset_wheel(window, tabs, ui_state, toolbar_wv, sidebar_wv, platform);
     ui_state.suggestions = None;
-    if let Some(existing_id) = tabs.tabs().iter().find(|t| t.url == target_url).map(|t| t.id) {
+    let norm_target = normalize_internal_url(target_url);
+    if let Some(existing_id) = tabs
+        .tabs()
+        .iter()
+        .find(|t| normalize_internal_url(&t.url) == norm_target)
+        .map(|t| t.id)
+    {
         if let Some((prev_id, next_id)) = tabs.select_tab(existing_id) {
             switch_active_webview(
                 window,
@@ -2344,10 +2613,16 @@ fn handle_shortcut(
         }
         BrowserShortcut::Reload => {
             let tab = tabs.active_tab_mut();
+            let retry_url = tab.last_failed_url.take();
             if let Some(wv) = tab.webview.as_ref() {
                 tab.is_loading = true;
                 tab.blocked_count = 0;
-                let _ = wv.reload();
+                if let Some(u) = retry_url {
+                    tab.url = u.clone();
+                    let _ = wv.load_url(&u);
+                } else {
+                    let _ = wv.reload();
+                }
             }
             push_all_ui(
                 window,
@@ -2362,18 +2637,16 @@ fn handle_shortcut(
             );
         }
         BrowserShortcut::Back => {
-            if let Some(wv) = tabs.active_tab().webview.as_ref() {
-                if wv.can_go_back().unwrap_or(false) {
+            if let Some(wv) = tabs.active_tab().webview.as_ref()
+                && wv.can_go_back().unwrap_or(false) {
                     let _ = wv.go_back();
                 }
-            }
         }
         BrowserShortcut::Forward => {
-            if let Some(wv) = tabs.active_tab().webview.as_ref() {
-                if wv.can_go_forward().unwrap_or(false) {
+            if let Some(wv) = tabs.active_tab().webview.as_ref()
+                && wv.can_go_forward().unwrap_or(false) {
                     let _ = wv.go_forward();
                 }
-            }
         }
         BrowserShortcut::NewTab => {
             handle_ui_command(
@@ -2386,7 +2659,7 @@ fn handle_shortcut(
                 toolbar_wv,
                 sidebar_wv,
                 overlay_wv,
-                *current_theme,
+                current_theme,
                 platform,
                 control_flow,
             );
@@ -2420,7 +2693,7 @@ fn handle_shortcut(
                 toolbar_wv,
                 sidebar_wv,
                 overlay_wv,
-                *current_theme,
+                current_theme,
                 platform,
                 control_flow,
             );
@@ -2436,7 +2709,7 @@ fn handle_shortcut(
                 toolbar_wv,
                 sidebar_wv,
                 overlay_wv,
-                *current_theme,
+                current_theme,
                 platform,
                 control_flow,
             );
@@ -2444,7 +2717,6 @@ fn handle_shortcut(
         BrowserShortcut::FindInPage => {
             ui_state.context_menu = None;
             ui_state.shield_panel_open = false;
-            ui_state.downloads_panel_open = false;
             if ui_state.profile_wheel_open {
                 ui_state.profile_wheel_open = false;
                 set_background_blur(tabs, sidebar_wv, false);
@@ -2536,6 +2808,14 @@ fn handle_shortcut(
             );
         }
         BrowserShortcut::NextTab => {
+            exit_fullscreen_and_reset_wheel(
+                window,
+                tabs,
+                ui_state,
+                toolbar_wv,
+                sidebar_wv,
+                platform,
+            );
             if let Some((prev_id, next_id)) = tabs.cycle_tab(1) {
                 switch_active_webview(
                     window,
@@ -2570,6 +2850,14 @@ fn handle_shortcut(
             }
         }
         BrowserShortcut::PrevTab => {
+            exit_fullscreen_and_reset_wheel(
+                window,
+                tabs,
+                ui_state,
+                toolbar_wv,
+                sidebar_wv,
+                platform,
+            );
             if let Some((prev_id, next_id)) = tabs.cycle_tab(-1) {
                 switch_active_webview(
                     window,
@@ -2604,8 +2892,16 @@ fn handle_shortcut(
             }
         }
         BrowserShortcut::SelectTab(idx) => {
-            if let Some((prev_id, next_id)) = tabs.select_by_shortcut_index(idx) {
-                if prev_id != next_id {
+            exit_fullscreen_and_reset_wheel(
+                window,
+                tabs,
+                ui_state,
+                toolbar_wv,
+                sidebar_wv,
+                platform,
+            );
+            if let Some((prev_id, next_id)) = tabs.select_by_shortcut_index(idx)
+                && prev_id != next_id {
                     switch_active_webview(
                         window,
                         web_context,
@@ -2637,7 +2933,6 @@ fn handle_shortcut(
                         platform,
                     );
                 }
-            }
         }
         BrowserShortcut::ToggleFrameOverlay => {
             ui_state.frame_hud_visible = !ui_state.frame_hud_visible;
@@ -2648,7 +2943,6 @@ fn handle_shortcut(
             ui_state.profile_wheel_open = !ui_state.profile_wheel_open;
             ui_state.context_menu = None;
             ui_state.shield_panel_open = false;
-            ui_state.downloads_panel_open = false;
             ui_state.suggestions = None;
             set_background_blur(tabs, sidebar_wv, ui_state.profile_wheel_open);
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
@@ -2696,12 +2990,11 @@ fn switch_active_profile(
     current_theme: &mut Theme,
     platform: &dyn PlatformBackend,
 ) {
-    ui_state.profile_wheel_open = false;
+    exit_fullscreen_and_reset_wheel(window, tabs, ui_state, toolbar_wv, sidebar_wv, platform);
     ui_state.context_menu = None;
     ui_state.shield_panel_open = false;
-    ui_state.downloads_panel_open = false;
+    ui_state.find_bar_visible = false;
     ui_state.suggestions = None;
-    set_background_blur(tabs, sidebar_wv, false);
 
     if target_id == env.active_profile_id {
         sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
@@ -2709,15 +3002,13 @@ fn switch_active_profile(
         return;
     }
 
-    let target_profile = {
-        let Ok(mut mgr) = env.profiles.lock() else {
-            return;
-        };
-        let Some(p) = mgr.get(target_id).cloned() else {
-            return;
-        };
-        mgr.set_active(target_id);
-        p
+    let Some(target_profile) = env
+        .profiles
+        .lock()
+        .ok()
+        .and_then(|mgr| mgr.get(target_id).cloned())
+    else {
+        return;
     };
 
     ui_state.transition_seq = ui_state.transition_seq.wrapping_add(1);
@@ -2767,11 +3058,13 @@ fn switch_active_profile(
     } else {
         let profile_dir = target_profile.storage_dir(&app_data_root());
         let effective_private = env.is_private || target_profile.is_incognito;
-        let storage = match StorageService::open(profile_dir, effective_private) {
+        let storage = match StorageService::open(profile_dir.clone(), effective_private) {
             Ok(s) => Arc::new(s),
             Err(err) => {
                 eprintln!("[Lumen] Failed opening profile storage ({target_id}): {err}");
-                Arc::clone(&env.storage)
+                let mem = StorageService::open(profile_dir, true)
+                    .expect("in-memory fallback storage");
+                Arc::new(mem)
             }
         };
         let settings = storage.load_settings();
@@ -2785,6 +3078,9 @@ fn switch_active_profile(
         *tabs = incoming_tabs;
     }
 
+    if let Ok(mut mgr) = env.profiles.lock() {
+        mgr.set_active(target_id);
+    }
     env.active_profile_id = target_id.to_string();
 
     *current_theme = resolve_effective_theme(os_theme, &env.settings.theme, env.is_effective_private());
@@ -2853,34 +3149,14 @@ fn build_tabs_for_profile(
     effective_private: bool,
     restore_session: bool,
 ) -> TabManager {
+    let mut mgr = TabManager::new(INTERNAL_NEWTAB_URL.to_string());
     if !effective_private && restore_session {
         let saved = storage.load_session();
         if !saved.is_empty() {
-            let mut mgr = TabManager::new(saved[0].url.clone());
-            if let Some(t) = mgr.tab_mut(1) {
-                t.title = saved[0].title.clone();
-                t.is_pinned = saved[0].is_pinned;
-            }
-            let mut active_id = if saved[0].is_active { 1 } else { 0 };
-            for entry in saved.iter().skip(1) {
-                let id = mgr.new_tab(entry.url.clone(), false);
-                if let Some(t) = mgr.tab_mut(id) {
-                    t.title = entry.title.clone();
-                }
-                if entry.is_pinned {
-                    mgr.toggle_pin(id);
-                }
-                if entry.is_active {
-                    active_id = id;
-                }
-            }
-            if active_id != 0 {
-                let _ = mgr.select_tab(active_id);
-            }
-            return mgr;
+            mgr.restore_session_tabs(&saved);
         }
     }
-    TabManager::new(INTERNAL_NEWTAB_URL.to_string())
+    mgr
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2902,6 +3178,9 @@ fn close_tab_and_sync(
     let Some((result, dropped)) = tabs.close_tab(id) else {
         return;
     };
+    let pid = env.active_profile_id.clone();
+    cancel_pending_permissions_for_tab(ui_state, &pid, id, platform);
+    exit_fullscreen_and_reset_wheel(window, tabs, ui_state, toolbar_wv, sidebar_wv, platform);
     drop(dropped);
     platform.trim_process_memory();
 
@@ -2978,19 +3257,16 @@ fn switch_active_webview(
     theme: Theme,
     platform: &dyn PlatformBackend,
 ) {
-    if let Some(pid) = prev_id {
-        if pid != next_id {
-            if let Some(prev_tab) = tabs.tab(pid) {
-                if let Some(wv) = prev_tab.webview.as_ref() {
+    if let Some(pid) = prev_id
+        && pid != next_id
+            && let Some(prev_tab) = tabs.tab(pid)
+                && let Some(wv) = prev_tab.webview.as_ref() {
                     let _ = wv.set_visible(false);
                     platform.set_low_memory_mode(wv, true);
                     if !prev_tab.is_playing_audio && !prev_tab.is_loading {
                         platform.set_suspended(wv, true);
                     }
                 }
-            }
-        }
-    }
 
     let pg_rect = page_rect(window, ui_state.is_fullscreen);
     let needs_create = tabs.tab(next_id).is_some_and(|t| t.webview.is_none());
@@ -3017,15 +3293,14 @@ fn switch_active_webview(
                 }
             }
         }
-    } else if let Some(tab) = tabs.tab(next_id) {
-        if let Some(wv) = tab.webview.as_ref() {
+    } else if let Some(tab) = tabs.tab(next_id)
+        && let Some(wv) = tab.webview.as_ref() {
             platform.set_suspended(wv, false);
             platform.set_low_memory_mode(wv, false);
             let _ = wv.set_bounds(pg_rect);
             let _ = wv.set_visible(true);
             let _ = wv.focus();
         }
-    }
 
     if ui_state.is_sidebar_expanded(tabs) {
         let _ = sidebar_wv.set_bounds(sidebar_rect(window, true));
@@ -3041,18 +3316,46 @@ fn switch_active_webview(
 fn build_ui_webview(
     window: &Window,
     web_context: &mut WebContext,
-    html: &str,
+    ui_path: &'static str,
+    html: &'static str,
     bounds: Rect,
     proxy: &EventLoopProxy<AppEvent>,
     platform: &dyn PlatformBackend,
 ) -> Result<WebView, Box<dyn std::error::Error>> {
     let ui_proxy = proxy.clone();
     let sc_proxy = proxy.clone();
+    let expected_http = format!("http://lumen.localhost{ui_path}");
+    let expected_custom = format!("lumen://localhost{ui_path}");
 
     let mut builder = WebViewBuilder::new_with_web_context(web_context)
         .with_bounds(bounds)
         .with_transparent(true)
-        .with_html(html)
+        .with_custom_protocol("lumen".into(), move |_id, req| {
+            let host_ok = req
+                .uri()
+                .host()
+                .is_some_and(|h| h.eq_ignore_ascii_case("localhost"));
+            if host_ok && req.uri().path() == ui_path {
+                Response::builder()
+                    .status(200)
+                    .header(CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"))
+                    .header("Content-Security-Policy", HeaderValue::from_static("frame-ancestors 'none'"))
+                    .header("X-Frame-Options", HeaderValue::from_static("DENY"))
+                    .body(Cow::Borrowed(html.as_bytes()))
+                    .expect("valid ui webview response")
+            } else {
+                Response::builder()
+                    .status(404)
+                    .header(CONTENT_TYPE, HeaderValue::from_static("text/plain"))
+                    .body(Cow::Borrowed(b"Not found".as_slice()))
+                    .expect("valid 404")
+            }
+        })
+        .with_url(&expected_custom)
+        .with_navigation_handler(move |target_url| {
+            target_url.eq_ignore_ascii_case(&expected_http)
+                || target_url.eq_ignore_ascii_case(&expected_custom)
+        })
         .with_ipc_handler(move |req| {
             let origin = req.uri().to_string();
             match parse_ui_command(&origin, req.body()) {
@@ -3155,7 +3458,8 @@ fn create_page_webview(
             lower.starts_with("https://")
                 || lower.starts_with("http://")
                 || lower.starts_with("lumen://")
-                || lower.starts_with("about:")
+                || lower.starts_with("file://")
+                || lower == "about:blank"
                 || lower.starts_with("blob:")
         })
         .with_on_page_load_handler(move |event, url| {
@@ -3186,6 +3490,9 @@ fn create_page_webview(
         eprintln!("[Lumen] Page shortcut hook warning: {err}");
     }
 
+    let pid_newtab = env.active_profile_id.clone();
+    let pid_dl = env.active_profile_id.clone();
+    let pid_perm = env.active_profile_id.clone();
     let callbacks = PageLifecycleCallbacks {
         on_favicon: Box::new(move |favicon| {
             let _ = fav_proxy.send_event(AppEvent::FaviconChanged {
@@ -3202,7 +3509,10 @@ fn create_page_webview(
             });
         }),
         on_open_in_new_tab: Box::new(move |url| {
-            let _ = newtab_proxy.send_event(AppEvent::OpenInNewTab { url });
+            let _ = newtab_proxy.send_event(AppEvent::OpenInNewTab {
+                profile_id: pid_newtab.clone(),
+                url,
+            });
         }),
         on_popup_blocked: Box::new(move || {
             let _ = popup_proxy.send_event(AppEvent::PopupBlocked);
@@ -3230,10 +3540,17 @@ fn create_page_webview(
             });
         }),
         on_download_event: Box::new(move |ev| {
-            let _ = dl_proxy.send_event(AppEvent::DownloadEvent(ev));
+            let _ = dl_proxy.send_event(AppEvent::DownloadEvent {
+                profile_id: pid_dl.clone(),
+                ev,
+            });
         }),
         on_permission_request: Box::new(move |req| {
-            let _ = perm_proxy.send_event(AppEvent::PermissionRequest(req));
+            let _ = perm_proxy.send_event(AppEvent::PermissionRequest {
+                profile_id: pid_perm.clone(),
+                tab_id,
+                req,
+            });
         }),
     };
 
@@ -3252,8 +3569,54 @@ fn create_page_webview(
     ) {
         eprintln!("[Lumen] Page hook warning: {err}");
     }
+    platform.set_cursor_motion_blur(&webview, env.settings.cursor_motion_blur);
 
     Ok(webview)
+}
+
+fn internal_session_token() -> &'static str {
+    static TOKEN: OnceLock<String> = OnceLock::new();
+    TOKEN.get_or_init(|| {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        let a = RandomState::new().build_hasher().finish();
+        let b = RandomState::new().build_hasher().finish();
+        format!("{a:016x}{b:016x}")
+    })
+}
+
+fn is_lumen_request_origin(req: &Request<Vec<u8>>) -> bool {
+    let header_ok = |name: &str| -> bool {
+        let Some(val) = req.headers().get(name).and_then(|v| v.to_str().ok()) else {
+            return true;
+        };
+        let Ok(u) = Url::parse(val) else {
+            return false;
+        };
+        match u.scheme() {
+            "http" | "https" => u.host_str().is_some_and(|h| h.eq_ignore_ascii_case("lumen.localhost")),
+            "lumen" => u.host_str().is_some_and(|h| h.eq_ignore_ascii_case("localhost")),
+            _ => false,
+        }
+    };
+    header_ok("origin") && header_ok("referer")
+}
+
+fn has_valid_api_token(req: &Request<Vec<u8>>, allow_query_token: bool) -> bool {
+    let expected = internal_session_token();
+    if let Some(hdr) = req.headers().get("x-lumen-token").and_then(|v| v.to_str().ok())
+        && hdr == expected
+    {
+        return true;
+    }
+    if allow_query_token
+        && let Some(qs) = req.uri().query()
+        && url::form_urlencoded::parse(qs.as_bytes())
+            .any(|(k, v)| k == "token" && v == expected)
+    {
+        return true;
+    }
+    false
 }
 
 fn serve_internal_page(
@@ -3264,13 +3627,33 @@ fn serve_internal_page(
     profiles: &Arc<Mutex<ProfileManager>>,
     proxy: &EventLoopProxy<AppEvent>,
 ) -> Response<Cow<'static, [u8]>> {
+    if !req
+        .uri()
+        .host()
+        .is_some_and(|h| h.eq_ignore_ascii_case("localhost"))
+    {
+        return Response::builder()
+            .status(404)
+            .header(CONTENT_TYPE, HeaderValue::from_static("text/plain"))
+            .body(Cow::Borrowed(b"Not found".as_slice()))
+            .expect("valid 404");
+    }
+
     let path = req.uri().path();
     let method = req.method().clone();
+
+    if path.starts_with("/api/") {
+        let is_media = path == "/api/download-media" && method == Method::GET;
+        if !is_lumen_request_origin(&req) || !has_valid_api_token(&req, is_media) {
+            return json_response(403, br#"{"ok":false,"error":"forbidden"}"#.to_vec());
+        }
+    }
 
     if path == "/icon.png" && method == Method::GET {
         return Response::builder()
             .status(200)
             .header(CONTENT_TYPE, HeaderValue::from_static("image/png"))
+            .header("X-Content-Type-Options", HeaderValue::from_static("nosniff"))
             .body(Cow::Borrowed(LUMEN_ICON_PNG))
             .expect("valid png icon response");
     }
@@ -3279,6 +3662,7 @@ fn serve_internal_page(
         return Response::builder()
             .status(200)
             .header(CONTENT_TYPE, HeaderValue::from_static("image/x-icon"))
+            .header("X-Content-Type-Options", HeaderValue::from_static("nosniff"))
             .body(Cow::Borrowed(LUMEN_ICON_ICO))
             .expect("valid ico response");
     }
@@ -3300,16 +3684,28 @@ fn serve_internal_page(
 
     if path == "/api/settings" && method == Method::GET {
         let settings = storage.load_settings();
-        let bytes = serde_json::to_vec(&settings).unwrap_or_else(|_| b"{}".to_vec());
+        let Ok(bytes) = serde_json::to_vec(&settings) else {
+            return json_response(500, br#"{"ok":false}"#.to_vec());
+        };
         return json_response(200, bytes);
     }
 
     if path == "/api/settings" && method == Method::POST {
+        if req.body().len() > 256 * 1024 {
+            return json_response(413, br#"{"ok":false,"error":"payload too large"}"#.to_vec());
+        }
         return match serde_json::from_slice::<BrowserSettings>(req.body()) {
             Ok(mut parsed) => {
                 parsed.favorites.truncate(8);
                 parsed.tab_sleep_minutes = parsed.tab_sleep_minutes.clamp(1, 240);
-                storage.save_settings(&parsed);
+                if let Err(err) = storage.save_settings(&parsed) {
+                    return json_response(
+                        500,
+                        serde_json::json!({ "ok": false, "error": err })
+                            .to_string()
+                            .into_bytes(),
+                    );
+                }
                 let _ = proxy.send_event(AppEvent::SettingsUpdated(parsed));
                 json_response(200, br#"{"ok":true}"#.to_vec())
             }
@@ -3318,7 +3714,7 @@ fn serve_internal_page(
     }
 
     if path == "/api/history" && method == Method::GET {
-        let q = req
+        let q: String = req
             .uri()
             .query()
             .and_then(|qs| {
@@ -3326,24 +3722,31 @@ fn serve_internal_page(
                     .find(|(k, _)| k == "q")
                     .map(|(_, v)| v.into_owned())
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .chars()
+            .take(256)
+            .collect();
         let rows = storage.search_history(&q, 150);
         let bytes = serde_json::to_vec(&rows).unwrap_or_else(|_| b"[]".to_vec());
         return json_response(200, bytes);
     }
 
     if path == "/api/history/delete" && method == Method::POST {
-        let id = req
-            .uri()
-            .query()
-            .and_then(|qs| {
-                url::form_urlencoded::parse(qs.as_bytes())
-                    .find(|(k, _)| k == "id")
-                    .and_then(|(_, v)| v.parse::<i64>().ok())
-            });
-        if let Some(entry_id) = id {
-            storage.delete_history_entry(entry_id);
+        let Some(entry_id) = req.uri().query().and_then(|qs| {
+            url::form_urlencoded::parse(qs.as_bytes())
+                .find(|(k, _)| k == "id")
+                .and_then(|(_, v)| v.parse::<i64>().ok())
+        }) else {
+            return json_response(400, br#"{"ok":false,"error":"missing or invalid id"}"#.to_vec());
+        };
+        if storage.delete_history_entry(entry_id) {
+            return json_response(200, br#"{"ok":true}"#.to_vec());
         }
+        return json_response(404, br#"{"ok":false,"error":"not found"}"#.to_vec());
+    }
+
+    if path == "/api/clear-history-only" && method == Method::POST {
+        storage.clear_history();
         return json_response(200, br#"{"ok":true}"#.to_vec());
     }
 
@@ -3473,17 +3876,20 @@ fn serve_internal_page(
             return json_response(500, br#"{"ok":false}"#.to_vec());
         };
         let prev_active = mgr.active_id().to_string();
-        let ok = mgr.delete_profile(&id);
+        let removed = mgr.delete_profile(&id);
         let next_active = mgr.active_id().to_string();
         drop(mgr);
-        if ok {
+        let ok = if let Some(prof) = removed {
             if prev_active == id && next_active != id {
                 let _ = proxy.send_event(AppEvent::SwitchProfile { id: next_active });
             }
-            let _ = proxy.send_event(AppEvent::DeleteProfileRuntime { id });
-        }
+            let _ = proxy.send_event(AppEvent::DeleteProfileRuntime { profile: prof });
+            true
+        } else {
+            false
+        };
         return json_response(
-            200,
+            if ok { 200 } else { 400 },
             serde_json::json!({ "ok": ok }).to_string().into_bytes(),
         );
     }
@@ -3502,14 +3908,26 @@ fn serve_internal_page(
                 let file_exists = meta.as_ref().is_some_and(|m| m.is_file());
                 let disk_bytes = meta.map(|m| m.len() as i64).unwrap_or(0);
                 let host = host_from_url(&item.url);
-                let media_url = if file_exists
+                let is_completed = item.status == DownloadStatus::Completed;
+                let media_url = if is_completed
+                    && file_exists
                     && matches!(media_kind, "image" | "video" | "audio" | "pdf")
                 {
-                    Some(format!("/api/download-media?id={}", item.id))
+                    Some(format!(
+                        "/api/download-media?id={}&token={}",
+                        item.id,
+                        internal_session_token()
+                    ))
                 } else {
                     None
                 };
-                let cover_data_url = cached_download_cover(path_ref, media_kind, file_exists);
+                let cover_data_url = cached_download_cover(
+                    path_ref,
+                    media_kind,
+                    file_exists,
+                    is_completed,
+                    disk_bytes,
+                );
                 serde_json::json!({
                     "id": item.id,
                     "filename": item.filename,
@@ -3545,7 +3963,7 @@ fn serve_internal_page(
                 .lock()
                 .ok()
                 .and_then(|dl| dl.get(id).cloned())
-        }) else {
+        }).filter(|item| item.status == DownloadStatus::Completed) else {
             return Response::builder()
                 .status(404)
                 .header(CONTENT_TYPE, HeaderValue::from_static("text/plain"))
@@ -3570,28 +3988,16 @@ fn serve_internal_page(
 
         let range_hdr = req.headers().get(RANGE).and_then(|v| v.to_str().ok());
         if let Some(range_str) = range_hdr
-            && let Some(spec) = range_str.strip_prefix("bytes=")
+            && let Some(_) = range_str.strip_prefix("bytes=")
         {
-            let first_range = spec.split(',').next().unwrap_or("");
-            let mut parts = first_range.splitn(2, '-');
-            let start_s = parts.next().unwrap_or("").trim();
-            let end_s = parts.next().unwrap_or("").trim();
-            let start = start_s.parse::<u64>().unwrap_or(0);
-            if total_len == 0 || start >= total_len {
+            let Ok((start, requested_end)) = parse_http_range_spec(range_str, total_len) else {
                 return Response::builder()
                     .status(416)
                     .header(CONTENT_RANGE, format!("bytes */{total_len}"))
                     .body(Cow::Borrowed(b"".as_slice()))
                     .expect("valid 416");
-            }
-            let max_end = total_len - 1;
-            let requested_end = if end_s.is_empty() {
-                (start + 4 * 1024 * 1024 - 1).min(max_end)
-            } else {
-                end_s.parse::<u64>().unwrap_or(max_end).min(max_end)
             };
-            let end = requested_end.max(start);
-            let chunk_len = (end - start + 1).min(8 * 1024 * 1024);
+            let chunk_len = (requested_end - start + 1).min(8 * 1024 * 1024);
             let actual_end = start + chunk_len - 1;
             let mut buf = vec![0u8; chunk_len as usize];
             if file.seek(SeekFrom::Start(start)).is_ok() && file.read_exact(&mut buf).is_ok() {
@@ -3599,26 +4005,22 @@ fn serve_internal_page(
                     .status(206)
                     .header(CONTENT_TYPE, mime_hdr)
                     .header(ACCEPT_RANGES, HeaderValue::from_static("bytes"))
+                    .header("Content-Security-Policy", HeaderValue::from_static("sandbox"))
+                    .header("X-Content-Type-Options", HeaderValue::from_static("nosniff"))
                     .header(CONTENT_LENGTH, buf.len().to_string())
                     .header(CONTENT_RANGE, format!("bytes {start}-{actual_end}/{total_len}"))
                     .body(Cow::Owned(buf))
                     .expect("valid 206");
             }
+            return json_response(500, br#"{"ok":false}"#.to_vec());
         }
 
-        if total_len > 24 * 1024 * 1024 {
-            let chunk_len = (4 * 1024 * 1024u64).min(total_len);
-            let mut buf = vec![0u8; chunk_len as usize];
-            if file.read_exact(&mut buf).is_ok() {
-                return Response::builder()
-                    .status(206)
-                    .header(CONTENT_TYPE, mime_hdr)
-                    .header(ACCEPT_RANGES, HeaderValue::from_static("bytes"))
-                    .header(CONTENT_LENGTH, buf.len().to_string())
-                    .header(CONTENT_RANGE, format!("bytes 0-{}/{total_len}", chunk_len - 1))
-                    .body(Cow::Owned(buf))
-                    .expect("valid 206");
-            }
+        if total_len > 64 * 1024 * 1024 {
+            return Response::builder()
+                .status(413)
+                .header(CONTENT_TYPE, HeaderValue::from_static("text/plain"))
+                .body(Cow::Borrowed(b"Media too large without range".as_slice()))
+                .expect("valid 413");
         }
 
         let mut buf = Vec::with_capacity(total_len as usize);
@@ -3627,6 +4029,8 @@ fn serve_internal_page(
                 .status(200)
                 .header(CONTENT_TYPE, mime_hdr)
                 .header(ACCEPT_RANGES, HeaderValue::from_static("bytes"))
+                .header("Content-Security-Policy", HeaderValue::from_static("sandbox"))
+                .header("X-Content-Type-Options", HeaderValue::from_static("nosniff"))
                 .header(CONTENT_LENGTH, buf.len().to_string())
                 .body(Cow::Owned(buf))
                 .expect("valid media 200");
@@ -3639,17 +4043,27 @@ fn serve_internal_page(
         struct DlIdReq {
             id: DownloadId,
         }
-        if let Ok(parsed) = serde_json::from_slice::<DlIdReq>(req.body())
-            && let Some(item) = downloads
-                .lock()
-                .ok()
-                .and_then(|dl| dl.get(parsed.id).cloned())
-            && item.status == DownloadStatus::Completed
-        {
-            let p = PathBuf::from(&item.path);
-            if p.is_file() {
-                open_path_in_os(&p);
-            }
+        let Ok(parsed) = serde_json::from_slice::<DlIdReq>(req.body()) else {
+            return json_response(400, br#"{"ok":false,"error":"invalid json"}"#.to_vec());
+        };
+        let Some(item) = downloads
+            .lock()
+            .ok()
+            .and_then(|dl| dl.get(parsed.id).cloned())
+        else {
+            return json_response(404, br#"{"ok":false,"error":"not found"}"#.to_vec());
+        };
+        if item.status != DownloadStatus::Completed {
+            return json_response(400, br#"{"ok":false,"error":"not completed"}"#.to_vec());
+        }
+        let p = PathBuf::from(&item.path);
+        if !p.is_file() {
+            return json_response(404, br#"{"ok":false,"error":"file missing"}"#.to_vec());
+        }
+        if is_executable_or_script(&item.filename) {
+            reveal_in_folder(&item.path);
+        } else {
+            open_path_in_os(&p);
         }
         return json_response(200, br#"{"ok":true}"#.to_vec());
     }
@@ -3706,28 +4120,33 @@ fn serve_internal_page(
         return json_response(200, br#"{"ok":true}"#.to_vec());
     }
 
-    let html = match path {
-        "/newtab" | "/" | "" => NEWTAB_HTML,
-        "/adblock-test" => ADBLOCK_TEST_HTML,
-        "/settings" => SETTINGS_HTML,
-        "/history" => HISTORY_HTML,
-        "/downloads" => DOWNLOADS_HTML,
-        _ => "<!DOCTYPE html><html><body><h2>404 - Page Not Found</h2></body></html>",
+    let (status_code, html): (u16, &str) = match (method == Method::GET, path) {
+        (true, "/newtab" | "/" | "") => (200, NEWTAB_HTML),
+        (true, "/adblock-test") => (200, ADBLOCK_TEST_HTML),
+        (true, "/settings") => (200, SETTINGS_HTML),
+        (true, "/history") => (200, HISTORY_HTML),
+        (true, "/downloads") => (200, DOWNLOADS_HTML),
+        _ => (
+            404,
+            "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"></head><body><h2>404 - Page Not Found</h2></body></html>",
+        ),
     };
 
-    let body: Cow<'static, [u8]> = if is_private {
-        Cow::Owned(
-            html.replacen("<html lang=\"en\">", "<html lang=\"en\" data-private=\"true\">", 1)
-                .into_bytes(),
-        )
-    } else {
-        Cow::Borrowed(html.as_bytes())
-    };
+    let token_script = format!(
+        "<script>(function(){{var t=\"{}\";window.__lumenToken=t;var f=window.fetch;window.fetch=function(u,o){{var s=typeof u==='string'?u:(u&&u.url||'');var same=s.startsWith('/')||s.startsWith('http://lumen.localhost/')||s.startsWith('https://lumen.localhost/')||s.startsWith('lumen://localhost/');if(same){{o=Object.assign({{}},o);var h=new Headers(o.headers||{{}});h.set(\"X-Lumen-Token\",t);o.headers=h;}}return f.call(this,u,o);}};}})();</script>",
+        internal_session_token()
+    );
+    let mut rendered = html.replacen("<head>", &format!("<head>\n  {token_script}"), 1);
+    if is_private {
+        rendered = rendered.replacen("<html lang=\"en\">", "<html lang=\"en\" data-private=\"true\">", 1);
+    }
 
     Response::builder()
-        .status(200)
+        .status(status_code)
         .header(CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"))
-        .body(body)
+        .header("Content-Security-Policy", HeaderValue::from_static("frame-ancestors 'none'"))
+        .header("X-Frame-Options", HeaderValue::from_static("DENY"))
+        .body(Cow::Owned(rendered.into_bytes()))
         .expect("valid internal response")
 }
 
@@ -3826,6 +4245,37 @@ fn overlay_corner_rect(
     }
 }
 
+fn overlay_update_toast_rect(window: &Window) -> Rect {
+    let size = window.inner_size();
+    let scale = window.scale_factor();
+    let toolbar_h =
+        ((TOOLBAR_HEIGHT_LOGICAL * scale).round() as u32).min(size.height);
+    let w = ((368.0 * scale).round() as u32).min(size.width);
+    let h = ((148.0 * scale).round() as u32).min(size.height.saturating_sub(toolbar_h));
+    Rect {
+        position: PhysicalPosition::new(
+            size.width.saturating_sub(w) as i32,
+            size.height.saturating_sub(h) as i32,
+        )
+        .into(),
+        size: PhysicalSize::new(w, h).into(),
+    }
+}
+
+fn overlay_right_strip_rect(window: &Window) -> Rect {
+    let size = window.inner_size();
+    let scale = window.scale_factor();
+    let toolbar_h =
+        ((TOOLBAR_HEIGHT_LOGICAL * scale).round() as u32).min(size.height);
+    let w = ((368.0 * scale).round() as u32).min(size.width);
+    let h = size.height.saturating_sub(toolbar_h);
+    Rect {
+        position: PhysicalPosition::new(size.width.saturating_sub(w) as i32, toolbar_h as i32)
+            .into(),
+        size: PhysicalSize::new(w, h).into(),
+    }
+}
+
 fn sync_overlay_visibility(
     window: &Window,
     ui_state: &AppUiState,
@@ -3841,6 +4291,10 @@ fn sync_overlay_visibility(
     platform.set_low_memory_mode(overlay_wv, false);
     let rect = if ui_state.has_modal_overlay() {
         overlay_modal_rect(window)
+    } else if ui_state.update_banner.is_some() && !ui_state.find_bar_visible && !ui_state.frame_hud_visible {
+        overlay_update_toast_rect(window)
+    } else if ui_state.update_banner.is_some() {
+        overlay_right_strip_rect(window)
     } else {
         overlay_corner_rect(
             window,
@@ -3942,6 +4396,7 @@ fn push_toolbar_state(
         theme: theme_str(theme),
         reduce_motion: acc.reduce_motion,
         reduce_transparency: acc.reduce_transparency,
+        suggestions_open: ui_state.suggestions.as_ref().is_some_and(|v| !v.is_empty()),
     };
 
     if let Ok(json) = serde_json::to_string(&state) {
@@ -4037,17 +4492,6 @@ fn push_overlay_state(
         None
     };
 
-    let downloads_panel = if ui_state.downloads_panel_open {
-        Some(
-            env.downloads
-                .lock()
-                .map(|d| d.items().to_vec())
-                .unwrap_or_default(),
-        )
-    } else {
-        None
-    };
-
     let find_bar = if ui_state.find_bar_visible {
         Some(FindBarPayload { visible: true })
     } else {
@@ -4097,11 +4541,11 @@ fn push_overlay_state(
         context_menu: ui_state.context_menu.clone(),
         suggestions: ui_state.suggestions.clone(),
         shield_panel,
-        downloads_panel,
         find_bar,
         permission_prompt: ui_state.permission_queue.front().cloned(),
         profile_wheel,
         profile_transition: ui_state.profile_transition.clone(),
+        update_banner: ui_state.update_banner.clone(),
         frame_stats: ui_state.frame_stats(),
     };
 
@@ -4123,6 +4567,7 @@ fn push_overlay_state(
 fn probe_youtube_logs(
     profile_id: &str,
     tab_id: TabId,
+    nav_seq: u64,
     wv: &WebView,
     proxy: &EventLoopProxy<AppEvent>,
 ) {
@@ -4132,8 +4577,105 @@ fn probe_youtube_logs(
         let _ = p.send_event(AppEvent::YoutubeLogProbeResult {
             profile_id: pid.clone(),
             tab_id,
+            nav_seq,
             raw_json,
         });
+    });
+}
+
+fn cancel_pending_permissions_for_tab(
+    ui_state: &mut AppUiState,
+    profile_id: &str,
+    tab_id: TabId,
+    platform: &dyn PlatformBackend,
+) {
+    let mut cancelled_ids = Vec::new();
+    ui_state.permission_owners.retain(|&req_id, owner| {
+        if owner.0 == profile_id && owner.1 == tab_id {
+            cancelled_ids.push(req_id);
+            false
+        } else {
+            true
+        }
+    });
+    if cancelled_ids.is_empty() {
+        return;
+    }
+    ui_state
+        .permission_queue
+        .retain(|item| !cancelled_ids.contains(&item.req_id));
+    for req_id in cancelled_ids {
+        platform.resolve_permission(req_id, false);
+    }
+}
+
+fn exit_fullscreen_and_reset_wheel(
+    window: &Window,
+    tabs: &TabManager,
+    ui_state: &mut AppUiState,
+    toolbar_wv: &WebView,
+    sidebar_wv: &WebView,
+    _platform: &dyn PlatformBackend,
+) {
+    if ui_state.is_fullscreen {
+        ui_state.is_fullscreen = false;
+        window.set_fullscreen(None);
+        let _ = toolbar_wv.set_visible(true);
+        let _ = sidebar_wv.set_visible(true);
+    }
+    if ui_state.profile_wheel_open {
+        ui_state.profile_wheel_open = false;
+        set_background_blur(tabs, sidebar_wv, false);
+    }
+}
+
+fn shared_latest_sug_seq() -> &'static AtomicU64 {
+    static SEQ: OnceLock<AtomicU64> = OnceLock::new();
+    SEQ.get_or_init(|| AtomicU64::new(0))
+}
+
+fn start_instance_ipc_listener(proxy: &EventLoopProxy<AppEvent>) {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::io::BufRead;
+    let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") else {
+        return;
+    };
+    let Ok(addr) = listener.local_addr() else {
+        return;
+    };
+    let token = format!(
+        "{:016x}{:016x}",
+        RandomState::new().build_hasher().finish(),
+        RandomState::new().build_hasher().finish()
+    );
+    let root = app_data_root();
+    let _ = std::fs::create_dir_all(&root);
+    let _ = std::fs::write(
+        root.join("instance.lock"),
+        format!("{}\n{}\n", addr.port(), token),
+    );
+    let proxy = proxy.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let reader = std::io::BufReader::new(stream);
+            let mut lines = reader.lines();
+            let Some(Ok(sent_token)) = lines.next() else {
+                continue;
+            };
+            if sent_token.trim() != token {
+                continue;
+            }
+            let urls: Vec<String> = lines
+                .map_while(Result::ok)
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .take(16)
+                .collect();
+            if proxy.send_event(AppEvent::ExternalOpen { urls }).is_err() {
+                break;
+            }
+        }
     });
 }
 
@@ -4234,10 +4776,15 @@ fn set_background_blur(tabs: &TabManager, sidebar_wv: &WebView, blurred: bool) {
     }
 }
 
+fn shared_suggestions_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(build_suggestions_agent)
+}
+
 fn fetch_online_suggestions(query: &str) -> Vec<String> {
     let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
     let req_url = format!("https://duckduckgo.com/ac/?q={encoded}&type=list");
-    let agent = build_suggestions_agent();
+    let agent = shared_suggestions_agent();
     let Ok(mut resp) = agent.get(&req_url).call() else {
         return Vec::new();
     };
@@ -4456,11 +5003,10 @@ fn collect_startup_urls() -> Vec<String> {
             out.push(arg);
         } else {
             let p = PathBuf::from(&arg);
-            if p.is_file() {
-                if let Ok(url) = Url::from_file_path(&p) {
+            if p.is_file()
+                && let Ok(url) = Url::from_file_path(&p) {
                     out.push(url.to_string());
                 }
-            }
         }
     }
     out
@@ -4472,27 +5018,38 @@ fn adblock_data_dir() -> PathBuf {
 
 fn refresh_downloads_tabs(tabs: &TabManager) {
     for tab in tabs.tabs() {
-        if tab.url == INTERNAL_DOWNLOADS_URL
+        if normalize_internal_url(&tab.url) == INTERNAL_DOWNLOADS_URL
             && let Some(wv) = tab.webview.as_ref()
         {
-            let _ = wv.evaluate_script("window.dispatchEvent(new Event('focus'));");
+            let _ = wv.evaluate_script(
+                "window.__lumenRefreshDownloads && window.__lumenRefreshDownloads();",
+            );
         }
     }
 }
 
-fn cached_download_cover(path: &Path, media_kind: &str, file_exists: bool) -> Option<String> {
+fn cached_download_cover(
+    path: &Path,
+    media_kind: &str,
+    file_exists: bool,
+    is_completed: bool,
+    disk_bytes: i64,
+) -> Option<String> {
     if matches!(media_kind, "image" | "video") && file_exists {
         return None;
     }
+    if !is_completed || !file_exists {
+        return file_icon_data_url(path);
+    }
     static COVER_CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
     let cache = COVER_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = format!("{media_kind}:{}", path.display());
+    let key = format!("{media_kind}:{}:{disk_bytes}", path.display());
     if let Ok(g) = cache.lock()
         && let Some(cached) = g.get(&key)
     {
         return cached.clone();
     }
-    let computed = if file_exists && media_kind == "audio" {
+    let computed = if media_kind == "audio" {
         extract_mp3_cover_data_url(path).or_else(|| file_icon_data_url(path))
     } else {
         file_icon_data_url(path)
@@ -4504,6 +5061,40 @@ fn cached_download_cover(path: &Path, media_kind: &str, file_exists: bool) -> Op
         g.insert(key, computed.clone());
     }
     computed
+}
+
+fn parse_http_range_spec(range_str: &str, total_len: u64) -> Result<(u64, u64), ()> {
+    let spec = range_str.strip_prefix("bytes=").ok_or(())?;
+    let first_range = spec.split(',').next().unwrap_or("");
+    let (start_raw, end_raw) = first_range.split_once('-').ok_or(())?;
+    let start_s = start_raw.trim();
+    let end_s = end_raw.trim();
+    if total_len == 0 {
+        return Err(());
+    }
+    if start_s.is_empty() {
+        let suffix = end_s.parse::<u64>().map_err(|_| ())?;
+        if suffix == 0 {
+            return Err(());
+        }
+        let s = total_len.saturating_sub(suffix);
+        return Ok((s, total_len - 1));
+    }
+    let s = start_s.parse::<u64>().map_err(|_| ())?;
+    if s >= total_len {
+        return Err(());
+    }
+    let max_end = total_len - 1;
+    let e = if end_s.is_empty() {
+        (s + 4 * 1024 * 1024 - 1).min(max_end)
+    } else {
+        let parsed_e = end_s.parse::<u64>().map_err(|_| ())?;
+        if parsed_e < s {
+            return Err(());
+        }
+        parsed_e.min(max_end)
+    };
+    Ok((s, e))
 }
 
 #[cfg(test)]
@@ -4525,5 +5116,57 @@ mod tests {
             resolve_effective_theme(Theme::Light, &ThemePreference::Light, false),
             Theme::Light
         );
+    }
+
+    #[test]
+    fn api_origin_and_token_validation_enforced() {
+        let evil = Request::builder()
+            .method(Method::POST)
+            .uri("http://lumen.localhost/api/clear-data")
+            .header("origin", "https://evil.example")
+            .header("x-lumen-token", internal_session_token())
+            .body(Vec::new())
+            .expect("req");
+        assert!(!is_lumen_request_origin(&evil));
+
+        let spoof_host = Request::builder()
+            .method(Method::POST)
+            .uri("http://lumen.localhost/api/clear-data")
+            .header("origin", "http://lumen.localhost.evil.com")
+            .header("x-lumen-token", internal_session_token())
+            .body(Vec::new())
+            .expect("req");
+        assert!(!is_lumen_request_origin(&spoof_host));
+
+        let missing_tok = Request::builder()
+            .method(Method::POST)
+            .uri("http://lumen.localhost/api/clear-data")
+            .header("origin", "lumen://localhost/settings")
+            .body(Vec::new())
+            .expect("req");
+        assert!(is_lumen_request_origin(&missing_tok));
+        assert!(!has_valid_api_token(&missing_tok, false));
+
+        let valid = Request::builder()
+            .method(Method::POST)
+            .uri("http://lumen.localhost/api/clear-data")
+            .header("origin", "http://lumen.localhost")
+            .header("x-lumen-token", internal_session_token())
+            .body(Vec::new())
+            .expect("req");
+        assert!(is_lumen_request_origin(&valid));
+        assert!(has_valid_api_token(&valid, false));
+    }
+
+    #[test]
+    fn parses_http_range_specs_including_suffix_and_invalid() {
+        assert_eq!(parse_http_range_spec("bytes=-500", 1000), Ok((500, 999)));
+        assert_eq!(parse_http_range_spec("bytes=-5000", 1000), Ok((0, 999)));
+        assert_eq!(parse_http_range_spec("bytes=100-199", 1000), Ok((100, 199)));
+        assert_eq!(parse_http_range_spec("bytes=900-", 1000), Ok((900, 999)));
+        assert!(parse_http_range_spec("bytes=-0", 1000).is_err());
+        assert!(parse_http_range_spec("bytes=1000-1001", 1000).is_err());
+        assert!(parse_http_range_spec("bytes=500-100", 1000).is_err());
+        assert!(parse_http_range_spec("bytes=0-10", 0).is_err());
     }
 }

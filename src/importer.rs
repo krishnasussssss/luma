@@ -8,6 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const WEBKIT_TO_UNIX_EPOCH_SEC: i64 = 11_644_473_600;
 const MAX_IMPORT_HISTORY: usize = 2_000;
 const MAX_FAVORITES: usize = 8;
+const MAX_BOOKMARKS_JSON_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_BOOKMARK_DEPTH: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BrowserKind {
@@ -49,6 +51,29 @@ struct TempFileGuard(PathBuf);
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
+        for suffix in ["-wal", "-shm"] {
+            let mut side = self.0.as_os_str().to_os_string();
+            side.push(suffix);
+            let _ = std::fs::remove_file(PathBuf::from(side));
+        }
+    }
+}
+
+struct TempSqliteCopy {
+    conn: Option<Connection>,
+    _guard: TempFileGuard,
+}
+
+impl TempSqliteCopy {
+    fn connection(&self) -> &Connection {
+        self.conn.as_ref().expect("temp sqlite connection active")
+    }
+}
+
+impl Drop for TempSqliteCopy {
+    fn drop(&mut self) {
+        // Drop SQLite handle before TempFileGuard unlinks the temp copy on Windows.
+        self.conn.take();
     }
 }
 
@@ -79,39 +104,63 @@ pub fn import_browser_data(
         .ok_or_else(|| "Selected browser profile was not found".to_string())?;
 
     let mut history_imported = 0usize;
-    if import_history {
-        if let Some(hist_path) = source.history_path.as_deref() {
-            let entries = match source.kind {
-                BrowserKind::Chromium => read_chromium_history(hist_path)?,
-                BrowserKind::Firefox => read_firefox_history(hist_path)?,
+    let mut history_err: Option<String> = None;
+    if import_history
+        && let Some(hist_path) = source.history_path.as_deref() {
+            let res = match source.kind {
+                BrowserKind::Chromium => read_chromium_history(hist_path),
+                BrowserKind::Firefox => read_firefox_history(hist_path),
             };
-            history_imported = storage.import_history_entries(&entries);
+            match res {
+                Ok(entries) => {
+                    history_imported = storage.import_history_entries(&entries);
+                }
+                Err(e) => {
+                    history_err = Some(e);
+                }
+            }
         }
-    }
 
     let mut favorites_imported = 0usize;
+    let mut fav_err: Option<String> = None;
     if import_favorites {
-        let candidates = match source.kind {
+        let res = match source.kind {
             BrowserKind::Chromium => source
                 .bookmarks_path
                 .as_deref()
                 .map(read_chromium_bookmarks)
-                .transpose()?
-                .unwrap_or_default(),
+                .transpose()
+                .map(|o| o.unwrap_or_default()),
             BrowserKind::Firefox => source
                 .bookmarks_path
                 .as_deref()
                 .map(read_firefox_bookmarks)
-                .transpose()?
-                .unwrap_or_default(),
+                .transpose()
+                .map(|o| o.unwrap_or_default()),
         };
-        if !candidates.is_empty() {
-            let mut settings = storage.load_settings();
-            favorites_imported = merge_favorites(&mut settings.favorites, &candidates, MAX_FAVORITES);
-            if favorites_imported > 0 {
-                storage.save_settings(&settings);
+        match res {
+            Ok(candidates) if !candidates.is_empty() => {
+                let mut settings = storage.load_settings();
+                favorites_imported =
+                    merge_favorites(&mut settings.favorites, &candidates, MAX_FAVORITES);
+                if favorites_imported > 0
+                    && let Err(e) = storage.save_settings(&settings)
+                {
+                    fav_err = Some(e);
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                fav_err = Some(e);
             }
         }
+    }
+
+    if let (Some(he), true) = (&history_err, favorites_imported == 0 && !import_favorites) {
+        return Err(he.clone());
+    }
+    if let (Some(he), Some(fe)) = (history_err, fav_err) {
+        return Err(format!("{he}; {fe}"));
     }
 
     Ok(ImportResult {
@@ -274,7 +323,7 @@ fn push_chromium_profile(
     });
 }
 
-fn copy_sqlite_to_temp(src: &Path) -> Result<(Connection, TempFileGuard), String> {
+fn copy_sqlite_to_temp(src: &Path) -> Result<TempSqliteCopy, String> {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -283,14 +332,27 @@ fn copy_sqlite_to_temp(src: &Path) -> Result<(Connection, TempFileGuard), String
         "lumen_import_{}_{nonce}.sqlite",
         std::process::id()
     ));
-    std::fs::copy(src, &tmp).map_err(|e| format!("Failed reading browser database: {e}"))?;
     let guard = TempFileGuard(tmp.clone());
+    std::fs::copy(src, &tmp).map_err(|e| format!("Failed reading browser database: {e}"))?;
+    for suffix in ["-wal", "-shm"] {
+        let mut src_side = src.as_os_str().to_os_string();
+        src_side.push(suffix);
+        let src_side_path = PathBuf::from(src_side);
+        if src_side_path.is_file() {
+            let mut tmp_side = tmp.as_os_str().to_os_string();
+            tmp_side.push(suffix);
+            let _ = std::fs::copy(&src_side_path, PathBuf::from(tmp_side));
+        }
+    }
     let conn = Connection::open_with_flags(
         &tmp,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| format!("Failed opening copied database: {e}"))?;
-    Ok((conn, guard))
+    Ok(TempSqliteCopy {
+        conn: Some(conn),
+        _guard: guard,
+    })
 }
 
 fn webkit_us_to_unix_sec(webkit_us: i64) -> i64 {
@@ -301,17 +363,20 @@ fn webkit_us_to_unix_sec(webkit_us: i64) -> i64 {
 }
 
 fn is_importable_url(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://")
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://")) && trimmed.len() <= 2048
 }
 
 fn read_chromium_history(path: &Path) -> Result<Vec<(String, String, i64, i64)>, String> {
-    let (conn, _guard) = copy_sqlite_to_temp(path)?;
-    let mut stmt = conn
+    let db = copy_sqlite_to_temp(path)?;
+    let mut stmt = db
+        .connection()
         .prepare(
             "SELECT url, title, visit_count, last_visit_time
              FROM urls
              WHERE hidden = 0
+               AND (url LIKE 'http://%' OR url LIKE 'https://%')
              ORDER BY last_visit_time DESC
              LIMIT ?1",
         )
@@ -323,7 +388,7 @@ fn read_chromium_history(path: &Path) -> Result<Vec<(String, String, i64, i64)>,
             let title: String = row.get::<_, Option<String>>(1)?.unwrap_or_default();
             let visits: i64 = row.get::<_, Option<i64>>(2)?.unwrap_or(1).max(1);
             let last_webkit: i64 = row.get::<_, Option<i64>>(3)?.unwrap_or(0);
-            Ok((url, title, visits, webkit_us_to_unix_sec(last_webkit)))
+            Ok((url.trim().to_string(), title, visits, webkit_us_to_unix_sec(last_webkit)))
         })
         .map_err(|e| format!("Chromium history read error: {e}"))?;
 
@@ -334,12 +399,14 @@ fn read_chromium_history(path: &Path) -> Result<Vec<(String, String, i64, i64)>,
 }
 
 fn read_firefox_history(path: &Path) -> Result<Vec<(String, String, i64, i64)>, String> {
-    let (conn, _guard) = copy_sqlite_to_temp(path)?;
-    let mut stmt = conn
+    let db = copy_sqlite_to_temp(path)?;
+    let mut stmt = db
+        .connection()
         .prepare(
             "SELECT url, title, visit_count, last_visit_date
              FROM moz_places
              WHERE hidden = 0 AND visit_count > 0
+               AND (url LIKE 'http://%' OR url LIKE 'https://%')
              ORDER BY last_visit_date DESC
              LIMIT ?1",
         )
@@ -351,7 +418,7 @@ fn read_firefox_history(path: &Path) -> Result<Vec<(String, String, i64, i64)>, 
             let title: String = row.get::<_, Option<String>>(1)?.unwrap_or_default();
             let visits: i64 = row.get::<_, Option<i64>>(2)?.unwrap_or(1).max(1);
             let last_us: i64 = row.get::<_, Option<i64>>(3)?.unwrap_or(0);
-            Ok((url, title, visits, (last_us / 1_000_000).max(0)))
+            Ok((url.trim().to_string(), title, visits, (last_us / 1_000_000).max(0)))
         })
         .map_err(|e| format!("Firefox history read error: {e}"))?;
 
@@ -362,6 +429,11 @@ fn read_firefox_history(path: &Path) -> Result<Vec<(String, String, i64, i64)>, 
 }
 
 fn read_chromium_bookmarks(path: &Path) -> Result<Vec<FavoriteEntry>, String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("Failed reading Chromium Bookmarks: {e}"))?;
+    if meta.len() > MAX_BOOKMARKS_JSON_BYTES {
+        return Err("Bookmarks file exceeds 16 MB limit".to_string());
+    }
     let raw = std::fs::read_to_string(path)
         .map_err(|e| format!("Failed reading Chromium Bookmarks: {e}"))?;
     extract_chromium_bookmarks(&raw)
@@ -371,52 +443,72 @@ fn extract_chromium_bookmarks(json_str: &str) -> Result<Vec<FavoriteEntry>, Stri
     let val: serde_json::Value =
         serde_json::from_str(json_str).map_err(|e| format!("Invalid Bookmarks JSON: {e}"))?;
     let mut out = Vec::new();
+    let mut seen = HashSet::new();
     if let Some(roots) = val.get("roots").and_then(|r| r.as_object()) {
         for key in ["bookmark_bar", "other", "synced"] {
             if let Some(node) = roots.get(key) {
-                collect_chromium_bookmark_nodes(node, &mut out);
+                collect_chromium_bookmark_nodes(node, 0, &mut seen, &mut out);
             }
         }
     }
     Ok(out)
 }
 
-fn collect_chromium_bookmark_nodes(node: &serde_json::Value, out: &mut Vec<FavoriteEntry>) {
-    if out.len() >= 64 {
+fn normalize_fav_url_key(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+fn collect_chromium_bookmark_nodes(
+    node: &serde_json::Value,
+    depth: usize,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<FavoriteEntry>,
+) {
+    if out.len() >= 64 || depth > MAX_BOOKMARK_DEPTH {
         return;
     }
-    if node.get("type").and_then(|t| t.as_str()) == Some("url") {
-        if let Some(url) = node.get("url").and_then(|u| u.as_str()) {
-            if is_importable_url(url) {
-                let title = node
-                    .get("name")
-                    .and_then(|n| n.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(url)
-                    .to_string();
-                out.push(FavoriteEntry {
-                    title,
-                    url: url.to_string(),
-                });
-            }
+    if node.get("type").and_then(|t| t.as_str()) == Some("url")
+        && let Some(url) = node.get("url").and_then(|u| u.as_str())
+    {
+        let trimmed_url = url.trim();
+        if is_importable_url(trimmed_url) && seen.insert(normalize_fav_url_key(trimmed_url)) {
+            let title = node
+                .get("name")
+                .and_then(|n| n.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(trimmed_url)
+                .to_string();
+            out.push(FavoriteEntry {
+                title,
+                url: trimmed_url.to_string(),
+            });
         }
     }
     if let Some(children) = node.get("children").and_then(|c| c.as_array()) {
         for child in children {
-            collect_chromium_bookmark_nodes(child, out);
+            collect_chromium_bookmark_nodes(child, depth + 1, seen, out);
         }
     }
 }
 
 fn read_firefox_bookmarks(path: &Path) -> Result<Vec<FavoriteEntry>, String> {
-    let (conn, _guard) = copy_sqlite_to_temp(path)?;
-    let mut stmt = conn
+    let db = copy_sqlite_to_temp(path)?;
+    let mut stmt = db
+        .connection()
         .prepare(
-            "SELECT COALESCE(b.title, p.title, ''), p.url
+            "SELECT CASE
+                      WHEN length(trim(COALESCE(b.title, ''))) > 0 THEN trim(b.title)
+                      ELSE COALESCE(p.title, '')
+                    END AS title,
+                    p.url
              FROM moz_bookmarks b
              JOIN moz_places p ON b.fk = p.id
+             LEFT JOIN moz_bookmarks parent ON b.parent = parent.id
              WHERE b.type = 1
+               AND b.parent != 4
+               AND COALESCE(parent.guid, '') != 'tags________'
+               AND (p.url LIKE 'http://%' OR p.url LIKE 'https://%')
              ORDER BY b.dateAdded ASC
              LIMIT 64",
         )
@@ -426,7 +518,7 @@ fn read_firefox_bookmarks(path: &Path) -> Result<Vec<FavoriteEntry>, String> {
         .query_map([], |row| {
             let title: String = row.get(0)?;
             let url: String = row.get(1)?;
-            Ok((title, url))
+            Ok((title.trim().to_string(), url.trim().to_string()))
         })
         .map_err(|e| format!("Firefox bookmarks read error: {e}"))?;
 
@@ -434,7 +526,7 @@ fn read_firefox_bookmarks(path: &Path) -> Result<Vec<FavoriteEntry>, String> {
         .filter_map(Result::ok)
         .filter(|(_, url)| is_importable_url(url))
         .map(|(title, url)| FavoriteEntry {
-            title: if title.trim().is_empty() {
+            title: if title.is_empty() {
                 url.clone()
             } else {
                 title
@@ -449,13 +541,16 @@ fn merge_favorites(
     candidates: &[FavoriteEntry],
     cap: usize,
 ) -> usize {
-    let mut seen: HashSet<String> = existing.iter().map(|f| f.url.clone()).collect();
+    let mut seen: HashSet<String> = existing
+        .iter()
+        .map(|f| normalize_fav_url_key(&f.url))
+        .collect();
     let mut added = 0usize;
     for item in candidates {
         if existing.len() >= cap {
             break;
         }
-        if seen.insert(item.url.clone()) {
+        if seen.insert(normalize_fav_url_key(&item.url)) {
             existing.push(item.clone());
             added += 1;
         }

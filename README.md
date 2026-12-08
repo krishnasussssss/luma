@@ -29,6 +29,7 @@ A minimal, fast, macOS-inspired desktop web browser built in **Rust** with `tao`
 
 ### Prerequisites
 - Rust toolchain (edition 2024, `rustc` >= 1.92)
+- Visual Studio Build Tools (MSVC) + Windows 10/11 SDK (`rc.exe` is required by `build.rs`)
 - Microsoft Edge WebView2 Runtime (pre-installed on Windows 10/11)
 
 ### Run & Test
@@ -43,4 +44,4 @@ cd installer
 cargo build --release
 ```
 
-The compiled browser binary is output to `target/release/lumen.exe` and the setup executable to `installer/target/release/lumen-setup.exe`.
+The compiled browser binary is output to `target/release/lumen.exe` and the setup executable to `installer/target/release/lumen-setup.exe` (distributed in releases as `LumenSetup.exe`).

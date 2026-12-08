@@ -70,17 +70,30 @@
     }
 
     .tl {
-      width: 12px;
-      height: 12px;
+      position: relative;
+      width: 24px;
+      height: 24px;
       border-radius: 50%;
       border: none;
+      background: transparent;
       padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       cursor: pointer;
       transition: transform 140ms var(--spring), opacity 140ms ease;
     }
+    .tl::after {
+      content: "";
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+    }
     .tl:active { transform: scale(0.88); }
-    .tl.close { background: #FF5F57; }
-    .tl.min { background: #FEBC2E; }
+    .tl:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .tl:disabled { opacity: 0.38; cursor: default; pointer-events: none; }
+    .tl.close::after { background: #FF5F57; }
+    .tl.min::after { background: #FEBC2E; }
 
     .brand-mark {
       display: flex;
@@ -198,6 +211,10 @@
     .book:hover:not(.selected) {
       opacity: 1;
       transform: translate3d(0, -4px, 8px) rotateY(-6deg) scale(0.98);
+    }
+    .book:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 3px;
     }
 
     .book.selected {
@@ -565,12 +582,12 @@
     <header class="topbar" data-drag="true">
       <div class="topbar-left" data-drag="true">
         <div class="traffic-lights">
-          <button class="tl close" id="btn-close" title="Close"></button>
-          <button class="tl min" id="btn-min" title="Minimize"></button>
+          <button class="tl close" id="btn-close" title="Close" aria-label="Close installer"></button>
+          <button class="tl min" id="btn-min" title="Minimize" aria-label="Minimize installer"></button>
         </div>
         <div class="brand-mark" data-drag="true">
           <img src="/icon.png" alt="" />
-          <span>Lumen Setup · v0.2.0</span>
+          <span>Lumen Setup · v0.3.2</span>
         </div>
       </div>
       <div class="status-pill" id="installed-pill">
@@ -588,8 +605,8 @@
         </div>
 
         <div class="shelf-wrap">
-          <div class="shelf" id="shelf">
-            <div class="book selected" data-engine="duck_duck_go" tabindex="0">
+          <div class="shelf" id="shelf" role="radiogroup" aria-label="Default Search Engine">
+            <div class="book selected" data-engine="duck_duck_go" role="radio" aria-checked="true" tabindex="0">
               <div class="book-spine">
                 <span class="spine-index">01</span>
                 <span class="spine-title">DuckDuckGo</span>
@@ -607,7 +624,7 @@
               </div>
             </div>
 
-            <div class="book" data-engine="google" tabindex="0">
+            <div class="book" data-engine="google" role="radio" aria-checked="false" tabindex="-1">
               <div class="book-spine">
                 <span class="spine-index">02</span>
                 <span class="spine-title">Google</span>
@@ -625,7 +642,7 @@
               </div>
             </div>
 
-            <div class="book" data-engine="brave" tabindex="0">
+            <div class="book" data-engine="brave" role="radio" aria-checked="false" tabindex="-1">
               <div class="book-spine">
                 <span class="spine-index">03</span>
                 <span class="spine-title">Brave Search</span>
@@ -643,7 +660,7 @@
               </div>
             </div>
 
-            <div class="book" data-engine="bing" tabindex="0">
+            <div class="book" data-engine="bing" role="radio" aria-checked="false" tabindex="-1">
               <div class="book-spine">
                 <span class="spine-index">04</span>
                 <span class="spine-title">Bing</span>
@@ -671,17 +688,17 @@
               <span class="opt-sub">Where browser files will be saved</span>
             </div>
             <div class="path-row">
-              <input class="path-input" id="install-dir" type="text" spellcheck="false" />
+              <input class="path-input" id="install-dir" type="text" aria-label="Install folder path" spellcheck="false" />
               <button class="btn-ghost" id="btn-browse" type="button">Browse…</button>
             </div>
           </div>
 
           <div class="opt-card">
             <div class="opt-label-col">
-              <span class="opt-title">Set Lumen as Default Browser</span>
+              <span class="opt-title" id="lbl-default-browser">Set Lumen as Default Browser</span>
               <span class="opt-sub">Registers Lumen for web links and opens Windows Default Apps</span>
             </div>
-            <button class="switch on" id="sw-default-browser" type="button" role="switch" aria-checked="true"></button>
+            <button class="switch on" id="sw-default-browser" type="button" role="switch" aria-checked="true" aria-labelledby="lbl-default-browser"></button>
           </div>
         </div>
 
@@ -729,6 +746,15 @@
       let selectedEngine = "duck_duck_go";
       let setDefaultBrowser = true;
       let installedExe = "";
+      let isBusy = false;
+      const btnClose = document.getElementById("btn-close");
+
+      function setBusy(flag) {
+        isBusy = flag;
+        btnInstall.disabled = flag;
+        btnUninstall.disabled = flag;
+        btnClose.disabled = flag;
+      }
 
       function send(cmd) {
         if (window.ipc && typeof window.ipc.postMessage === "function") {
@@ -736,22 +762,38 @@
         }
       }
 
-      function selectEngine(engine) {
+      function selectEngine(engine, moveFocus) {
         selectedEngine = engine;
-        books.forEach((b) => b.classList.toggle("selected", b.dataset.engine === engine));
+        books.forEach((b) => {
+          const active = b.dataset.engine === engine;
+          b.classList.toggle("selected", active);
+          b.setAttribute("aria-checked", active ? "true" : "false");
+          b.tabIndex = active ? 0 : -1;
+          if (active && moveFocus) b.focus();
+        });
       }
 
-      books.forEach((book) => {
-        book.addEventListener("click", () => selectEngine(book.dataset.engine));
+      books.forEach((book, idx) => {
+        book.addEventListener("click", () => selectEngine(book.dataset.engine, false));
         book.addEventListener("keydown", (e) => {
-          if (e.key === "Enter" || e.key === " ") {
+          if (e.key === "ArrowRight" || e.key === "ArrowDown") {
             e.preventDefault();
-            selectEngine(book.dataset.engine);
+            const next = books[(idx + 1) % books.length];
+            selectEngine(next.dataset.engine, true);
+          } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+            e.preventDefault();
+            const prev = books[(idx + books.length - 1) % books.length];
+            selectEngine(prev.dataset.engine, true);
+          } else if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            selectEngine(book.dataset.engine, false);
           }
         });
       });
 
-      document.getElementById("btn-close").addEventListener("click", () => send({ type: "close" }));
+      btnClose.addEventListener("click", () => {
+        if (!isBusy) send({ type: "close" });
+      });
       document.getElementById("btn-min").addEventListener("click", () => send({ type: "minimize" }));
       document.querySelector(".topbar").addEventListener("mousedown", (e) => {
         if (e.button === 0 && e.target.dataset && e.target.dataset.drag === "true") {
@@ -768,6 +810,7 @@
       });
 
       btnInstall.addEventListener("click", () => {
+        if (isBusy) return;
         errBanner.classList.remove("open");
         const dir = installDirInput.value.trim();
         if (!dir) {
@@ -775,6 +818,7 @@
           errBanner.classList.add("open");
           return;
         }
+        setBusy(true);
         mainArea.classList.add("busy");
         progressBox.classList.add("open");
         doneActions.classList.remove("open");
@@ -790,6 +834,8 @@
       });
 
       btnUninstall.addEventListener("click", () => {
+        if (isBusy) return;
+        setBusy(true);
         mainArea.classList.add("busy");
         progressBox.classList.add("open");
         doneActions.classList.remove("open");
@@ -827,6 +873,7 @@
       };
 
       window.__setupDone = function (res) {
+        setBusy(false);
         if (!res.ok) {
           mainArea.classList.remove("busy");
           progressBox.classList.remove("open");

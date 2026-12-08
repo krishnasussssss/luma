@@ -1,4 +1,10 @@
 target/
+**/target/
+*.exe
+*.zip
 **/*.rs.bk
+*.pdb
+*.log
+.env
 .DS_Store
 Thumbs.db

@@ -7,6 +7,7 @@
   <title>New Tab</title>
   <style>
     :root {
+      color-scheme: light dark;
       --bg: #F5F5F7;
       --surface: #FFFFFF;
       --subtle: rgba(0, 0, 0, 0.05);
@@ -63,14 +64,6 @@
       width: 100%;
       max-width: 580px;
       padding: 24px;
-      text-align: center;
-      transform: translateY(-20px);
-    }
-
-    @media (max-width: 820px) {
-      .container {
-        padding-left: 184px;
-      }
     }
 
     .mark {
@@ -142,10 +135,53 @@
       color: var(--muted);
     }
 
+    .container {
+      text-align: center;
+    }
     .hint {
       margin-top: 18px;
       font-size: 12px;
       color: var(--muted);
+    }
+    .favorites {
+      margin-top: 22px;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+      gap: 10px;
+    }
+    .fav-tile {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 3px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--surface);
+      box-shadow: var(--shadow);
+      color: var(--text);
+      text-decoration: none;
+      text-align: left;
+      overflow: hidden;
+    }
+    .fav-tile:hover, .fav-tile:focus-visible {
+      outline: none;
+      box-shadow: var(--shadow-focus);
+    }
+    .fav-title {
+      width: 100%;
+      font-size: 12.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .fav-host {
+      width: 100%;
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
   </style>
 </head>
@@ -155,7 +191,7 @@
       <img src="/icon.png" alt="Lumen" />
     </div>
     <h1>Lumen</h1>
-    <form class="search-box" id="nt-form" autocomplete="off">
+    <form class="search-box" id="nt-form" role="search" autocomplete="off">
       <svg viewBox="0 0 16 16" aria-hidden="true">
         <circle cx="7" cy="7" r="4.25"/>
         <path d="M10.2 10.2L13.25 13.25"/>
@@ -166,41 +202,102 @@
         spellcheck="false"
         placeholder="Search or enter URL"
         aria-label="Search or enter URL"
+        autofocus
       />
     </form>
     <p class="hint">Ctrl+L address bar · Ctrl+Shift+N private window</p>
+    <nav class="favorites" id="favorites-grid" aria-label="Favorites" style="display:none"></nav>
   </main>
 
   <script>
     (function () {
       const form = document.getElementById("nt-form");
       const input = document.getElementById("nt-input");
+      const favGrid = document.getElementById("favorites-grid");
       let searchTemplate = "https://duckduckgo.com/?q=";
+      let dataLoaded = false;
+
+      function mapInternal(low) {
+        if (low === "lumen://settings" || low === "lumen://localhost/settings") return "/settings";
+        if (low === "lumen://history" || low === "lumen://localhost/history") return "/history";
+        if (low === "lumen://downloads" || low === "lumen://localhost/downloads") return "/downloads";
+        if (low === "lumen://newtab" || low === "lumen://localhost/newtab") return "/newtab";
+        if (low === "lumen://adblock-test" || low === "lumen://localhost/adblock-test") return "/adblock-test";
+        return null;
+      }
 
       function resolveTarget(raw) {
         const trimmed = raw.trim();
         if (!trimmed) return null;
+        const low = trimmed.toLowerCase();
+        const internal = mapInternal(low);
+        if (internal) return internal;
+        if (low === "about:blank" || low.startsWith("file:///")) return trimmed;
         if (/^https?:\/\//i.test(trimmed)) return trimmed;
+        if (/^localhost(:\d+)?(\/.*)?$/i.test(trimmed)) return "http://" + trimmed;
         if (!/\s/.test(trimmed) && /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?(\/.*)?$/i.test(trimmed)) {
-          return "https://" + trimmed;
+          const host = trimmed.split(/[/?#:]/)[0].toLowerCase();
+          const tld = host.split(".").pop() || "";
+          const fileExts = new Set(["js", "ts", "rs", "py", "md", "json", "yaml", "yml", "toml", "css", "html", "txt", "lock"]);
+          if (/^[a-z]{2,}$/i.test(tld) || /^xn--[a-z0-9-]+$/i.test(tld)) {
+            if (!fileExts.has(tld) || trimmed.includes("/")) {
+              return "https://" + trimmed;
+            }
+          }
         }
         return searchTemplate + encodeURIComponent(trimmed);
       }
 
-      form.addEventListener("submit", (e) => {
+      const dataPromise = fetch("/api/newtab-data")
+        .then((r) => r.json())
+        .then((data) => {
+          if (data && data.searchTemplate) searchTemplate = data.searchTemplate;
+          dataLoaded = true;
+          if (data && Array.isArray(data.favorites) && data.favorites.length > 0) {
+            const frag = document.createDocumentFragment();
+            let count = 0;
+            for (const fav of data.favorites.slice(0, 12)) {
+              if (!fav || typeof fav.url !== "string" || !/^https?:\/\//i.test(fav.url)) continue;
+              const a = document.createElement("a");
+              a.className = "fav-tile";
+              a.href = fav.url;
+              const t = document.createElement("span");
+              t.className = "fav-title";
+              t.textContent = (fav.title && fav.title.trim()) ? fav.title.trim() : fav.url;
+              const h = document.createElement("span");
+              h.className = "fav-host";
+              try {
+                h.textContent = new URL(fav.url).host;
+              } catch (_) {
+                h.textContent = fav.url;
+              }
+              a.appendChild(t);
+              a.appendChild(h);
+              frag.appendChild(a);
+              count++;
+            }
+            if (count > 0) {
+              favGrid.replaceChildren(frag);
+              favGrid.style.display = "grid";
+            }
+          }
+        })
+        .catch(() => { dataLoaded = true; });
+
+      form.addEventListener("submit", async (e) => {
         e.preventDefault();
+        if (!dataLoaded) {
+          await Promise.race([dataPromise, new Promise((r) => setTimeout(r, 350))]);
+        }
         const url = resolveTarget(input.value);
         if (url) {
           window.location.href = url;
         }
       });
 
-      fetch("/api/newtab-data")
-        .then((r) => r.json())
-        .then((data) => {
-          if (data.searchTemplate) searchTemplate = data.searchTemplate;
-        })
-        .catch(() => {});
+      if (document.activeElement === document.body) {
+        input.focus();
+      }
     })();
   </script>
 </body>

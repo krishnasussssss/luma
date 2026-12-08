@@ -72,24 +72,40 @@ pub fn resolve_omnibox_input(raw: &str, engine: SearchEngine) -> Option<String> 
     }
 
     // Explicit scheme provided by the user.
-    if trimmed.contains("://") || lower == "about:blank" {
-        if let Ok(parsed) = Url::parse(trimmed) {
-            if matches!(parsed.scheme(), "http" | "https" | "about" | "file" | "lumen") {
+    if (trimmed.contains("://") || lower == "about:blank")
+        && let Ok(parsed) = Url::parse(trimmed)
+        && matches!(parsed.scheme(), "http" | "https" | "about" | "file" | "lumen")
+    {
+        return Some(parsed.to_string());
+    }
+
+    // Bare input without spaces: check for localhost, IP (v4/v6), or domain-like host.
+    if !trimmed.chars().any(char::is_whitespace) {
+        let authority = trimmed.split(['/', '?', '#']).next().unwrap_or(trimmed);
+        if authority.starts_with('[')
+            && let Some((bracket_host, rest)) = authority.split_once(']')
+            && (rest.is_empty() || rest.starts_with(':'))
+            && bracket_host
+                .trim_start_matches('[')
+                .parse::<std::net::Ipv6Addr>()
+                .is_ok()
+        {
+            let candidate = format!("http://{trimmed}");
+            if let Ok(parsed) = Url::parse(&candidate) {
                 return Some(parsed.to_string());
             }
         }
-    }
 
-    // Bare input without spaces: check for localhost, IP, or domain-like host.
-    if !trimmed.chars().any(char::is_whitespace) {
-        let host_part = trimmed.split('/').next().unwrap_or(trimmed);
-        let host_only = host_part
+        let host_only = authority
             .split(':')
             .next()
-            .unwrap_or(host_part)
-            .to_ascii_lowercase();
+            .unwrap_or(authority)
+            .to_lowercase();
 
-        if host_only == "localhost" || host_only.parse::<std::net::Ipv4Addr>().is_ok() {
+        if host_only == "localhost"
+            || host_only.ends_with(".localhost")
+            || host_only.parse::<std::net::Ipv4Addr>().is_ok()
+        {
             let candidate = format!("http://{trimmed}");
             if let Ok(parsed) = Url::parse(&candidate) {
                 return Some(parsed.to_string());
@@ -116,35 +132,53 @@ fn looks_like_domain(host: &str) -> bool {
     let Some(tld) = labels.last() else {
         return false;
     };
-    if tld.len() < 2 || !tld.chars().all(|c| c.is_ascii_alphabetic()) {
+    let tld_valid = tld.starts_with("xn--")
+        && tld.len() > 4
+        && tld[4..].chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        || (tld.chars().count() >= 2 && tld.chars().all(char::is_alphabetic));
+    if !tld_valid {
         return false;
     }
     labels.iter().all(|label| {
         !label.is_empty()
             && !label.starts_with('-')
             && !label.ends_with('-')
-            && label
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+            && label.chars().all(|c| c.is_alphanumeric() || c == '-')
     })
+}
+
+/// Normalizes internal custom-protocol URLs (`http(s)://lumen.localhost/...` -> `lumen://localhost/...`).
+pub fn normalize_internal_url(raw_url: &str) -> String {
+    let lower = raw_url.to_ascii_lowercase();
+    if let Some(rest) = lower
+        .strip_prefix("http://lumen.localhost/")
+        .or_else(|| lower.strip_prefix("https://lumen.localhost/"))
+    {
+        let idx = raw_url.len() - rest.len();
+        return format!("lumen://localhost/{}", raw_url[idx..].trim_end_matches('/'));
+    }
+    raw_url.to_string()
 }
 
 /// Converts internal custom-protocol workaround URLs back into clean display values.
 pub fn display_url(raw_url: &str) -> (String, bool) {
     let lower = raw_url.to_ascii_lowercase();
     if lower == INTERNAL_NEWTAB_URL
-        || lower.starts_with("http://lumen.localhost/newtab")
-        || lower.starts_with("https://lumen.localhost/newtab")
+        || lower == "http://lumen.localhost/newtab"
+        || lower == "http://lumen.localhost/newtab/"
+        || lower == "https://lumen.localhost/newtab"
+        || lower == "https://lumen.localhost/newtab/"
         || lower == "about:blank"
     {
         return (String::new(), true);
     }
 
-    if let Some(rest) = raw_url
+    if let Some(rest) = lower
         .strip_prefix("http://lumen.localhost/")
-        .or_else(|| raw_url.strip_prefix("https://lumen.localhost/"))
+        .or_else(|| lower.strip_prefix("https://lumen.localhost/"))
     {
-        return (format!("lumen://{rest}"), false);
+        let idx = raw_url.len() - rest.len();
+        return (format!("lumen://{}", &raw_url[idx..]), false);
     }
 
     (raw_url.to_string(), false)
@@ -213,6 +247,21 @@ mod tests {
             resolve_omnibox_input("   ", SearchEngine::DuckDuckGo),
             None
         );
+    }
+
+    #[test]
+    fn resolves_query_unicode_and_ipv6_hosts() {
+        assert_eq!(
+            resolve_omnibox_input("example.com?x=1", SearchEngine::DuckDuckGo).as_deref(),
+            Some("https://example.com/?x=1")
+        );
+        assert_eq!(
+            resolve_omnibox_input("[::1]:3000/api", SearchEngine::DuckDuckGo).as_deref(),
+            Some("http://[::1]:3000/api")
+        );
+        let intl = resolve_omnibox_input("münchen.de", SearchEngine::DuckDuckGo).unwrap();
+        assert!(intl.starts_with("https://xn--mnchen-3ya.de"));
+        assert!(resolve_omnibox_input("JAVASCRIPT:alert(1)", SearchEngine::DuckDuckGo).is_none());
     }
 
     #[test]

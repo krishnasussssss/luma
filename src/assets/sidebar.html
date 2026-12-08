@@ -555,8 +555,13 @@
     }
 
     html.reduce-motion *,
+    html.reduce-motion *::before,
+    html.reduce-motion *::after {
+      transition-duration: 0.01ms !important;
+      animation-duration: 0.01ms !important;
+    }
     @media (prefers-reduced-motion: reduce) {
-      * {
+      *, *::before, *::after {
         transition-duration: 0.01ms !important;
         animation-duration: 0.01ms !important;
       }
@@ -634,21 +639,33 @@
         }
       }
 
+      let transitionRaf = 0;
+      let transitionGen = 0;
+
       function measureTransition(durationMs) {
+        if (transitionRaf) {
+          cancelAnimationFrame(transitionRaf);
+          transitionRaf = 0;
+        }
+        const gen = ++transitionGen;
         const samples = [];
         let last = performance.now();
         const endAt = last + durationMs;
         function step(now) {
+          if (gen !== transitionGen) return;
           const dt = now - last;
           if (dt > 0.5 && dt < 100) samples.push(dt);
           last = now;
           if (now < endAt) {
-            requestAnimationFrame(step);
-          } else if (samples.length > 0) {
-            send({ type: "report_frame_samples", samples_ms: samples });
+            transitionRaf = requestAnimationFrame(step);
+          } else {
+            transitionRaf = 0;
+            if (samples.length > 0) {
+              send({ type: "report_frame_samples", samples_ms: samples });
+            }
           }
         }
-        requestAnimationFrame(step);
+        transitionRaf = requestAnimationFrame(step);
       }
 
       sidebar.addEventListener("mouseenter", () => {
@@ -726,9 +743,20 @@
 
         row.dataset.id = String(tab.id);
         row.dataset.index = String(index);
+        row.tabIndex = 0;
         row.setAttribute("role", "tab");
         row.setAttribute("aria-selected", tab.isActive ? "true" : "false");
         row.title = tab.title || tab.hostLabel || "Tab";
+        row.addEventListener("keydown", (e) => {
+          if (e.target !== row) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            send({ type: "select_tab", id: tab.id });
+          } else if (e.key === "Delete") {
+            e.preventDefault();
+            send({ type: "close_tab", id: tab.id });
+          }
+        });
 
         const pillC = document.createElement("div");
         pillC.className = "tab-pill-collapsed";
@@ -759,6 +787,12 @@
           img.className = "favicon-img";
           img.src = tab.favicon;
           img.alt = "";
+          img.addEventListener("error", () => {
+            const mono = document.createElement("span");
+            mono.className = "monogram";
+            mono.textContent = tab.monogram || "W";
+            img.replaceWith(mono);
+          }, { once: true });
           iconSlot.appendChild(img);
         } else {
           const mono = document.createElement("span");
@@ -846,6 +880,7 @@
         // Pointer drag reorder with FLIP animation
         row.addEventListener("pointerdown", (e) => {
           if (e.button !== 0 || e.target.closest(".tab-close, .tab-shield")) return;
+          const pointerId = e.pointerId;
           const startY = e.clientY;
           let startedDrag = false;
           let currentTargetIdx = index;
@@ -856,6 +891,7 @@
               startedDrag = true;
               isDragging = true;
               row.classList.add("dragging");
+              try { row.setPointerCapture(pointerId); } catch (_) {}
             }
             if (!startedDrag) return;
             row.style.transform = `translateY(${dy}px)`;
@@ -877,27 +913,32 @@
             currentTargetIdx = bestIdx;
           }
 
-          function onUp() {
+          function finishDrag(cancelled) {
             window.removeEventListener("pointermove", onMove);
             window.removeEventListener("pointerup", onUp);
+            window.removeEventListener("pointercancel", onCancel);
+            try { if (row.hasPointerCapture(pointerId)) row.releasePointerCapture(pointerId); } catch (_) {}
             row.style.transform = "";
             row.classList.remove("dragging");
 
             if (startedDrag) {
               isDragging = false;
-              if (currentTargetIdx !== index) {
+              if (!cancelled && currentTargetIdx !== index) {
                 send({ type: "reorder_tab", id: tab.id, to_index: currentTargetIdx });
               }
               if (!isPointerInside) {
                 send({ type: "sidebar_hover", expanded: false });
               }
-            } else {
+            } else if (!cancelled) {
               send({ type: "select_tab", id: tab.id });
             }
           }
+          function onUp() { finishDrag(false); }
+          function onCancel() { finishDrag(true); }
 
           window.addEventListener("pointermove", onMove);
           window.addEventListener("pointerup", onUp);
+          window.addEventListener("pointercancel", onCancel);
         });
 
         return row;

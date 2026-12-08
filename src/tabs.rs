@@ -39,6 +39,8 @@ pub struct Tab {
     pub is_sleeping: bool,
     pub blocked_count: u64,
     pub youtube_logs: Vec<String>,
+    pub nav_seq: u64,
+    pub last_failed_url: Option<String>,
     pub zoom_factor: f64,
     pub scroll_x: f64,
     pub scroll_y: f64,
@@ -66,6 +68,8 @@ impl Tab {
             is_sleeping: false,
             blocked_count: 0,
             youtube_logs: Vec::new(),
+            nav_seq: 0,
+            last_failed_url: None,
             zoom_factor: 1.0,
             scroll_x: 0.0,
             scroll_y: 0.0,
@@ -214,25 +218,23 @@ impl TabManager {
         let idx = self.tabs.iter().position(|t| t.id == id)?;
 
         if self.tabs.len() == 1 {
-            let (url, title, old_wv, old_id) = {
+            let (url, title, old_wv) = {
                 let sole = &mut self.tabs[0];
                 if sole.is_new_tab() {
                     return Some((CloseResult::LastEmptyTab, None));
                 }
-                (
-                    sole.url.clone(),
-                    sole.title.clone(),
-                    sole.webview.take(),
-                    sole.id,
-                )
+                (sole.url.clone(), sole.title.clone(), sole.webview.take())
             };
             self.push_closed(&url, &title);
             let mut dropped_holder = Tab::new(0, INTERNAL_NEWTAB_URL.to_string());
             dropped_holder.webview = old_wv;
 
-            self.tabs[0] = Tab::new(old_id, INTERNAL_NEWTAB_URL.to_string());
+            let fresh_id = self.next_id;
+            self.next_id += 1;
+            self.tabs[0] = Tab::new(fresh_id, INTERNAL_NEWTAB_URL.to_string());
+            self.active_id = fresh_id;
             return Some((
-                CloseResult::ReplacedWithNewTab { tab_id: old_id },
+                CloseResult::ReplacedWithNewTab { tab_id: fresh_id },
                 Some(dropped_holder),
             ));
         }
@@ -261,23 +263,20 @@ impl TabManager {
             return Vec::new();
         }
         let mut removed = Vec::new();
+        let mut to_push = Vec::new();
         let mut kept = Vec::with_capacity(self.tabs.len());
         for tab in self.tabs.drain(..) {
             if tab.id == keep_id || tab.is_pinned {
                 kept.push(tab);
             } else {
-                self.closed_stack.push(ClosedTab {
-                    url: tab.url.clone(),
-                    title: tab.title.clone(),
-                });
+                to_push.push((tab.url.clone(), tab.title.clone()));
                 removed.push(tab);
             }
         }
-        if self.closed_stack.len() > 25 {
-            let overflow = self.closed_stack.len() - 25;
-            self.closed_stack.drain(0..overflow);
-        }
         self.tabs = kept;
+        for (url, title) in to_push {
+            self.push_closed(&url, &title);
+        }
         if !self.tabs.iter().any(|t| t.id == self.active_id) {
             self.active_id = keep_id;
         }
@@ -312,11 +311,7 @@ impl TabManager {
         tab.is_pinned = !tab.is_pinned;
         let pinned_now = tab.is_pinned;
 
-        let target_idx = if pinned_now {
-            self.pinned_count()
-        } else {
-            self.pinned_count()
-        };
+        let target_idx = self.pinned_count();
         self.tabs.insert(target_idx, tab);
         Some(pinned_now)
     }
@@ -348,25 +343,39 @@ impl TabManager {
             return;
         }
         let mut restored = Vec::with_capacity(saved.len());
-        let mut next_id = 1u64;
-        let mut active_id = 1u64;
+        let mut first_id = None;
+        let mut active_id = None;
         for entry in saved {
-            let mut tab = Tab::new(next_id, entry.url.clone());
+            let trimmed = entry.url.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            let safe_url = if lower.starts_with("https://")
+                || lower.starts_with("http://")
+                || lower.starts_with("lumen://")
+                || lower == "about:blank"
+            {
+                trimmed.to_string()
+            } else {
+                INTERNAL_NEWTAB_URL.to_string()
+            };
+            let id = self.next_id;
+            self.next_id += 1;
+            if first_id.is_none() {
+                first_id = Some(id);
+            }
+            let mut tab = Tab::new(id, safe_url);
             if !entry.title.trim().is_empty() {
                 tab.title = entry.title.clone();
             }
             tab.is_pinned = entry.is_pinned;
-            if entry.is_active {
-                active_id = next_id;
+            if entry.is_active && active_id.is_none() {
+                active_id = Some(id);
             }
             restored.push(tab);
-            next_id += 1;
         }
         // Keep pinned tabs ordered before unpinned tabs.
         restored.sort_by_key(|t| !t.is_pinned);
         self.tabs = restored;
-        self.active_id = active_id;
-        self.next_id = next_id;
+        self.active_id = active_id.or(first_id).unwrap_or(1);
         self.closed_stack.clear();
     }
 
@@ -390,7 +399,7 @@ impl TabManager {
     }
 
     fn push_closed(&mut self, url: &str, title: &str) {
-        if url == INTERNAL_NEWTAB_URL {
+        if crate::url_util::display_url(url).1 {
             return;
         }
         self.closed_stack.push(ClosedTab {

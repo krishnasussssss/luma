@@ -15,7 +15,7 @@
       --text: #1D1D1F;
       --muted: #6E6E73;
       --accent: #007AFF;
-      --danger: #FF3B30;
+      --danger: #C62828;
       --sep: rgba(0, 0, 0, 0.09);
       --shadow: 0 1px 4px rgba(0, 0, 0, 0.06), 0 0 0 1px rgba(0, 0, 0, 0.06);
       --shadow-menu: 0 10px 28px rgba(0, 0, 0, 0.16), 0 0 0 1px rgba(0, 0, 0, 0.08);
@@ -29,7 +29,7 @@
         --text: #F5F5F7;
         --muted: #98989D;
         --accent: #0A84FF;
-        --danger: #FF453A;
+        --danger: #C9302C;
         --sep: rgba(255, 255, 255, 0.10);
         --shadow: 0 2px 8px rgba(0, 0, 0, 0.30), 0 0 0 1px rgba(255, 255, 255, 0.08);
         --shadow-menu: 0 14px 36px rgba(0, 0, 0, 0.50), 0 0 0 1px rgba(255, 255, 255, 0.12);
@@ -44,15 +44,17 @@
       --text: #F4F0EB;
       --muted: #D5B0B0;
       --accent: #D5B0B0;
-      --danger: #D5B0B0;
+      --danger: #D9534F;
       --sep: rgba(213, 176, 176, 0.22);
       --shadow: 0 4px 14px rgba(10, 12, 32, 0.48), 0 0 0 1px rgba(213, 176, 176, 0.22);
       --shadow-menu: 0 14px 36px rgba(10, 12, 32, 0.62), 0 0 0 1px rgba(213, 176, 176, 0.26);
     }
     html[data-private="true"] .btn.primary,
-    html[data-private="true"] .btn.danger,
     html[data-private="true"] .toast {
       color: #1A1D46;
+    }
+    html[data-private="true"] .btn.danger {
+      color: #FFFFFF;
     }
     * { box-sizing: border-box; }
     body {
@@ -251,7 +253,7 @@
       width: 100%;
       max-width: 440px;
       background: var(--surface);
-      border: 1px solid var(--border);
+      border: 1px solid var(--sep);
       border-radius: 14px;
       box-shadow: 0 22px 60px rgba(0, 0, 0, 0.35);
       overflow: visible;
@@ -295,7 +297,7 @@
       height: 34px;
       padding: 0 10px;
       border-radius: 8px;
-      border: 1px solid var(--border);
+      border: 1px solid var(--sep);
       background: var(--subtle);
       color: var(--text);
       font-family: inherit;
@@ -444,6 +446,7 @@
       transform: translateY(6px);
       transition: opacity 150ms ease, transform 150ms ease;
       pointer-events: none;
+      z-index: 200;
     }
     .toast.show { opacity: 1; transform: translateY(0); }
   </style>
@@ -576,9 +579,9 @@
     <div class="card">
       <div class="card-title">Browsing History</div>
       <div class="hist-controls">
-        <input id="h-q" type="text" placeholder="Search visited pages…" spellcheck="false" />
+        <input id="h-q" type="text" placeholder="Search visited pages…" aria-label="Search visited pages" spellcheck="false" />
         <a class="btn" href="lumen://localhost/history" style="display:inline-flex;align-items:center;text-decoration:none;">Open Full Page</a>
-        <button class="btn danger" id="h-clear">Clear</button>
+        <button class="btn danger" id="h-clear">Clear History</button>
       </div>
       <div class="hist-list" id="h-list"></div>
     </div>
@@ -588,7 +591,7 @@
     <div class="import-dialog">
       <div class="import-head">
         <div class="import-title" id="import-modal-title">Import Browser Data</div>
-        <button class="hist-del" id="import-close" title="Close">×</button>
+        <button class="hist-del" id="import-close" title="Close" aria-label="Close import dialog">×</button>
       </div>
       <div class="import-body">
         <div>
@@ -603,7 +606,7 @@
           <span>New Tab Favorites (from Bookmarks)</span>
           <input type="checkbox" id="import-favorites" checked />
         </label>
-        <div class="import-status" id="import-status"></div>
+        <div class="import-status" id="import-status" aria-live="polite"></div>
       </div>
       <div class="import-foot">
         <button class="btn" id="import-cancel">Cancel</button>
@@ -612,17 +615,21 @@
     </div>
   </div>
 
-  <div class="toast" id="toast">Saved</div>
+  <div class="toast" id="toast" role="status" aria-live="polite">Saved</div>
 
   <script>
     (function () {
       let settings = null;
+      let toastTimer = null;
+      let saveInFlight = false;
+      let saveQueued = false;
       const toast = document.getElementById("toast");
 
       function showToast(msg) {
+        clearTimeout(toastTimer);
         toast.textContent = msg;
         toast.classList.add("show");
-        setTimeout(() => toast.classList.remove("show"), 1300);
+        toastTimer = setTimeout(() => toast.classList.remove("show"), 1600);
       }
 
       function optBoolToVal(v) {
@@ -747,42 +754,80 @@
       document.querySelectorAll("select").forEach(initCustomDropdown);
       document.addEventListener("click", () => closeAllDropdowns(null));
       document.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") closeAllDropdowns(null);
+        if (e.key === "Escape") {
+          const hadOpenDd = ddControllers.some((c) => c.wrap.classList.contains("open"));
+          if (hadOpenDd) {
+            closeAllDropdowns(null);
+            return;
+          }
+          if (importModal.classList.contains("open")) {
+            closeImportModal();
+          }
+        }
       });
 
       async function saveSettings() {
-        if (!settings) return;
-        settings.searchEngine = document.getElementById("s-engine").value;
-        settings.onlineSuggestions = document.getElementById("s-online-sug").checked;
-        settings.theme = document.getElementById("s-theme").value;
-        settings.reduceMotion = valToOptBool(document.getElementById("s-reduce-motion").value);
-        settings.reduceTransparency = valToOptBool(document.getElementById("s-reduce-trans").value);
-        settings.cursorMotionBlur = document.getElementById("s-cursor-blur").checked;
-        settings.tabSleepMinutes = Math.max(1, Math.min(240, Number(document.getElementById("s-sleep-min").value) || 10));
-        settings.restoreSession = document.getElementById("s-restore").checked;
-        settings.blockPopups = document.getElementById("s-popups").checked;
+        if (saveInFlight) {
+          saveQueued = true;
+          return;
+        }
+        saveInFlight = true;
+        try {
+          if (!settings) settings = {};
+          settings.searchEngine = document.getElementById("s-engine").value;
+          settings.onlineSuggestions = document.getElementById("s-online-sug").checked;
+          settings.theme = document.getElementById("s-theme").value;
+          settings.reduceMotion = valToOptBool(document.getElementById("s-reduce-motion").value);
+          settings.reduceTransparency = valToOptBool(document.getElementById("s-reduce-trans").value);
+          settings.cursorMotionBlur = document.getElementById("s-cursor-blur").checked;
+          const sleepEl = document.getElementById("s-sleep-min");
+          const rawSleep = Number(sleepEl.value);
+          const clampedSleep = Number.isFinite(rawSleep) ? Math.max(1, Math.min(240, Math.round(rawSleep))) : 10;
+          sleepEl.value = String(clampedSleep);
+          settings.tabSleepMinutes = clampedSleep;
+          settings.restoreSession = document.getElementById("s-restore").checked;
+          settings.blockPopups = document.getElementById("s-popups").checked;
 
-        const res = await fetch("/api/settings", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(settings)
-        });
-        if (res.ok) showToast("Settings saved");
+          const res = await fetch("/api/settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(settings)
+          });
+          if (!res.ok) {
+            showToast("Failed to save settings");
+          } else {
+            showToast("Settings saved");
+          }
+        } catch (_) {
+          showToast("Failed to save settings");
+        } finally {
+          saveInFlight = false;
+          if (saveQueued) {
+            saveQueued = false;
+            saveSettings();
+          }
+        }
       }
 
       async function load() {
-        const res = await fetch("/api/settings");
-        settings = await res.json();
-        document.getElementById("s-engine").value = settings.searchEngine || "duck_duck_go";
-        document.getElementById("s-online-sug").checked = Boolean(settings.onlineSuggestions);
-        document.getElementById("s-theme").value = settings.theme || "system";
-        document.getElementById("s-reduce-motion").value = optBoolToVal(settings.reduceMotion);
-        document.getElementById("s-reduce-trans").value = optBoolToVal(settings.reduceTransparency);
-        document.getElementById("s-cursor-blur").checked = settings.cursorMotionBlur !== false;
-        document.getElementById("s-sleep-min").value = settings.tabSleepMinutes || 10;
-        document.getElementById("s-restore").checked = Boolean(settings.restoreSession);
-        document.getElementById("s-popups").checked = Boolean(settings.blockPopups);
-        ddControllers.forEach((c) => c.sync());
+        try {
+          const res = await fetch("/api/settings");
+          if (!res.ok) throw new Error();
+          settings = await res.json();
+          document.getElementById("s-engine").value = settings.searchEngine || "duck_duck_go";
+          document.getElementById("s-online-sug").checked = Boolean(settings.onlineSuggestions);
+          document.getElementById("s-theme").value = settings.theme || "system";
+          document.getElementById("s-reduce-motion").value = optBoolToVal(settings.reduceMotion);
+          document.getElementById("s-reduce-trans").value = optBoolToVal(settings.reduceTransparency);
+          document.getElementById("s-cursor-blur").checked = settings.cursorMotionBlur !== false;
+          document.getElementById("s-sleep-min").value = settings.tabSleepMinutes || 10;
+          document.getElementById("s-restore").checked = Boolean(settings.restoreSession);
+          document.getElementById("s-popups").checked = Boolean(settings.blockPopups);
+          ddControllers.forEach((c) => c.sync());
+        } catch (_) {
+          settings = settings || {};
+          showToast("Could not load settings");
+        }
       }
 
       ["s-engine", "s-online-sug", "s-theme", "s-reduce-motion", "s-reduce-trans", "s-cursor-blur", "s-sleep-min", "s-restore", "s-popups"].forEach((id) => {
@@ -792,20 +837,26 @@
       const hQuery = document.getElementById("h-q");
       const hList = document.getElementById("h-list");
       let hTimer = null;
+      let hLoadSeq = 0;
 
       async function loadHistory() {
+        const seq = ++hLoadSeq;
         const q = encodeURIComponent(hQuery.value.trim());
-        const res = await fetch("/api/history?q=" + q);
-        const rows = await res.json();
-        hList.replaceChildren();
-        if (!rows || rows.length === 0) {
-          const empty = document.createElement("div");
-          empty.className = "hist-empty";
-          empty.textContent = "No history entries found.";
-          hList.appendChild(empty);
-          return;
-        }
-        rows.slice(0, 50).forEach((row) => {
+        try {
+          const res = await fetch("/api/history?q=" + q);
+          if (!res.ok) throw new Error();
+          const rows = await res.json();
+          if (seq !== hLoadSeq) return;
+          if (!Array.isArray(rows)) throw new Error();
+          hList.replaceChildren();
+          if (rows.length === 0) {
+            const empty = document.createElement("div");
+            empty.className = "hist-empty";
+            empty.textContent = "No history entries found.";
+            hList.appendChild(empty);
+            return;
+          }
+          rows.slice(0, 50).forEach((row) => {
           const item = document.createElement("div");
           item.className = "hist-row";
 
@@ -824,15 +875,23 @@
 
           const tm = document.createElement("div");
           tm.className = "hist-time";
-          tm.textContent = new Date(row.lastVisited * 1000).toLocaleString();
+          tm.textContent = (typeof row.lastVisited === "number" && row.lastVisited > 0)
+            ? new Date(row.lastVisited * 1000).toLocaleString()
+            : "";
 
           const del = document.createElement("button");
           del.className = "hist-del";
           del.title = "Remove from history";
+          del.setAttribute("aria-label", "Remove from history");
           del.textContent = "×";
           del.addEventListener("click", async () => {
-            await fetch("/api/history/delete?id=" + encodeURIComponent(row.id), { method: "POST" });
-            loadHistory();
+            try {
+              const r = await fetch("/api/history/delete?id=" + encodeURIComponent(row.id), { method: "POST" });
+              if (!r.ok) throw new Error();
+              loadHistory();
+            } catch (_) {
+              showToast("Failed to remove entry");
+            }
           });
 
           item.appendChild(link);
@@ -840,6 +899,15 @@
           item.appendChild(del);
           hList.appendChild(item);
         });
+        } catch (_) {
+          if (seq === hLoadSeq) {
+            hList.replaceChildren();
+            const err = document.createElement("div");
+            err.className = "hist-empty";
+            err.textContent = "Could not load history.";
+            hList.appendChild(err);
+          }
+        }
       }
 
       hQuery.addEventListener("input", () => {
@@ -848,18 +916,26 @@
       });
 
       document.getElementById("h-clear").addEventListener("click", async () => {
-        const res = await fetch("/api/clear-data", { method: "POST" });
-        if (res.ok) {
+        if (!window.confirm("Clear all browsing history for this profile?")) return;
+        try {
+          const res = await fetch("/api/clear-history-only", { method: "POST" });
+          if (!res.ok) throw new Error();
           showToast("History cleared");
           loadHistory();
+        } catch (_) {
+          showToast("Failed to clear history");
         }
       });
 
       document.getElementById("btn-clear-data").addEventListener("click", async () => {
-        const res = await fetch("/api/clear-data", { method: "POST" });
-        if (res.ok) {
+        if (!window.confirm("Delete browsing history, cache, and WebView cookies for this profile?")) return;
+        try {
+          const res = await fetch("/api/clear-data", { method: "POST" });
+          if (!res.ok) throw new Error();
           showToast("Browsing data cleared");
           loadHistory();
+        } catch (_) {
+          showToast("Failed to clear data");
         }
       });
 
@@ -884,14 +960,20 @@
         importRunBtn.disabled = !(importHistoryChk.checked || importFavoritesChk.checked);
       }
 
+      let lastFocusBeforeImport = null;
+
       async function openImportModal() {
+        lastFocusBeforeImport = document.activeElement;
         importModal.classList.add("open");
         importStatus.textContent = "Scanning installed browsers…";
         importSource.replaceChildren();
         importRunBtn.disabled = true;
+        document.getElementById("import-close").focus();
         try {
           const res = await fetch("/api/import/browsers");
-          detectedProfiles = await res.json();
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          const list = await res.json();
+          detectedProfiles = Array.isArray(list) ? list : [];
           const ctrl = ddControllers.find((c) => c.sel === importSource);
           if (!detectedProfiles || detectedProfiles.length === 0) {
             const opt = document.createElement("option");
@@ -920,7 +1002,25 @@
 
       function closeImportModal() {
         importModal.classList.remove("open");
+        if (lastFocusBeforeImport && typeof lastFocusBeforeImport.focus === "function") {
+          lastFocusBeforeImport.focus();
+        }
       }
+
+      importModal.addEventListener("keydown", (e) => {
+        if (e.key !== "Tab" || !importModal.classList.contains("open")) return;
+        const focusables = Array.from(importModal.querySelectorAll("button:not(:disabled), input:not(:disabled), [tabindex='0']")).filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      });
 
       document.getElementById("btn-import-data").addEventListener("click", openImportModal);
       document.getElementById("import-close").addEventListener("click", closeImportModal);
@@ -953,11 +1053,16 @@
             importRunBtn.disabled = false;
             return;
           }
-          const summary = `Imported ${data.historyImported} history entries and ${data.favoritesImported} favorites from ${data.browser}.`;
+          const hCount = Number(data.historyImported) || 0;
+          const fCount = Number(data.favoritesImported) || 0;
+          const hWord = hCount === 1 ? "entry" : "entries";
+          const fWord = fCount === 1 ? "favorite" : "favorites";
+          const summary = `Imported ${hCount} history ${hWord} and ${fCount} ${fWord} from ${data.browser || "browser"}.`;
           importStatus.textContent = summary;
           showToast("Browser data imported");
           loadHistory();
-          importRunBtn.disabled = false;
+          load();
+          importRunBtn.disabled = true;
         } catch (_) {
           importStatus.textContent = "Import failed.";
           importRunBtn.disabled = false;
@@ -969,11 +1074,13 @@
       loadProfiles();
 
       async function loadProfiles() {
-        const res = await fetch("/api/profiles");
-        const data = await res.json();
-        const pList = document.getElementById("p-list");
-        pList.replaceChildren();
-        (data.profiles || []).forEach((prof) => {
+        try {
+          const res = await fetch("/api/profiles");
+          if (!res.ok) throw new Error();
+          const data = await res.json();
+          const pList = document.getElementById("p-list");
+          pList.replaceChildren();
+          (data.profiles || []).forEach((prof) => {
           const row = document.createElement("div");
           row.className = "prof-row";
 
@@ -1012,8 +1119,15 @@
             swBtn.className = "btn";
             swBtn.textContent = "Switch";
             swBtn.addEventListener("click", async () => {
-              await fetch("/api/profiles/switch?id=" + encodeURIComponent(prof.id), { method: "POST" });
-              loadProfiles();
+              swBtn.disabled = true;
+              try {
+                const r = await fetch("/api/profiles/switch?id=" + encodeURIComponent(prof.id), { method: "POST" });
+                if (!r.ok) throw new Error();
+                loadProfiles();
+              } catch (_) {
+                swBtn.disabled = false;
+                showToast("Failed to switch profile");
+              }
             });
             right.appendChild(swBtn);
           }
@@ -1022,11 +1136,18 @@
             const delBtn = document.createElement("button");
             delBtn.className = "hist-del";
             delBtn.title = "Delete profile";
+            delBtn.setAttribute("aria-label", `Delete profile ${prof.name}`);
             delBtn.textContent = "×";
             delBtn.addEventListener("click", async () => {
-              await fetch("/api/profiles/delete?id=" + encodeURIComponent(prof.id), { method: "POST" });
-              loadProfiles();
-              showToast("Profile deleted");
+              if (!window.confirm(`Delete profile "${prof.name}" and its local data?`)) return;
+              try {
+                const r = await fetch("/api/profiles/delete?id=" + encodeURIComponent(prof.id), { method: "POST" });
+                if (!r.ok) throw new Error();
+                loadProfiles();
+                showToast("Profile deleted");
+              } catch (_) {
+                showToast("Failed to delete profile");
+              }
             });
             right.appendChild(delBtn);
           }
@@ -1035,6 +1156,16 @@
           row.appendChild(right);
           pList.appendChild(row);
         });
+        } catch (_) {
+          const pList = document.getElementById("p-list");
+          if (pList) {
+            pList.replaceChildren();
+            const err = document.createElement("div");
+            err.className = "hist-empty";
+            err.textContent = "Could not load profiles.";
+            pList.appendChild(err);
+          }
+        }
       }
 
       document.getElementById("p-add").addEventListener("click", async () => {
@@ -1044,20 +1175,28 @@
         const colorBEl = document.getElementById("p-color-b");
         const name = nameEl.value.trim();
         if (!name) return;
-        await fetch("/api/profiles", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name,
-            isIncognito: incogEl.checked,
-            colorA: colorAEl.value,
-            colorB: colorBEl.value
-          })
-        });
-        nameEl.value = "";
-        incogEl.checked = false;
-        loadProfiles();
-        showToast("Profile created");
+        try {
+          const r = await fetch("/api/profiles", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              name,
+              isIncognito: incogEl.checked,
+              colorA: colorAEl.value,
+              colorB: colorBEl.value
+            })
+          });
+          if (!r.ok) {
+            showToast("Could not create profile");
+            return;
+          }
+          nameEl.value = "";
+          incogEl.checked = false;
+          loadProfiles();
+          showToast("Profile created");
+        } catch (_) {
+          showToast("Could not create profile");
+        }
       });
     })();
   </script>
