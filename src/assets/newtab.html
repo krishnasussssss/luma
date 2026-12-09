@@ -143,46 +143,6 @@
       font-size: 12px;
       color: var(--muted);
     }
-    .favorites {
-      margin-top: 22px;
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
-      gap: 10px;
-    }
-    .fav-tile {
-      display: flex;
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 3px;
-      padding: 10px 12px;
-      border-radius: 10px;
-      background: var(--surface);
-      box-shadow: var(--shadow);
-      color: var(--text);
-      text-decoration: none;
-      text-align: left;
-      overflow: hidden;
-    }
-    .fav-tile:hover, .fav-tile:focus-visible {
-      outline: none;
-      box-shadow: var(--shadow-focus);
-    }
-    .fav-title {
-      width: 100%;
-      font-size: 12.5px;
-      font-weight: 600;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .fav-host {
-      width: 100%;
-      font-size: 11px;
-      color: var(--muted);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
   </style>
 </head>
 <body>
@@ -206,14 +166,12 @@
       />
     </form>
     <p class="hint">Ctrl+L address bar · Ctrl+Shift+N private window</p>
-    <nav class="favorites" id="favorites-grid" aria-label="Favorites" style="display:none"></nav>
   </main>
 
   <script>
     (function () {
       const form = document.getElementById("nt-form");
       const input = document.getElementById("nt-input");
-      const favGrid = document.getElementById("favorites-grid");
       let searchTemplate = "https://duckduckgo.com/?q=";
       let dataLoaded = false;
 
@@ -253,34 +211,6 @@
         .then((data) => {
           if (data && data.searchTemplate) searchTemplate = data.searchTemplate;
           dataLoaded = true;
-          if (data && Array.isArray(data.favorites) && data.favorites.length > 0) {
-            const frag = document.createDocumentFragment();
-            let count = 0;
-            for (const fav of data.favorites.slice(0, 12)) {
-              if (!fav || typeof fav.url !== "string" || !/^https?:\/\//i.test(fav.url)) continue;
-              const a = document.createElement("a");
-              a.className = "fav-tile";
-              a.href = fav.url;
-              const t = document.createElement("span");
-              t.className = "fav-title";
-              t.textContent = (fav.title && fav.title.trim()) ? fav.title.trim() : fav.url;
-              const h = document.createElement("span");
-              h.className = "fav-host";
-              try {
-                h.textContent = new URL(fav.url).host;
-              } catch (_) {
-                h.textContent = fav.url;
-              }
-              a.appendChild(t);
-              a.appendChild(h);
-              frag.appendChild(a);
-              count++;
-            }
-            if (count > 0) {
-              favGrid.replaceChildren(frag);
-              favGrid.style.display = "grid";
-            }
-          }
         })
         .catch(() => { dataLoaded = true; });
 

@@ -8,3 +8,10 @@ target/
 .env
 .DS_Store
 Thumbs.db
+tests/
+**/tests/
+*_test.rs
+test-results/
+coverage/
+*.profraw
+*.profdata
