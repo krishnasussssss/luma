@@ -80,6 +80,7 @@ pub trait PlatformBackend {
     fn configure_window(&self, window: &Window, theme: Theme, reduce_transparency: bool);
     fn update_window_theme(&self, window: &Window, theme: Theme, reduce_transparency: bool);
     fn system_accessibility(&self) -> SystemAccessibility;
+    fn display_refresh_hz(&self, window: &Window) -> u32;
     fn stop_loading(&self, webview: &WebView) -> Result<(), String>;
     fn bring_to_front(&self, webview: &WebView);
     fn is_playing_audio(&self, webview: &WebView) -> bool;
@@ -90,7 +91,6 @@ pub trait PlatformBackend {
     fn cancel_download(&self, id: DownloadId);
     fn resolve_permission(&self, req_id: u64, allow: bool);
     fn configure_chrome_webview(&self, webview: &WebView);
-    fn set_cursor_motion_blur(&self, webview: &WebView, enabled: bool);
     fn set_low_memory_mode(&self, webview: &WebView, low: bool);
     fn set_suspended(&self, webview: &WebView, suspended: bool);
     fn trim_process_memory(&self);

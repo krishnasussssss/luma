@@ -547,7 +547,7 @@
         function step(now) {
           if (gen !== transitionGen) return;
           const dt = now - last;
-          if (dt > 0.5 && dt < 100) samples.push(dt);
+          if (dt > 0.2 && dt < 100) samples.push(dt);
           last = now;
           if (now < endAt) {
             transitionRaf = requestAnimationFrame(step);

@@ -58,8 +58,9 @@ use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
-    GetObjectW, HGDIOBJ, ReleaseDC,
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DEVMODEW, DIB_RGB_COLORS, DeleteObject,
+    ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetDC, GetDIBits, GetMonitorInfoW, GetObjectW,
+    HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow, ReleaseDC,
 };
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
 use windows::Win32::System::Com::IStream;
@@ -99,7 +100,6 @@ pub struct WindowsBackend {
         >,
     >,
     next_perm_id: Arc<AtomicU64>,
-    cursor_blur_enabled: Arc<AtomicBool>,
 }
 
 fn random_download_seed() -> u64 {
@@ -120,7 +120,6 @@ impl WindowsBackend {
             next_download_id: Arc::new(AtomicU64::new(random_download_seed())),
             pending_permissions: Arc::new(Mutex::new(HashMap::new())),
             next_perm_id: Arc::new(AtomicU64::new(1)),
-            cursor_blur_enabled: Arc::new(AtomicBool::new(true)),
         }
     }
 }
@@ -219,6 +218,41 @@ impl PlatformBackend for WindowsBackend {
         }
     }
 
+    fn display_refresh_hz(&self, window: &Window) -> u32 {
+        unsafe {
+            let hwnd = HWND(window.hwnd() as _);
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFOEXW {
+                monitorInfo: windows::Win32::Graphics::Gdi::MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFOEXW>() as u32,
+                    ..Default::default()
+                },
+                szDevice: [0; 32],
+            };
+            let mut dm = DEVMODEW {
+                dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+                ..Default::default()
+            };
+            let ok = if !hmon.is_invalid()
+                && GetMonitorInfoW(hmon, (&raw mut mi).cast()).as_bool()
+            {
+                EnumDisplaySettingsW(
+                    windows_core::PCWSTR(mi.szDevice.as_ptr()),
+                    ENUM_CURRENT_SETTINGS,
+                    &raw mut dm,
+                )
+                .as_bool()
+            } else {
+                EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &raw mut dm).as_bool()
+            };
+            if ok && (30..=500).contains(&dm.dmDisplayFrequency) {
+                dm.dmDisplayFrequency
+            } else {
+                60
+            }
+        }
+    }
+
     fn stop_loading(&self, webview: &WebView) -> Result<(), String> {
         unsafe { webview.webview().Stop() }.map_err(|e| format!("WebView2 Stop failed: {e}"))
     }
@@ -311,21 +345,7 @@ impl PlatformBackend for WindowsBackend {
                 }
             }
         }
-        inject_cursor_motion_blur(&core, Arc::clone(&self.cursor_blur_enabled));
         self.set_low_memory_mode(webview, true);
-    }
-
-    fn set_cursor_motion_blur(&self, webview: &WebView, enabled: bool) {
-        self.cursor_blur_enabled.store(enabled, Ordering::Relaxed);
-        let script = if enabled {
-            "window.__lumenCursorBlurSet&&window.__lumenCursorBlurSet(true);"
-        } else {
-            "window.__lumenCursorBlurSet&&window.__lumenCursorBlurSet(false);"
-        };
-        let h = HSTRING::from(script);
-        unsafe {
-            let _ = webview.webview().ExecuteScript(&h, None);
-        }
     }
 
     fn set_low_memory_mode(&self, webview: &WebView, low: bool) {
@@ -767,10 +787,10 @@ impl PlatformBackend for WindowsBackend {
                 let mut uri_pwstr = PWSTR::null();
                     args.Uri(&mut uri_pwstr)?;
                     let uri = take_pwstr(uri_pwstr);
-                    let origin = origin_from_url(&uri);
-                    if origin.is_empty() {
+                    let Some(origin) = web_origin_from_url(&uri) else {
+                        args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
                         return Ok(());
-                    }
+                    };
                     if let Some(saved) = storage_perm.get_permission(&origin, kind_str) {
                         args.SetState(if saved {
                             COREWEBVIEW2_PERMISSION_STATE_ALLOW
@@ -1051,9 +1071,6 @@ impl PlatformBackend for WindowsBackend {
                 .map_err(|e| format!("add_WebResourceRequested: {e}"))?;
         }
 
-        // 10. Subtle 60fps cursor motion blur across all pages & frames (idle-zero CPU when resting)
-        inject_cursor_motion_blur(&core, Arc::clone(&self.cursor_blur_enabled));
-
         Ok(())
     }
 }
@@ -1181,165 +1198,6 @@ pub(super) fn extract_shell_icon_bmp_data_url(path: &Path) -> Option<String> {
     result
 }
 
-fn inject_cursor_motion_blur(core: &ICoreWebView2, enabled_flag: Arc<AtomicBool>) {
-    let blur_h = HSTRING::from(CURSOR_MOTION_BLUR_JS);
-    let init_state = if enabled_flag.load(Ordering::Relaxed) {
-        "window.__lumenCursorBlurSet&&window.__lumenCursorBlurSet(true);"
-    } else {
-        "window.__lumenCursorBlurSet&&window.__lumenCursorBlurSet(false);"
-    };
-    let init_h = HSTRING::from(init_state);
-    let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
-        move |_hr, _id| Ok(()),
-    ));
-    unsafe {
-        let _ = core.AddScriptToExecuteOnDocumentCreated(&blur_h, &done);
-        let _ = core.ExecuteScript(&blur_h, None);
-        let _ = core.ExecuteScript(&init_h, None);
-    }
-    let core_nav = core.clone();
-    let nav_done = NavigationCompletedEventHandler::create(Box::new(move |_s, _a| {
-        let bh = HSTRING::from(CURSOR_MOTION_BLUR_JS);
-        let state = if enabled_flag.load(Ordering::Relaxed) {
-            "window.__lumenCursorBlurSet&&window.__lumenCursorBlurSet(true);"
-        } else {
-            "window.__lumenCursorBlurSet&&window.__lumenCursorBlurSet(false);"
-        };
-        let sh = HSTRING::from(state);
-        unsafe {
-            let _ = core_nav.ExecuteScript(&bh, None);
-            let _ = core_nav.ExecuteScript(&sh, None);
-        }
-        Ok(())
-    }));
-    let mut token = 0i64;
-    unsafe {
-        let _ = core.add_NavigationCompleted(&nav_done, &mut token);
-    }
-}
-
-const CURSOR_MOTION_BLUR_JS: &str = r#"(function(){
-if(window.__lumenCursorBlur)return;
-window.__lumenCursorBlur=true;
-var reduced=false;
-try{reduced=!!(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches);}catch(_){}
-var enabled=!reduced;
-var pts=[],raf=0,cv=null,ctx=null,dpr=1,TTL=115;
-function clearTrail(){
-  pts.length=0;
-  if(raf){cancelAnimationFrame(raf);raf=0;}
-  if(ctx&&cv){ctx.clearRect(0,0,window.innerWidth||1,window.innerHeight||1);}
-}
-window.__lumenCursorBlurSet=function(v){
-  enabled=!!v&&!reduced;
-  if(!enabled)clearTrail();
-};
-function ensureCanvas(){
-  if(cv&&cv.isConnected)return true;
-  var root=document.documentElement;
-  if(!root)return false;
-  cv=document.createElement('canvas');
-  cv.setAttribute('aria-hidden','true');
-  cv.style.cssText='position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;pointer-events:none!important;z-index:2147483647!important;margin:0!important;padding:0!important;border:0!important;background:transparent!important;';
-  root.appendChild(cv);
-  ctx=cv.getContext('2d',{alpha:true});
-  resize();
-  window.addEventListener('resize',resize,{passive:true});
-  return !!ctx;
-}
-function resize(){
-  if(!cv||!ctx)return;
-  dpr=Math.min(window.devicePixelRatio||1,2);
-  var w=Math.max(1,window.innerWidth||1),h=Math.max(1,window.innerHeight||1);
-  if(cv.width!==Math.round(w*dpr)||cv.height!==Math.round(h*dpr)){
-    cv.width=Math.round(w*dpr);
-    cv.height=Math.round(h*dpr);
-    ctx.setTransform(dpr,0,0,dpr,0,0);
-  }
-}
-function stampPointer(x,y,a){
-  ctx.save();
-  ctx.translate(x,y);
-  ctx.beginPath();
-  ctx.moveTo(0,0);ctx.lineTo(0,15);ctx.lineTo(3.8,11.6);
-  ctx.lineTo(6.6,17);ctx.lineTo(8.8,15.8);ctx.lineTo(6,10.3);
-  ctx.lineTo(10.8,9.8);ctx.closePath();
-  ctx.strokeStyle='rgba(10,14,24,'+(a*0.44).toFixed(3)+')';
-  ctx.lineWidth=1.5;
-  ctx.lineJoin='round';
-  ctx.stroke();
-  ctx.fillStyle='rgba(244,248,255,'+(a*0.58).toFixed(3)+')';
-  ctx.fill();
-  ctx.restore();
-}
-function draw(){
-  raf=0;
-  if(!ctx)return;
-  var now=performance.now();
-  while(pts.length&&(now-pts[0].t)>TTL)pts.shift();
-  ctx.clearRect(0,0,window.innerWidth||1,window.innerHeight||1);
-  if(pts.length>=2){
-    ctx.save();
-    ctx.lineCap='round';
-    ctx.lineJoin='round';
-    for(var w=1;w<pts.length;w++){
-      var p0=pts[w-1],p1=pts[w];
-      var wd=Math.hypot(p1.x-p0.x,p1.y-p0.y);
-      if(wd<2||wd>260)continue;
-      var k=Math.max(0,1-(now-p1.t)/TTL);
-      ctx.beginPath();ctx.moveTo(p0.x,p0.y);ctx.lineTo(p1.x,p1.y);
-      ctx.strokeStyle='rgba(15,22,38,'+(k*0.14).toFixed(3)+')';
-      ctx.lineWidth=8.5*k+1.2;ctx.stroke();
-      ctx.strokeStyle='rgba(230,242,255,'+(k*0.26).toFixed(3)+')';
-      ctx.lineWidth=3.6*k+0.6;ctx.stroke();
-    }
-    try{ctx.filter='blur(1.6px)';}catch(_){}
-    for(var i=1;i<pts.length;i++){
-      var a=pts[i-1],b=pts[i];
-      var dist=Math.hypot(b.x-a.x,b.y-a.y);
-      if(dist<2||dist>260)continue;
-      var steps=Math.min(8,Math.max(1,Math.floor(dist/5)));
-      for(var s=0;s<steps;s++){
-        var frac=s/steps;
-        var sx=a.x+(b.x-a.x)*frac;
-        var sy=a.y+(b.y-a.y)*frac;
-        var st=a.t+(b.t-a.t)*frac;
-        var gk=Math.max(0,1-(now-st)/TTL);
-        var fade=gk*gk*0.24;
-        if(fade>0.012)stampPointer(sx,sy,fade);
-      }
-    }
-    ctx.restore();
-  }
-  if(pts.length){
-    raf=requestAnimationFrame(draw);
-  }
-}
-function pushSample(x,y){
-  var now=performance.now();
-  var last=pts[pts.length-1];
-  if(last&&Math.abs(last.x-x)+Math.abs(last.y-y)<1.5)return;
-  pts.push({x:x,y:y,t:now});
-  if(pts.length>14)pts.shift();
-  if(!raf)raf=requestAnimationFrame(draw);
-}
-function onMove(e){
-  if(!enabled||document.hidden)return;
-  if(!ensureCanvas())return;
-  var list=typeof e.getCoalescedEvents==='function'?e.getCoalescedEvents():null;
-  if(list&&list.length){
-    for(var i=0;i<list.length;i++)pushSample(list[i].clientX,list[i].clientY);
-  }else{
-    pushSample(e.clientX,e.clientY);
-  }
-}
-if(window.PointerEvent){
-  window.addEventListener('pointermove',onMove,{passive:true,capture:true});
-}else{
-  window.addEventListener('mousemove',onMove,{passive:true,capture:true});
-}
-})();"#;
-
 fn map_permission_kind(kind: COREWEBVIEW2_PERMISSION_KIND) -> Option<&'static str> {
     if kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA {
         Some("camera")
@@ -1355,12 +1213,8 @@ fn map_permission_kind(kind: COREWEBVIEW2_PERMISSION_KIND) -> Option<&'static st
 fn unique_download_path(file_name: &str) -> PathBuf {
     let dir = default_download_dir();
     let _ = std::fs::create_dir_all(&dir);
-    let safe_name = Path::new(file_name)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("download");
-    let candidate = dir.join(safe_name);
+    let safe_name = crate::downloads::sanitize_download_filename(file_name);
+    let candidate = dir.join(&safe_name);
     if !candidate.exists() {
         return candidate;
     }
@@ -1383,18 +1237,17 @@ fn unique_download_path(file_name: &str) -> PathBuf {
     dir.join(format!("{stem}_{}{ext}", now_epoch_i64()))
 }
 
-fn origin_from_url(raw: &str) -> String {
-    let Ok(parsed) = url::Url::parse(raw) else {
-        return host_from_url(raw);
-    };
-    let Some(host) = parsed.host_str() else {
-        return String::new();
-    };
+fn web_origin_from_url(raw: &str) -> Option<String> {
+    let parsed = url::Url::parse(raw).ok()?;
     let scheme = parsed.scheme().to_ascii_lowercase();
-    match parsed.port() {
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    Some(match parsed.port() {
         Some(port) => format!("{scheme}://{host}:{port}"),
         None => format!("{scheme}://{host}"),
-    }
+    })
 }
 
 fn is_allowed_link_scheme(raw: &str) -> bool {
@@ -1564,4 +1417,25 @@ fn read_istream_bytes_exact(stream: &IStream, max_bytes: usize) -> Option<Vec<u8
         out.extend_from_slice(&buf[..read as usize]);
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_strict_http_https_permission_origins_only() {
+        assert_eq!(
+            web_origin_from_url("https://Meet.Example:8443/room?a=1"),
+            Some("https://meet.example:8443".to_string())
+        );
+        assert_eq!(
+            web_origin_from_url("http://localhost/test"),
+            Some("http://localhost".to_string())
+        );
+        assert_eq!(web_origin_from_url("file:///C:/secret.html"), None);
+        assert_eq!(web_origin_from_url("javascript:alert(1)"), None);
+        assert_eq!(web_origin_from_url("lumen://settings"), None);
+        assert_eq!(web_origin_from_url("data:text/html,hi"), None);
+    }
 }

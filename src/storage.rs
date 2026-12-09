@@ -35,7 +35,6 @@ pub struct BrowserSettings {
     pub theme: ThemePreference,
     pub reduce_motion: Option<bool>,
     pub reduce_transparency: Option<bool>,
-    pub cursor_motion_blur: bool,
     pub favorites: Vec<FavoriteEntry>,
 }
 
@@ -51,7 +50,6 @@ impl Default for BrowserSettings {
             theme: ThemePreference::System,
             reduce_motion: None,
             reduce_transparency: None,
-            cursor_motion_blur: true,
             favorites: vec![
                 FavoriteEntry {
                     title: "DuckDuckGo".to_string(),

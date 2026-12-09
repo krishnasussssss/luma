@@ -201,6 +201,8 @@ pub struct FrameStatsPayload {
     pub p95_ms: f64,
     pub max_ms: f64,
     pub fps: f64,
+    pub target_fps: f64,
+    pub budget_ms: f64,
     pub under_budget_pct: f64,
     pub sample_count: usize,
     pub recent_ms: Vec<f64>,
@@ -278,7 +280,10 @@ pub fn is_trusted_ui_uri(uri: &str) -> bool {
     let Ok(parsed) = url::Url::parse(uri) else {
         return false;
     };
-    match parsed.scheme() {
+    if parsed.port().is_some() || !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let host_ok = match parsed.scheme() {
         "http" | "https" => parsed
             .host_str()
             .is_some_and(|h| h.eq_ignore_ascii_case("lumen.localhost")),
@@ -286,7 +291,12 @@ pub fn is_trusted_ui_uri(uri: &str) -> bool {
             .host_str()
             .is_some_and(|h| h.eq_ignore_ascii_case("localhost")),
         _ => false,
-    }
+    };
+    host_ok
+        && matches!(
+            parsed.path(),
+            "/__ui/toolbar" | "/__ui/sidebar" | "/__ui/overlay"
+        )
 }
 
 #[cfg(test)]
@@ -335,8 +345,11 @@ mod tests {
         assert!(parse_ui_command("https://evil.com/", r#"{"type":"back"}"#).is_err());
         assert!(parse_ui_command("about:blank", r#"{"type":"back"}"#).is_err());
         assert!(parse_ui_command("data:text/html,<h1>x</h1>", r#"{"type":"back"}"#).is_err());
-        assert!(parse_ui_command("http://lumen.localhost.evil.com/", r#"{"type":"back"}"#).is_err());
-        assert!(parse_ui_command("http://lumen.localhost/toolbar", r#"{"type":"unknown"}"#).is_err());
-        assert!(parse_ui_command("http://lumen.localhost/toolbar", "{bad json").is_err());
+        assert!(parse_ui_command("http://lumen.localhost.evil.com/__ui/toolbar", r#"{"type":"back"}"#).is_err());
+        assert!(parse_ui_command("http://lumen.localhost:8080/__ui/toolbar", r#"{"type":"back"}"#).is_err());
+        assert!(parse_ui_command("http://user@lumen.localhost/__ui/toolbar", r#"{"type":"back"}"#).is_err());
+        assert!(parse_ui_command("http://lumen.localhost/settings", r#"{"type":"back"}"#).is_err());
+        assert!(parse_ui_command("http://lumen.localhost/__ui/toolbar", r#"{"type":"unknown"}"#).is_err());
+        assert!(parse_ui_command("http://lumen.localhost/__ui/toolbar", "{bad json").is_err());
     }
 }

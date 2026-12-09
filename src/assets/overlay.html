@@ -1072,14 +1072,14 @@
 
   <div id="frame-hud">
     <div class="hud-head">
-      <span class="hud-title">Frame Timing (16.7ms · 60fps)</span>
+      <span class="hud-title" id="hud-title">Frame Timing (16.7ms · 60fps)</span>
       <button class="hud-close" id="hud-close" title="Close (Ctrl+Shift+F)" aria-label="Close frame timing HUD">×</button>
     </div>
     <div class="hud-grid">
       <span class="hud-k">Rate</span><span class="hud-v" id="hud-fps">—</span>
       <span class="hud-k">Avg / P95</span><span class="hud-v" id="hud-avg">—</span>
       <span class="hud-k">Max</span><span class="hud-v" id="hud-max">—</span>
-      <span class="hud-k">≤ 16.7ms</span><span class="hud-v" id="hud-budget">—</span>
+      <span class="hud-k" id="hud-budget-label">≤ 16.7ms</span><span class="hud-v" id="hud-budget">—</span>
     </div>
     <div class="hud-bars" id="hud-bars"></div>
   </div>
@@ -1145,9 +1145,11 @@
       const spYtLogs = document.getElementById("sp-yt-logs");
       const spLicenses = document.getElementById("sp-licenses");
       const frameHud = document.getElementById("frame-hud");
+      const hudTitle = document.getElementById("hud-title");
       const hudFps = document.getElementById("hud-fps");
       const hudAvg = document.getElementById("hud-avg");
       const hudMax = document.getElementById("hud-max");
+      const hudBudgetLabel = document.getElementById("hud-budget-label");
       const hudBudget = document.getElementById("hud-budget");
       const hudBars = document.getElementById("hud-bars");
       const findBar = document.getElementById("find-bar");
@@ -1187,6 +1189,7 @@
       let pwTarget = 0;
       let pwVel = 0;
       let pwLastTs = 0;
+      let pwLastCenterIdx = -1;
       let pwRaf = 0;
       let pwDragging = false;
       let pwDragMoved = false;
@@ -1476,6 +1479,10 @@
           return;
         }
         frameHud.classList.add("open");
+        const targetFps = stats.targetFps || 60;
+        const budgetMs = stats.budgetMs || (1000 / targetFps + 0.15);
+        hudTitle.textContent = `Frame Timing (${budgetMs.toFixed(1)}ms · ${targetFps.toFixed(0)}Hz)`;
+        hudBudgetLabel.textContent = `≤ ${budgetMs.toFixed(1)}ms`;
         if (stats.sampleCount === 0) {
           hudFps.textContent = "Idle (0% CPU)";
           hudAvg.textContent = "—";
@@ -1489,11 +1496,12 @@
         hudMax.textContent = `${stats.maxMs.toFixed(2)} ms`;
         hudBudget.textContent = `${stats.underBudgetPct.toFixed(0)}% (${stats.sampleCount})`;
 
+        const scaleMax = Math.max(budgetMs * 1.5, 12.0);
         const frag = document.createDocumentFragment();
         (stats.recentMs || []).forEach((ms) => {
           const bar = document.createElement("span");
-          bar.className = ms > 16.75 ? "hud-bar over" : "hud-bar";
-          const ratio = Math.max(0.12, Math.min(1, ms / 25.0));
+          bar.className = ms > budgetMs ? "hud-bar over" : "hud-bar";
+          const ratio = Math.max(0.12, Math.min(1, ms / scaleMax));
           bar.style.transform = `scaleY(${ratio.toFixed(2)})`;
           frag.appendChild(bar);
         });
@@ -1579,12 +1587,17 @@
       function pwStepFrame(now) {
         pwRaf = 0;
         if (!pwData || !profileWheel.classList.contains("open")) return;
-        const dt = pwLastTs ? Math.min(0.05, (now - pwLastTs) / 1000) : 0.0167;
+        const frameDt = pwLastTs ? Math.min(0.05, Math.max(0.001, (now - pwLastTs) / 1000)) : 0.008;
         pwLastTs = now;
 
-        const force = (pwTarget - pwScroll) * 190;
-        pwVel = (pwVel + force * dt) * Math.exp(-15 * dt);
-        pwScroll += pwVel * dt;
+        const steps = Math.max(1, Math.ceil(frameDt / 0.004));
+        const subDt = frameDt / steps;
+        const decay = Math.exp(-15 * subDt);
+        for (let s = 0; s < steps; s++) {
+          const force = (pwTarget - pwScroll) * 190;
+          pwVel = (pwVel + force * subDt) * decay;
+          pwScroll += pwVel * subDt;
+        }
 
         if (!pwDragging && Math.abs(pwTarget - pwScroll) < 0.002 && Math.abs(pwVel) < 0.004) {
           pwScroll = pwTarget;
@@ -1593,6 +1606,8 @@
 
         const n = pwCards.length;
         const centerIdx = Math.round(pwScroll);
+        const centerChanged = centerIdx !== pwLastCenterIdx;
+        pwLastCenterIdx = centerIdx;
         for (let i = 0; i < n; i++) {
           const delta = i - pwScroll;
           const theta = delta * 0.44;
@@ -1607,7 +1622,9 @@
           card.style.transform = `translate3d(${tx.toFixed(2)}px, 0px, ${tz.toFixed(2)}px) rotateY(${ry.toFixed(2)}deg) scale(${(scale * stretchX).toFixed(4)}, ${scale.toFixed(4)})`;
           card.style.opacity = opacity.toFixed(3);
           card.style.zIndex = String(100 - Math.round(absD * 10));
-          card.classList.toggle("is-center", i === centerIdx);
+          if (centerChanged) {
+            card.classList.toggle("is-center", i === centerIdx);
+          }
         }
 
         if (pwDragging || Math.abs(pwTarget - pwScroll) >= 0.002 || Math.abs(pwVel) >= 0.004) {

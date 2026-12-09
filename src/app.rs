@@ -218,6 +218,7 @@ enum AppEvent {
     UpdateReady {
         version: String,
     },
+    FlushUi,
 }
 
 #[derive(Deserialize)]
@@ -257,6 +258,12 @@ struct AppUiState {
     last_toolbar_json: std::cell::RefCell<String>,
     last_sidebar_json: std::cell::RefCell<String>,
     last_overlay_json: std::cell::RefCell<String>,
+    dirty_toolbar: bool,
+    dirty_sidebar: bool,
+    dirty_overlay: bool,
+    dirty_downloads_tabs: bool,
+    flush_scheduled: bool,
+    target_fps: f64,
 }
 
 impl AppUiState {
@@ -285,6 +292,12 @@ impl AppUiState {
             last_toolbar_json: std::cell::RefCell::new(String::new()),
             last_sidebar_json: std::cell::RefCell::new(String::new()),
             last_overlay_json: std::cell::RefCell::new(String::new()),
+            dirty_toolbar: false,
+            dirty_sidebar: false,
+            dirty_overlay: false,
+            dirty_downloads_tabs: false,
+            flush_scheduled: false,
+            target_fps: 60.0,
         }
     }
 
@@ -295,7 +308,7 @@ impl AppUiState {
 
     fn push_samples(&mut self, samples: Vec<f64>) {
         for s in samples {
-            if s.is_finite() && s > 0.4 && s < 120.0 {
+            if s.is_finite() && s > 0.2 && s < 120.0 {
                 if self.frame_samples.len() >= 240 {
                     self.frame_samples.pop_front();
                 }
@@ -305,6 +318,8 @@ impl AppUiState {
     }
 
     fn frame_stats(&self) -> FrameStatsPayload {
+        let target_fps = self.target_fps.max(30.0);
+        let budget_ms = 1000.0 / target_fps + 0.15;
         if self.frame_samples.is_empty() {
             return FrameStatsPayload {
                 visible: self.frame_hud_visible,
@@ -312,6 +327,8 @@ impl AppUiState {
                 p95_ms: 0.0,
                 max_ms: 0.0,
                 fps: 0.0,
+                target_fps,
+                budget_ms,
                 under_budget_pct: 100.0,
                 sample_count: 0,
                 recent_ms: Vec::new(),
@@ -326,7 +343,7 @@ impl AppUiState {
             .min(sorted.len() - 1);
         let p95_ms = sorted[p95_idx];
         let max_ms = *sorted.last().unwrap_or(&0.0);
-        let under = sorted.iter().filter(|&&v| v <= 16.75).count();
+        let under = sorted.iter().filter(|&&v| v <= budget_ms).count();
         let under_budget_pct = (under as f64 / sorted.len() as f64) * 100.0;
         let recent_start = self.frame_samples.len().saturating_sub(28);
         let recent_ms = self.frame_samples.iter().skip(recent_start).copied().collect();
@@ -337,6 +354,8 @@ impl AppUiState {
             p95_ms,
             max_ms,
             fps: if avg_ms > 0.0 { 1000.0 / avg_ms } else { 0.0 },
+            target_fps,
+            budget_ms,
             under_budget_pct,
             sample_count: sorted.len(),
             recent_ms,
@@ -514,6 +533,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let mut ui_state = AppUiState::new();
+    ui_state.target_fps = f64::from(platform.display_refresh_hz(&window).max(30));
     let initial_expanded = ui_state.is_sidebar_expanded(&tabs);
 
     let toolbar_wv = build_ui_webview(
@@ -560,14 +580,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         platform.as_ref(),
     )?;
     let _ = overlay_wv.set_visible(false);
-    apply_cursor_motion_blur(
-        platform.as_ref(),
-        &tabs,
-        &toolbar_wv,
-        &sidebar_wv,
-        &overlay_wv,
-        env.settings.cursor_motion_blur,
-    );
 
     if !is_private {
         start_instance_ipc_listener(&proxy);
@@ -628,6 +640,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     current_theme,
                     platform.as_ref(),
                 );
+            }
+            Event::WindowEvent {
+                event: WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. },
+                ..
+            } => {
+                ui_state.target_fps = f64::from(platform.display_refresh_hz(&window).max(30));
             }
             Event::WindowEvent {
                 event: WindowEvent::ThemeChanged(new_theme),
@@ -997,35 +1015,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                             tab.blocked_count = tab.blocked_count.saturating_add(1);
                         }
                     if is_curr {
-                        push_sidebar_state(
-                            &tabs,
-                            &ui_state,
-                            &env,
-                            &sidebar_wv,
-                            current_theme,
-                            platform.as_ref(),
-                        );
+                        ui_state.dirty_sidebar = true;
                         if tabs.active_id() == tab_id {
-                            push_toolbar_state(
-                                &window,
-                                &tabs,
-                                &ui_state,
-                                &env,
-                                &toolbar_wv,
-                                current_theme,
-                                platform.as_ref(),
-                            );
+                            ui_state.dirty_toolbar = true;
                             if ui_state.shield_panel_open {
-                                push_overlay_state(
-                                    &tabs,
-                                    &ui_state,
-                                    &env,
-                                    &overlay_wv,
-                                    current_theme,
-                                    platform.as_ref(),
-                                );
+                                ui_state.dirty_overlay = true;
                             }
                         }
+                        schedule_ui_flush(&mut ui_state, &env.proxy);
                     }
                 }
                 AppEvent::AdblockUpdated => {
@@ -1242,6 +1239,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 AppEvent::DownloadEvent { profile_id, ev } => {
+                    let is_progress = matches!(ev, PlatformDownloadEvent::Progress { .. });
                     let (target_storage, target_downloads) = if profile_id == env.active_profile_id {
                         (&env.storage, &env.downloads)
                     } else if let Some(rt) = env.inactive_profiles.get(&profile_id) {
@@ -1276,16 +1274,22 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                     if profile_id == env.active_profile_id {
-                        push_toolbar_state(
-                            &window,
-                            &tabs,
-                            &ui_state,
-                            &env,
-                            &toolbar_wv,
-                            current_theme,
-                            platform.as_ref(),
-                        );
-                        refresh_downloads_tabs(&tabs);
+                        if is_progress {
+                            ui_state.dirty_toolbar = true;
+                            ui_state.dirty_downloads_tabs = true;
+                            schedule_ui_flush(&mut ui_state, &env.proxy);
+                        } else {
+                            push_toolbar_state(
+                                &window,
+                                &tabs,
+                                &ui_state,
+                                &env,
+                                &toolbar_wv,
+                                current_theme,
+                                platform.as_ref(),
+                            );
+                            refresh_downloads_tabs(&tabs);
+                        }
                     }
                 }
                 AppEvent::DownloadsChanged => {
@@ -1340,14 +1344,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     current_theme = resolve_effective_theme(os_theme, &env.settings.theme, env.is_effective_private());
                     let acc = resolve_accessibility(platform.as_ref(), &env.settings);
                     platform.update_window_theme(&window, current_theme, acc.reduce_transparency);
-                    apply_cursor_motion_blur(
-                        platform.as_ref(),
-                        &tabs,
-                        &toolbar_wv,
-                        &sidebar_wv,
-                        &overlay_wv,
-                        env.settings.cursor_motion_blur,
-                    );
                     #[cfg(target_os = "windows")]
                     for tab in tabs.tabs() {
                         if let Some(wv) = tab.webview.as_ref() {
@@ -1612,6 +1608,49 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         platform.as_ref(),
                     );
                 }
+                AppEvent::FlushUi => {
+                    ui_state.flush_scheduled = false;
+                    if ui_state.dirty_sidebar {
+                        ui_state.dirty_sidebar = false;
+                        push_sidebar_state(
+                            &tabs,
+                            &ui_state,
+                            &env,
+                            &sidebar_wv,
+                            current_theme,
+                            platform.as_ref(),
+                        );
+                    }
+                    if ui_state.dirty_toolbar {
+                        ui_state.dirty_toolbar = false;
+                        push_toolbar_state(
+                            &window,
+                            &tabs,
+                            &ui_state,
+                            &env,
+                            &toolbar_wv,
+                            current_theme,
+                            platform.as_ref(),
+                        );
+                    }
+                    if ui_state.dirty_overlay {
+                        ui_state.dirty_overlay = false;
+                        if ui_state.shield_panel_open || ui_state.needs_overlay_visible() {
+                            push_overlay_state(
+                                &tabs,
+                                &ui_state,
+                                &env,
+                                &overlay_wv,
+                                current_theme,
+                                platform.as_ref(),
+                            );
+                        }
+                    }
+                    if ui_state.dirty_downloads_tabs {
+                        ui_state.dirty_downloads_tabs = false;
+                        refresh_downloads_tabs(&tabs);
+                    }
+                }
             },
             _ => {}
         }
@@ -1742,7 +1781,9 @@ fn handle_ui_command(
                 platform,
             );
             let prev_id = tabs.active_id();
-            let target = url.unwrap_or_else(|| INTERNAL_NEWTAB_URL.to_string());
+            let target = url
+                .filter(|u| is_safe_tab_url(u))
+                .unwrap_or_else(|| INTERNAL_NEWTAB_URL.to_string());
             let new_id = tabs.new_tab(target, true);
             switch_active_webview(
                 window,
@@ -2061,7 +2102,10 @@ fn handle_ui_command(
             );
         }
         UiCommand::SetShieldSite { host, enabled } => {
-            env.adblock.set_site_enabled(&host, enabled);
+            if !is_valid_shield_host(&host) {
+                return;
+            }
+            env.adblock.set_site_enabled(host.trim(), enabled);
             push_all_ui(
                 window,
                 tabs,
@@ -2457,6 +2501,7 @@ fn handle_ui_command(
             }
         }
         UiCommand::ReportFrameSamples { samples_ms } => {
+            ui_state.target_fps = f64::from(platform.display_refresh_hz(window).max(30));
             ui_state.push_samples(samples_ms);
             if ui_state.frame_hud_visible {
                 push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
@@ -2957,24 +3002,6 @@ fn handle_shortcut(
     let _ = os_theme;
 }
 
-fn apply_cursor_motion_blur(
-    platform: &dyn PlatformBackend,
-    tabs: &TabManager,
-    toolbar_wv: &WebView,
-    sidebar_wv: &WebView,
-    overlay_wv: &WebView,
-    enabled: bool,
-) {
-    platform.set_cursor_motion_blur(toolbar_wv, enabled);
-    platform.set_cursor_motion_blur(sidebar_wv, enabled);
-    platform.set_cursor_motion_blur(overlay_wv, enabled);
-    for tab in tabs.tabs() {
-        if let Some(wv) = tab.webview.as_ref() {
-            platform.set_cursor_motion_blur(wv, enabled);
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn switch_active_profile(
     target_id: &str,
@@ -3086,14 +3113,6 @@ fn switch_active_profile(
     *current_theme = resolve_effective_theme(os_theme, &env.settings.theme, env.is_effective_private());
     let acc = resolve_accessibility(platform, &env.settings);
     platform.update_window_theme(window, *current_theme, acc.reduce_transparency);
-    apply_cursor_motion_blur(
-        platform,
-        tabs,
-        toolbar_wv,
-        sidebar_wv,
-        overlay_wv,
-        env.settings.cursor_motion_blur,
-    );
 
     let active_id = tabs.active_id();
     switch_active_webview(
@@ -3569,7 +3588,6 @@ fn create_page_webview(
     ) {
         eprintln!("[Lumen] Page hook warning: {err}");
     }
-    platform.set_cursor_motion_blur(&webview, env.settings.cursor_motion_blur);
 
     Ok(webview)
 }
@@ -3585,6 +3603,43 @@ fn internal_session_token() -> &'static str {
     })
 }
 
+fn tokens_match(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let mut diff = ab.len() ^ bb.len();
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= usize::from(x ^ y);
+    }
+    diff == 0
+}
+
+fn is_safe_tab_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 8192 {
+        return false;
+    }
+    if trimmed.eq_ignore_ascii_case("about:blank") {
+        return true;
+    }
+    Url::parse(trimmed).is_ok_and(|u| {
+        matches!(u.scheme(), "https" | "http" | "file" | "lumen")
+    })
+}
+
+fn is_valid_shield_host(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 253
+        && !trimmed.chars().any(char::is_whitespace)
+        && url::Host::parse(trimmed).is_ok()
+}
+
+fn build_token_script(token: &str) -> String {
+    format!(
+        "<script>(function(){{var t=\"{token}\";var f=window.fetch;window.fetch=function(u,o){{try{{var r=new URL(typeof u==='string'?u:(u&&u.url||''),location.href);var h=r.hostname.toLowerCase();var ok=!r.port&&((r.protocol==='http:'||r.protocol==='https:')&&h==='lumen.localhost'||r.protocol==='lumen:'&&h==='localhost');if(ok){{o=Object.assign({{}},o);var hd=new Headers(o.headers||{{}});hd.set(\"X-Lumen-Token\",t);o.headers=hd;}}}}catch(_){{}}return f.call(this,u,o);}};}})();</script>"
+    )
+}
+
 fn is_lumen_request_origin(req: &Request<Vec<u8>>) -> bool {
     let header_ok = |name: &str| -> bool {
         let Some(val) = req.headers().get(name).and_then(|v| v.to_str().ok()) else {
@@ -3593,6 +3648,9 @@ fn is_lumen_request_origin(req: &Request<Vec<u8>>) -> bool {
         let Ok(u) = Url::parse(val) else {
             return false;
         };
+        if u.port().is_some() || !u.username().is_empty() || u.password().is_some() {
+            return false;
+        }
         match u.scheme() {
             "http" | "https" => u.host_str().is_some_and(|h| h.eq_ignore_ascii_case("lumen.localhost")),
             "lumen" => u.host_str().is_some_and(|h| h.eq_ignore_ascii_case("localhost")),
@@ -3605,14 +3663,14 @@ fn is_lumen_request_origin(req: &Request<Vec<u8>>) -> bool {
 fn has_valid_api_token(req: &Request<Vec<u8>>, allow_query_token: bool) -> bool {
     let expected = internal_session_token();
     if let Some(hdr) = req.headers().get("x-lumen-token").and_then(|v| v.to_str().ok())
-        && hdr == expected
+        && tokens_match(hdr, expected)
     {
         return true;
     }
     if allow_query_token
         && let Some(qs) = req.uri().query()
         && url::form_urlencoded::parse(qs.as_bytes())
-            .any(|(k, v)| k == "token" && v == expected)
+            .any(|(k, v)| k == "token" && tokens_match(v.as_ref(), expected))
     {
         return true;
     }
@@ -3631,6 +3689,7 @@ fn serve_internal_page(
         .uri()
         .host()
         .is_some_and(|h| h.eq_ignore_ascii_case("localhost"))
+        || req.uri().port().is_some()
     {
         return Response::builder()
             .status(404)
@@ -3982,9 +4041,25 @@ fn serve_internal_page(
             return json_response(404, br#"{"ok":false}"#.to_vec());
         };
         let total_len = meta.len();
-        let (_, mime_type, _) = media_kind_and_mime(&target.filename);
-        let mime_hdr =
-            HeaderValue::from_str(mime_type).unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+        let (kind, mime_type, _) = media_kind_and_mime(&target.filename);
+        let inline_safe = matches!(kind, "image" | "video" | "audio" | "pdf")
+            && mime_type != "image/svg+xml";
+        let mime_hdr = if inline_safe {
+            HeaderValue::from_str(mime_type)
+                .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"))
+        } else {
+            HeaderValue::from_static("application/octet-stream")
+        };
+        let csp_val = if inline_safe && kind == "pdf" {
+            HeaderValue::from_static("frame-ancestors 'self'")
+        } else {
+            HeaderValue::from_static("sandbox")
+        };
+        let disposition_val = if inline_safe {
+            HeaderValue::from_static("inline")
+        } else {
+            HeaderValue::from_static("attachment")
+        };
 
         let range_hdr = req.headers().get(RANGE).and_then(|v| v.to_str().ok());
         if let Some(range_str) = range_hdr
@@ -4004,8 +4079,9 @@ fn serve_internal_page(
                 return Response::builder()
                     .status(206)
                     .header(CONTENT_TYPE, mime_hdr)
+                    .header("Content-Disposition", disposition_val)
                     .header(ACCEPT_RANGES, HeaderValue::from_static("bytes"))
-                    .header("Content-Security-Policy", HeaderValue::from_static("sandbox"))
+                    .header("Content-Security-Policy", csp_val)
                     .header("X-Content-Type-Options", HeaderValue::from_static("nosniff"))
                     .header(CONTENT_LENGTH, buf.len().to_string())
                     .header(CONTENT_RANGE, format!("bytes {start}-{actual_end}/{total_len}"))
@@ -4028,8 +4104,9 @@ fn serve_internal_page(
             return Response::builder()
                 .status(200)
                 .header(CONTENT_TYPE, mime_hdr)
+                .header("Content-Disposition", disposition_val)
                 .header(ACCEPT_RANGES, HeaderValue::from_static("bytes"))
-                .header("Content-Security-Policy", HeaderValue::from_static("sandbox"))
+                .header("Content-Security-Policy", csp_val)
                 .header("X-Content-Type-Options", HeaderValue::from_static("nosniff"))
                 .header(CONTENT_LENGTH, buf.len().to_string())
                 .body(Cow::Owned(buf))
@@ -4132,10 +4209,7 @@ fn serve_internal_page(
         ),
     };
 
-    let token_script = format!(
-        "<script>(function(){{var t=\"{}\";window.__lumenToken=t;var f=window.fetch;window.fetch=function(u,o){{var s=typeof u==='string'?u:(u&&u.url||'');var same=s.startsWith('/')||s.startsWith('http://lumen.localhost/')||s.startsWith('https://lumen.localhost/')||s.startsWith('lumen://localhost/');if(same){{o=Object.assign({{}},o);var h=new Headers(o.headers||{{}});h.set(\"X-Lumen-Token\",t);o.headers=h;}}return f.call(this,u,o);}};}})();</script>",
-        internal_session_token()
-    );
+    let token_script = build_token_script(internal_session_token());
     let mut rendered = html.replacen("<head>", &format!("<head>\n  {token_script}"), 1);
     if is_private {
         rendered = rendered.replacen("<html lang=\"en\">", "<html lang=\"en\" data-private=\"true\">", 1);
@@ -4146,6 +4220,8 @@ fn serve_internal_page(
         .header(CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"))
         .header("Content-Security-Policy", HeaderValue::from_static("frame-ancestors 'none'"))
         .header("X-Frame-Options", HeaderValue::from_static("DENY"))
+        .header("Referrer-Policy", HeaderValue::from_static("no-referrer"))
+        .header("X-Content-Type-Options", HeaderValue::from_static("nosniff"))
         .body(Cow::Owned(rendered.into_bytes()))
         .expect("valid internal response")
 }
@@ -4154,6 +4230,8 @@ fn json_response(status: u16, body: Vec<u8>) -> Response<Cow<'static, [u8]>> {
     Response::builder()
         .status(status)
         .header(CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"))
+        .header("X-Content-Type-Options", HeaderValue::from_static("nosniff"))
+        .header("Cache-Control", HeaderValue::from_static("no-store"))
         .body(Cow::Owned(body))
         .expect("valid json response")
 }
@@ -4634,10 +4712,29 @@ fn shared_latest_sug_seq() -> &'static AtomicU64 {
     SEQ.get_or_init(|| AtomicU64::new(0))
 }
 
+fn schedule_ui_flush(ui_state: &mut AppUiState, proxy: &EventLoopProxy<AppEvent>) {
+    if ui_state.flush_scheduled {
+        return;
+    }
+    ui_state.flush_scheduled = true;
+    let p = proxy.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(80));
+        let _ = p.send_event(AppEvent::FlushUi);
+    });
+}
+
+fn is_safe_ipc_open_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 4096
+        && Url::parse(trimmed).is_ok_and(|u| matches!(u.scheme(), "https" | "http" | "file"))
+}
+
 fn start_instance_ipc_listener(proxy: &EventLoopProxy<AppEvent>) {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
-    use std::io::BufRead;
+    use std::io::{BufRead, Read};
     let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") else {
         return;
     };
@@ -4658,18 +4755,19 @@ fn start_instance_ipc_listener(proxy: &EventLoopProxy<AppEvent>) {
     let proxy = proxy.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let reader = std::io::BufReader::new(stream);
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+            let reader = std::io::BufReader::new(stream.take(64 * 1024));
             let mut lines = reader.lines();
             let Some(Ok(sent_token)) = lines.next() else {
                 continue;
             };
-            if sent_token.trim() != token {
+            if !tokens_match(sent_token.trim(), &token) {
                 continue;
             }
             let urls: Vec<String> = lines
                 .map_while(Result::ok)
                 .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty())
+                .filter(|l| is_safe_ipc_open_url(l))
                 .take(16)
                 .collect();
             if proxy.send_event(AppEvent::ExternalOpen { urls }).is_err() {
@@ -4886,7 +4984,15 @@ fn resolve_accessibility(
 fn render_error_html(url: &str, error: &str) -> String {
     let esc_url = html_escape(url);
     let esc_err = html_escape(error);
-    let http_fallback = if let Some(rest) = url.strip_prefix("https://") {
+    let safe_http_or_https = Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+    let retry_btn = if safe_http_or_https {
+        format!(r#"<a class="btn" href="{esc_url}">Try Again</a>"#)
+    } else {
+        String::new()
+    };
+    let http_fallback = if safe_http_or_https
+        && let Some(rest) = url.strip_prefix("https://")
+    {
         let http_url = html_escape(&format!("http://{rest}"));
         format!(r#"<a class="btn" href="{http_url}">Open over HTTP</a>"#)
     } else {
@@ -4900,7 +5006,7 @@ body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:
 h1{{margin:0 0 8px;font-size:18px}}p{{margin:0 0 10px;color:#8E8E93;font-size:13px;word-break:break-word}}.actions{{display:flex;gap:8px;margin-top:16px}}
 .btn{{display:inline-block;padding:8px 14px;border-radius:8px;background:#007AFF;color:#FFF;text-decoration:none;font-size:13px;font-weight:500}}
 .btn.alt{{background:rgba(128,128,128,.2);color:inherit}}</style></head>
-<body><div class="card"><h1>This page can't be reached</h1><p>{esc_url}</p><p>{esc_err}</p><div class="actions"><a class="btn" href="{esc_url}">Try Again</a>{http_fallback}</div></div></body></html>"#
+<body><div class="card"><h1>This page can't be reached</h1><p>{esc_url}</p><p>{esc_err}</p><div class="actions">{retry_btn}{http_fallback}</div></div></body></html>"#
     )
 }
 
@@ -5168,5 +5274,49 @@ mod tests {
         assert!(parse_http_range_spec("bytes=1000-1001", 1000).is_err());
         assert!(parse_http_range_spec("bytes=500-100", 1000).is_err());
         assert!(parse_http_range_spec("bytes=0-10", 0).is_err());
+    }
+
+    #[test]
+    fn token_script_and_constant_time_checks_harden_api() {
+        assert!(tokens_match("abc123", "abc123"));
+        assert!(!tokens_match("abc123", "abc124"));
+        assert!(!tokens_match("abc123", "abc1234"));
+
+        let script = build_token_script("tok");
+        assert!(!script.contains("__lumenToken"));
+        assert!(!script.contains("startsWith('/')"));
+        assert!(script.contains("new URL("));
+
+        let with_port = Request::builder()
+            .method(Method::POST)
+            .uri("http://lumen.localhost/api/clear-data")
+            .header("origin", "http://lumen.localhost:8080")
+            .header("x-lumen-token", internal_session_token())
+            .body(Vec::new())
+            .expect("req");
+        assert!(!is_lumen_request_origin(&with_port));
+    }
+
+    #[test]
+    fn validates_tab_urls_ipc_urls_shield_hosts_and_error_hrefs() {
+        assert!(is_safe_tab_url("https://example.com"));
+        assert!(is_safe_tab_url("lumen://settings"));
+        assert!(!is_safe_tab_url("javascript:alert(1)"));
+        assert!(!is_safe_tab_url("data:text/html,<script>alert(1)</script>"));
+
+        assert!(is_safe_ipc_open_url("https://example.com/path"));
+        assert!(is_safe_ipc_open_url("file:///C:/test.html"));
+        assert!(!is_safe_ipc_open_url("javascript:alert(1)"));
+        assert!(!is_safe_ipc_open_url("lumen://settings"));
+
+        assert!(is_valid_shield_host("example.com"));
+        assert!(is_valid_shield_host("127.0.0.1"));
+        assert!(!is_valid_shield_host("evil.com/path"));
+        assert!(!is_valid_shield_host("host with space"));
+
+        let bad_err = render_error_html("javascript:alert(1)", "blocked");
+        assert!(!bad_err.contains("href=\"javascript:alert(1)\""));
+        let good_err = render_error_html("https://example.com", "timeout");
+        assert!(good_err.contains("href=\"https://example.com\""));
     }
 }

@@ -97,6 +97,19 @@ fn build_http_agent() -> ureq::Agent {
     ureq::Agent::new_with_config(config)
 }
 
+fn is_trusted_release_download_url(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    url.host_str().is_some_and(|host| {
+        let h = host.to_ascii_lowercase();
+        h == "github.com" || h.ends_with(".github.com") || h.ends_with(".githubusercontent.com")
+    })
+}
+
 fn sanitize_tag_filename(tag: &str) -> String {
     let cleaned: String = tag
         .chars()
@@ -167,6 +180,10 @@ pub fn check_and_stage_update() -> Result<Option<String>, String> {
                 .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
         })
         .ok_or_else(|| "Latest release has no Windows installer asset".to_string())?;
+
+    if !is_trusted_release_download_url(&asset.browser_download_url) {
+        return Err("Untrusted release download host rejected".to_string());
+    }
 
     let dir = updates_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("Updates dir error: {e}"))?;
@@ -297,5 +314,24 @@ mod tests {
         assert!(is_newer_version("v1.0.0", "0.9.9"));
         assert!(!is_newer_version("v0.3.1", "0.3.1"));
         assert!(!is_newer_version("v0.3.0", "0.3.1"));
+    }
+
+    #[test]
+    fn enforces_https_github_host_for_release_assets() {
+        assert!(is_trusted_release_download_url(
+            "https://github.com/krishnasussssss/luma/releases/download/v0.3.3/LumenSetup.exe"
+        ));
+        assert!(is_trusted_release_download_url(
+            "https://objects.githubusercontent.com/github-production-release-asset/123/LumenSetup.exe"
+        ));
+        assert!(!is_trusted_release_download_url(
+            "http://github.com/krishnasussssss/luma/releases/download/v0.3.3/LumenSetup.exe"
+        ));
+        assert!(!is_trusted_release_download_url(
+            "https://evil.example/LumenSetup.exe"
+        ));
+        assert!(!is_trusted_release_download_url(
+            "https://user@github.com/evil/LumenSetup.exe"
+        ));
     }
 }

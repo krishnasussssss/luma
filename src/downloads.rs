@@ -166,8 +166,69 @@ pub fn is_executable_or_script(filename: &str) -> bool {
             | "pif"
             | "hta"
             | "reg"
+            | "ws"
             | "wsf"
+            | "wsh"
+            | "dll"
+            | "cpl"
+            | "msc"
+            | "chm"
+            | "inf"
     )
+}
+
+pub fn sanitize_download_filename(raw: &str) -> String {
+    let leaf = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim_matches(|c: char| c.is_control() || c == ' ' || c == '.');
+    let cleaned: String = leaf
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    if cleaned.is_empty() {
+        return "download".to_string();
+    }
+    let stem = Path::new(&cleaned)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    let is_reserved = matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_reserved {
+        format!("_{cleaned}")
+    } else {
+        cleaned
+    }
 }
 
 pub fn media_kind_and_mime(filename: &str) -> (&'static str, &'static str, &'static str) {
@@ -363,5 +424,18 @@ mod tests {
         assert_eq!(media_kind_and_mime("cover.webp"), ("image", "image/webp", "WEBP"));
         assert_eq!(media_kind_and_mime("song.mp3"), ("audio", "audio/mpeg", "MP3"));
         assert_eq!(media_kind_and_mime("spec.pdf"), ("pdf", "application/pdf", "PDF"));
+    }
+
+    #[test]
+    fn hardens_download_filenames_and_executable_list() {
+        assert!(is_executable_or_script("payload.dll"));
+        assert!(is_executable_or_script("setup.inf"));
+        assert!(is_executable_or_script("task.wsh"));
+        assert!(!is_executable_or_script("photo.png"));
+
+        assert_eq!(sanitize_download_filename("..\\..\\CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_download_filename("nul"), "_nul");
+        assert_eq!(sanitize_download_filename("report:final?.pdf"), "report_final_.pdf");
+        assert_eq!(sanitize_download_filename("..."), "download");
     }
 }
