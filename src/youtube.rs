@@ -70,9 +70,27 @@ pub fn build_youtube_document_start_script() -> String {
     try {{ console.info(msg); }} catch (_) {{}}
   }}
 
+  var NESTED_CONTAINERS = ['playerResponse', 'response', 'contents', 'entries', 'onResponseReceivedEndpoints', 'onResponseReceivedActions', 'overlay', 'watchNextResponse', 'endpoint', 'watchEndpoint', 'unserializedPrefetchData', 'engagementPanels'];
+
+  function hasAdMarkers(s) {{
+    return typeof s === 'string' && (
+      s.indexOf('adPlacements') !== -1 ||
+      s.indexOf('adSlots') !== -1 ||
+      s.indexOf('playerAds') !== -1 ||
+      s.indexOf('adBreakParams') !== -1 ||
+      s.indexOf('adSlotRenderer') !== -1
+    );
+  }}
+
   function stripObject(obj, depth) {{
-    if (!obj || typeof obj !== 'object' || depth > 4) return false;
+    if (!obj || typeof obj !== 'object' || depth > 10) return false;
     var removed = false;
+    if (Array.isArray(obj)) {{
+      for (var k = 0; k < obj.length; k++) {{
+        if (stripObject(obj[k], depth + 1)) removed = true;
+      }}
+      return removed;
+    }}
     for (var i = 0; i < AD_FIELDS.length; i++) {{
       var key = AD_FIELDS[i];
       if (Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined) {{
@@ -80,11 +98,11 @@ pub fn build_youtube_document_start_script() -> String {
         removed = true;
       }}
     }}
-    if (obj.playerResponse && typeof obj.playerResponse === 'object') {{
-      if (stripObject(obj.playerResponse, depth + 1)) removed = true;
-    }}
-    if (obj.response && typeof obj.response === 'object') {{
-      if (stripObject(obj.response, depth + 1)) removed = true;
+    for (var j = 0; j < NESTED_CONTAINERS.length; j++) {{
+      var cKey = NESTED_CONTAINERS[j];
+      if (obj[cKey] && typeof obj[cKey] === 'object') {{
+        if (stripObject(obj[cKey], depth + 1)) removed = true;
+      }}
     }}
     return removed;
   }}
@@ -112,10 +130,8 @@ pub fn build_youtube_document_start_script() -> String {
     var origParse = JSON.parse;
     JSON.parse = function(text) {{
       var parsed = origParse.apply(this, arguments);
-      if (parsed && typeof parsed === 'object' && typeof text === 'string') {{
-        if (text.indexOf('adPlacements') !== -1 || text.indexOf('adSlots') !== -1 || text.indexOf('playerAds') !== -1) {{
-          if (stripObject(parsed, 0)) logLayer('Layer 2 (JSON.parse)', 'pruned ad fields');
-        }}
+      if (parsed && typeof parsed === 'object' && hasAdMarkers(text)) {{
+        if (stripObject(parsed, 0)) logLayer('Layer 2 (JSON.parse)', 'pruned ad fields');
       }}
       return parsed;
     }};
@@ -134,7 +150,7 @@ pub fn build_youtube_document_start_script() -> String {
           var ct = (res.headers && res.headers.get && res.headers.get('content-type')) || '';
           if (ct.indexOf('json') === -1) return res;
           var bodyText = await res.clone().text();
-          if (bodyText.indexOf('adPlacements') === -1 && bodyText.indexOf('adSlots') === -1 && bodyText.indexOf('playerAds') === -1) {{
+          if (!hasAdMarkers(bodyText)) {{
             return res;
           }}
           var data = origParse(bodyText);
@@ -150,6 +166,38 @@ pub fn build_youtube_document_start_script() -> String {
         return res;
       }};
     }}
+  }} catch (_) {{}}
+
+  // Layer 2d: Prune ad fields in XMLHttpRequest responses for player/ad endpoints.
+  try {{
+    var origXhrOpen = XMLHttpRequest.prototype.open;
+    var origXhrSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function(method, url) {{
+      this.__lumenUrl = typeof url === 'string' ? url : '';
+      return origXhrOpen.apply(this, arguments);
+    }};
+    XMLHttpRequest.prototype.send = function() {{
+      var xhr = this;
+      var reqUrl = xhr.__lumenUrl || '';
+      var isPlayerApi = API_PATHS.some(function(p) {{ return reqUrl.indexOf(p) !== -1; }});
+      if (isPlayerApi) {{
+        xhr.addEventListener('readystatechange', function() {{
+          if (xhr.readyState !== 4) return;
+          try {{
+            var raw = xhr.responseText;
+            if (!hasAdMarkers(raw)) return;
+            var data = origParse(raw);
+            if (stripObject(data, 0)) {{
+              var cleaned = JSON.stringify(data);
+              Object.defineProperty(xhr, 'responseText', {{ configurable: true, get: function() {{ return cleaned; }} }});
+              Object.defineProperty(xhr, 'response', {{ configurable: true, get: function() {{ return xhr.responseType === 'json' ? data : cleaned; }} }});
+              logLayer('Layer 2 (XHR)', 'stripped player response for ' + reqUrl.split('?')[0]);
+            }}
+          }} catch (_) {{}}
+        }});
+      }}
+      return origXhrSend.apply(this, arguments);
+    }};
   }} catch (_) {{}}
 
   // Layer 3: Inject YouTube banner, feed, and sidebar ad CSS.
@@ -169,6 +217,24 @@ pub fn build_youtube_document_start_script() -> String {
   var savedPlayback = null;
   var playerObserver = null;
   var observedPlayer = null;
+  var adPollTimer = 0;
+
+  function bindVideoListeners(player) {{
+    var videoEl = player && player.querySelector('video');
+    if (videoEl && !videoEl.__lumenYtBound) {{
+      videoEl.__lumenYtBound = true;
+      ['loadedmetadata', 'durationchange', 'playing', 'timeupdate'].forEach(function(ev) {{
+        videoEl.addEventListener(ev, handlePlayerMutation, {{ passive: true }});
+      }});
+    }}
+  }}
+
+  function stopAdPoll() {{
+    if (adPollTimer) {{
+      clearInterval(adPollTimer);
+      adPollTimer = 0;
+    }}
+  }}
 
   function findPlayer() {{
     for (var i = 0; i < PLAYER_SELS.length; i++) {{
@@ -181,11 +247,17 @@ pub fn build_youtube_document_start_script() -> String {
   function handlePlayerMutation() {{
     var player = observedPlayer || findPlayer();
     if (!player) return;
+    bindVideoListeners(player);
     var video = player.querySelector('video');
     if (!video) return;
 
-    var inAd = player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting');
+    var inAd = player.classList.contains('ad-showing')
+      || player.classList.contains('ad-interrupting')
+      || Boolean(player.querySelector('.ytp-ad-player-overlay, .ytp-ad-player-overlay-layout, .ytp-ad-preview-container'));
     if (inAd) {{
+      if (!adPollTimer) {{
+        adPollTimer = setInterval(handlePlayerMutation, 200);
+      }}
       if (!savedPlayback) {{
         savedPlayback = {{
           muted: video.muted,
@@ -205,28 +277,36 @@ pub fn build_youtube_document_start_script() -> String {
         }}
       }}
 
-      if (Number.isFinite(video.duration) && video.duration > 0.3 && video.currentTime < video.duration - 0.2) {{
+      if (Number.isFinite(video.duration) && video.duration > 0.3 && video.currentTime < video.duration - 0.15) {{
         try {{
-          video.currentTime = Math.max(0, video.duration - 0.1);
+          video.currentTime = Math.max(0, video.duration - 0.05);
           logLayer('Layer 4 (Player)', 'seeked to end of ad slot');
         }} catch (_) {{}}
       }}
-    }} else if (savedPlayback) {{
       try {{
-        video.muted = savedPlayback.muted;
-        if (Number.isFinite(savedPlayback.volume)) video.volume = savedPlayback.volume;
-        if (Number.isFinite(savedPlayback.playbackRate) && savedPlayback.playbackRate > 0) {{
-          video.playbackRate = savedPlayback.playbackRate;
-        }}
-        logLayer('Layer 4 (Player)', 'restored volume & playback speed');
+        if (video.playbackRate < 16) video.playbackRate = 16;
       }} catch (_) {{}}
-      savedPlayback = null;
+    }} else {{
+      stopAdPoll();
+      if (savedPlayback) {{
+        try {{
+          video.muted = savedPlayback.muted;
+          if (Number.isFinite(savedPlayback.volume)) video.volume = savedPlayback.volume;
+          if (Number.isFinite(savedPlayback.playbackRate) && savedPlayback.playbackRate > 0) {{
+            video.playbackRate = savedPlayback.playbackRate;
+          }}
+          logLayer('Layer 4 (Player)', 'restored volume & playback speed');
+        }} catch (_) {{}}
+        savedPlayback = null;
+      }}
     }}
   }}
 
   function attachPlayerObserver() {{
     var player = findPlayer();
-    if (!player || player === observedPlayer) return Boolean(player);
+    if (!player) return false;
+    bindVideoListeners(player);
+    if (player === observedPlayer) return true;
     if (playerObserver) playerObserver.disconnect();
     observedPlayer = player;
     playerObserver = new MutationObserver(handlePlayerMutation);

@@ -61,6 +61,61 @@ const LOCAL_TEST_RULES: &str = "\
 lumen.localhost##.lumen-test-cosmetic\n\
 lumen.localhost##+js(set-constant, __lumenScriptletTest, blocked)\n";
 
+const BUILTIN_YOUTUBE_AD_RULES: &str = "\
+||doubleclick.net^\n\
+||googlesyndication.com^\n\
+||googleadservices.com^\n\
+||youtube.com/pagead/*\n\
+||youtube.com/api/stats/ads*\n\
+||youtube.com/ptracking*\n\
+||youtube.com/get_midroll_*\n\
+||youtube.com/youtubei/v1/player/ad_break*\n";
+
+fn is_google_mail_or_auth_context(page_host: &str, req_host: &str) -> bool {
+    let is_gmail_page = matches!(page_host, "mail.google.com" | "gmail.com" | "accounts.google.com")
+        || page_host.ends_with(".mail.google.com");
+    if !is_gmail_page {
+        return false;
+    }
+    matches!(
+        req_host,
+        "mail.google.com"
+            | "gmail.com"
+            | "accounts.google.com"
+            | "accounts.youtube.com"
+            | "apis.google.com"
+            | "ogs.google.com"
+            | "contacts.google.com"
+            | "clients6.google.com"
+            | "ssl.gstatic.com"
+            | "fonts.gstatic.com"
+            | "www.gstatic.com"
+    ) || req_host.ends_with(".mail.google.com")
+        || req_host.ends_with(".googleusercontent.com")
+}
+
+fn is_youtube_ad_request(req_host: &str, url: &str) -> bool {
+    if matches!(
+        req_host,
+        "doubleclick.net" | "googlesyndication.com" | "googleadservices.com"
+    ) || req_host.ends_with(".doubleclick.net")
+        || req_host.ends_with(".googlesyndication.com")
+        || req_host.ends_with(".googleadservices.com")
+    {
+        return true;
+    }
+    if crate::youtube::is_youtube_host(req_host) {
+        let lower = url.to_ascii_lowercase();
+        return lower.contains("/pagead/")
+            || lower.contains("/api/stats/ads")
+            || lower.contains("/ptracking")
+            || lower.contains("/get_midroll_")
+            || lower.contains("/youtubei/v1/player/ad_break")
+            || lower.contains("/youtubei/v1/ad_break");
+    }
+    false
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PersistedAdblockState {
@@ -306,14 +361,23 @@ impl AdblockService {
         method: &str,
         page_host: &str,
     ) -> NetworkDecision {
+        if request_type == "main_frame" {
+            return NetworkDecision::Allow;
+        }
         if !self.is_enabled_for_host(page_host) {
             return NetworkDecision::Allow;
         }
         let req_host = host_from_url(url);
+        if is_google_mail_or_auth_context(page_host, &req_host) {
+            return NetworkDecision::Allow;
+        }
         if (req_host == "googlevideo.com" || req_host.ends_with(".googlevideo.com"))
             && crate::youtube::is_youtube_host(page_host)
         {
             return NetworkDecision::Allow;
+        }
+        if crate::youtube::is_youtube_host(page_host) && is_youtube_ad_request(&req_host, url) {
+            return NetworkDecision::Block;
         }
         let Ok(req) = Request::new(url, source_url, request_type, method) else {
             return NetworkDecision::Allow;
@@ -644,8 +708,9 @@ fn rebuild_and_cache_engine(
         );
     }
 
-    // Deterministic built-in test rules for `lumen://localhost/adblock-test`.
+    // Deterministic built-in test rules for `lumen://localhost/adblock-test` and YouTube ad endpoints.
     filter_set.add_filter_list(LOCAL_TEST_RULES.to_string(), ParseOptions::default());
+    filter_set.add_filter_list(BUILTIN_YOUTUBE_AD_RULES.to_string(), ParseOptions::default());
 
     let mut new_engine = Engine::new_with_filter_set(filter_set);
     new_engine.use_resources(known_resources());
@@ -820,6 +885,36 @@ mod tests {
                 "media",
                 "GET",
                 "youtube.com",
+            ),
+            NetworkDecision::Allow
+        );
+        assert_eq!(
+            svc.check_network(
+                "https://www.youtube.com/youtubei/v1/player/ad_break?key=1",
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                "fetch",
+                "POST",
+                "youtube.com",
+            ),
+            NetworkDecision::Block
+        );
+        assert_eq!(
+            svc.check_network(
+                "https://accounts.google.com/v3/signin/identifier",
+                "https://mail.google.com/",
+                "sub_frame",
+                "GET",
+                "mail.google.com",
+            ),
+            NetworkDecision::Allow
+        );
+        assert_eq!(
+            svc.check_network(
+                "https://mail.google.com/mail/u/0/",
+                "https://gmail.com/",
+                "main_frame",
+                "GET",
+                "gmail.com",
             ),
             NetworkDecision::Allow
         );

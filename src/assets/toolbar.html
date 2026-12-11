@@ -243,7 +243,7 @@
       position: relative;
       width: 32px;
       height: 30px;
-      margin-right: auto;
+      margin-right: 0;
       margin-left: 0;
       border-radius: 8px;
       border: 1px solid var(--separator);
@@ -256,6 +256,69 @@
       padding: 0;
       flex-shrink: 0;
       transition: transform 160ms var(--spring), background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+    }
+
+    .bm-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin-left: 6px;
+      margin-right: auto;
+      flex-shrink: 0;
+    }
+
+    .bm-btn {
+      position: relative;
+      width: 32px;
+      height: 30px;
+      border-radius: 8px;
+      border: 1px solid var(--separator);
+      background: var(--surface-subtle);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      color: var(--text);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      flex-shrink: 0;
+      transition: transform 160ms var(--spring), background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+    }
+
+    .bm-btn:hover:not(:disabled) {
+      background: var(--surface);
+      transform: translateY(-0.5px) scale(1.06);
+      box-shadow: var(--shadow-field);
+    }
+
+    .bm-btn:active:not(:disabled) {
+      transform: scale(0.92);
+    }
+
+    .bm-btn:disabled {
+      opacity: 0.36;
+      cursor: default;
+    }
+
+    .bm-btn svg {
+      width: 15px;
+      height: 15px;
+      stroke: currentColor;
+      stroke-width: 1.75;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      fill: none;
+    }
+
+    .bm-btn.bookmarked {
+      color: #F59E0B;
+      border-color: rgba(245, 158, 11, 0.38);
+      background: rgba(245, 158, 11, 0.12);
+    }
+
+    .bm-btn.bookmarked svg {
+      fill: #F59E0B;
+      stroke: #F59E0B;
     }
 
     .dl-btn:hover {
@@ -491,6 +554,15 @@
         <span class="dl-badge" id="dl-badge">0</span>
         <span class="dl-dot" aria-hidden="true"></span>
       </button>
+      <div class="bm-group" data-drag="false">
+        <button class="bm-btn" id="btn-bookmark" title="Bookmark this page" aria-label="Bookmark this page">
+          <svg viewBox="0 0 16 16"><path d="M8 2.2l1.8 3.65 4.03.59-2.91 2.84.69 4.01L8 11.4l-3.61 1.89.69-4.01L2.17 6.44l4.03-.59L8 2.2z"/></svg>
+        </button>
+        <button class="bm-btn" id="btn-bookmarks" title="Bookmarks Gallery" aria-label="Bookmarks Gallery">
+          <svg viewBox="0 0 16 16"><path d="M4 2.5h8a1 1 0 0 1 1 1v10l-5-2.8L3 13.5v-10a1 1 0 0 1 1-1z"/></svg>
+          <span class="dl-badge" id="bm-badge">0</span>
+        </button>
+      </div>
       <span class="pill-badge private" id="private-pill">Private</span>
       <button class="pill-badge" id="zoom-pill" title="Reset Zoom (Ctrl+0)" aria-label="Reset Zoom">100%</button>
       <button class="brand-idle" id="brand-idle" title="Switch profiles">LUMEN</button>
@@ -512,6 +584,9 @@
       const zoomPill = document.getElementById("zoom-pill");
       const btnDownloads = document.getElementById("btn-downloads");
       const dlBadge = document.getElementById("dl-badge");
+      const btnBookmark = document.getElementById("btn-bookmark");
+      const btnBookmarks = document.getElementById("btn-bookmarks");
+      const bmBadge = document.getElementById("bm-badge");
       const iconReload = document.getElementById("icon-reload");
       const iconStop = document.getElementById("icon-stop");
       const lockIcon = document.getElementById("lock-icon");
@@ -577,6 +652,8 @@
       brandIdle.addEventListener("click", () => send({ type: "open_profile_wheel" }));
       zoomPill.addEventListener("click", () => send({ type: "zoom_reset" }));
       btnDownloads.addEventListener("click", () => send({ type: "toggle_downloads_panel" }));
+      btnBookmark.addEventListener("click", () => send({ type: "toggle_bookmark" }));
+      btnBookmarks.addEventListener("click", () => send({ type: "open_bookmarks" }));
 
       addressInput.addEventListener("mousedown", () => {
         if (!isInputFocused) {
@@ -736,6 +813,18 @@
         dlBadge.classList.toggle("visible", dlCount > 0);
         dlBadge.textContent = dlCount > 99 ? "99+" : String(dlCount);
         btnDownloads.setAttribute("aria-label", dlCount > 0 ? `Downloads (${dlCount})` : "Downloads");
+
+        const canBookmark = !state.isNewTab && /^https?:\/\//i.test(state.url || "");
+        btnBookmark.disabled = !canBookmark;
+        const isBm = Boolean(state.isBookmarked);
+        btnBookmark.classList.toggle("bookmarked", isBm);
+        btnBookmark.title = isBm ? "Remove bookmark" : "Bookmark this page";
+        btnBookmark.setAttribute("aria-label", btnBookmark.title);
+
+        const bmCount = typeof state.bookmarkCount === "number" ? state.bookmarkCount : 0;
+        bmBadge.classList.toggle("visible", bmCount > 0);
+        bmBadge.textContent = bmCount > 99 ? "99+" : String(bmCount);
+        btnBookmarks.setAttribute("aria-label", bmCount > 0 ? `Bookmarks (${bmCount})` : "Bookmarks Gallery");
 
         const pName = typeof state.profileName === "string" && state.profileName ? state.profileName : "Default";
         const pKey = `${state.profileId || ""}:${pName}`;

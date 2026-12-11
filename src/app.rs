@@ -18,8 +18,8 @@ use crate::ui_bridge::{
     UpdateBannerPayload, WindowAction, parse_ui_command,
 };
 use crate::url_util::{
-    INTERNAL_DOWNLOADS_URL, INTERNAL_HISTORY_URL, INTERNAL_NEWTAB_URL, INTERNAL_SETTINGS_URL,
-    SearchEngine, normalize_internal_url, resolve_omnibox_input,
+    INTERNAL_BOOKMARKS_URL, INTERNAL_DOWNLOADS_URL, INTERNAL_HISTORY_URL, INTERNAL_NEWTAB_URL,
+    INTERNAL_SETTINGS_URL, SearchEngine, normalize_internal_url, resolve_omnibox_input,
 };
 use crate::youtube;
 use serde::Deserialize;
@@ -52,6 +52,7 @@ const ADBLOCK_TEST_HTML: &str = include_str!("assets/adblock_test.html");
 const SETTINGS_HTML: &str = include_str!("assets/settings.html");
 const HISTORY_HTML: &str = include_str!("assets/history.html");
 const DOWNLOADS_HTML: &str = include_str!("assets/downloads.html");
+const BOOKMARKS_HTML: &str = include_str!("assets/bookmarks.html");
 const LUMEN_ICON_RGBA: &[u8] = include_bytes!("assets/lumen-icon-64.rgba");
 const LUMEN_ICON_PNG: &[u8] = include_bytes!("assets/lumen-icon.png");
 const LUMEN_ICON_ICO: &[u8] = include_bytes!("assets/lumen.ico");
@@ -171,6 +172,7 @@ enum AppEvent {
     },
     SettingsUpdated(BrowserSettings),
     DownloadsChanged,
+    BookmarksChanged,
     ClearBrowsingData,
     SwitchProfile {
         id: String,
@@ -1304,6 +1306,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     );
                     refresh_downloads_tabs(&tabs);
                 }
+                AppEvent::BookmarksChanged => {
+                    push_toolbar_state(
+                        &window,
+                        &tabs,
+                        &ui_state,
+                        &env,
+                        &toolbar_wv,
+                        current_theme,
+                        platform.as_ref(),
+                    );
+                    refresh_bookmarks_tabs(&tabs);
+                }
                 AppEvent::PermissionRequest {
                     profile_id,
                     tab_id,
@@ -2138,6 +2152,36 @@ fn handle_ui_command(
         UiCommand::ToggleDownloadsPanel => {
             open_or_navigate_internal(
                 INTERNAL_DOWNLOADS_URL,
+                window,
+                web_context,
+                tabs,
+                ui_state,
+                env,
+                toolbar_wv,
+                sidebar_wv,
+                overlay_wv,
+                current_theme,
+                platform,
+            );
+        }
+        UiCommand::ToggleBookmark => {
+            let tab = tabs.active_tab();
+            env.storage
+                .toggle_bookmark(&tab.url, &tab.title, tab.favicon.as_deref());
+            push_toolbar_state(
+                window,
+                tabs,
+                ui_state,
+                env,
+                toolbar_wv,
+                current_theme,
+                platform,
+            );
+            refresh_bookmarks_tabs(tabs);
+        }
+        UiCommand::OpenBookmarks => {
+            open_or_navigate_internal(
+                INTERNAL_BOOKMARKS_URL,
                 window,
                 web_context,
                 tabs,
@@ -3479,6 +3523,7 @@ fn create_page_webview(
                 || lower.starts_with("lumen://")
                 || lower.starts_with("file://")
                 || lower == "about:blank"
+                || lower == "about:srcdoc"
                 || lower.starts_with("blob:")
         })
         .with_on_page_load_handler(move |event, url| {
@@ -3807,6 +3852,54 @@ fn serve_internal_page(
     if path == "/api/clear-history-only" && method == Method::POST {
         storage.clear_history();
         return json_response(200, br#"{"ok":true}"#.to_vec());
+    }
+
+    if path == "/api/bookmarks" && method == Method::GET {
+        let items = storage.list_bookmarks();
+        let bytes = serde_json::to_vec(&items).unwrap_or_else(|_| b"[]".to_vec());
+        return json_response(200, bytes);
+    }
+
+    if path == "/api/bookmarks/add" && method == Method::POST {
+        #[derive(Deserialize)]
+        struct AddBookmarkReq {
+            url: String,
+            #[serde(default)]
+            title: String,
+        }
+        if req.body().len() > 8192 {
+            return json_response(413, br#"{"ok":false,"error":"payload too large"}"#.to_vec());
+        }
+        let Ok(parsed) = serde_json::from_slice::<AddBookmarkReq>(req.body()) else {
+            return json_response(400, br#"{"ok":false,"error":"invalid json"}"#.to_vec());
+        };
+        return match storage.upsert_bookmark(parsed.url.trim(), parsed.title.trim(), None) {
+            Ok(()) => {
+                let _ = proxy.send_event(AppEvent::BookmarksChanged);
+                json_response(200, br#"{"ok":true}"#.to_vec())
+            }
+            Err(err) => json_response(
+                400,
+                serde_json::json!({ "ok": false, "error": err })
+                    .to_string()
+                    .into_bytes(),
+            ),
+        };
+    }
+
+    if path == "/api/bookmarks/delete" && method == Method::POST {
+        #[derive(Deserialize)]
+        struct DelBookmarkReq {
+            id: i64,
+        }
+        let Ok(parsed) = serde_json::from_slice::<DelBookmarkReq>(req.body()) else {
+            return json_response(400, br#"{"ok":false,"error":"invalid json"}"#.to_vec());
+        };
+        if storage.delete_bookmark(parsed.id) {
+            let _ = proxy.send_event(AppEvent::BookmarksChanged);
+            return json_response(200, br#"{"ok":true}"#.to_vec());
+        }
+        return json_response(404, br#"{"ok":false,"error":"not found"}"#.to_vec());
     }
 
     if path == "/api/clear-data" && method == Method::POST {
@@ -4203,6 +4296,7 @@ fn serve_internal_page(
         (true, "/settings") => (200, SETTINGS_HTML),
         (true, "/history") => (200, HISTORY_HTML),
         (true, "/downloads") => (200, DOWNLOADS_HTML),
+        (true, "/bookmarks") => (200, BOOKMARKS_HTML),
         _ => (
             404,
             "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"></head><body><h2>404 - Page Not Found</h2></body></html>",
@@ -4467,6 +4561,8 @@ fn push_toolbar_state(
         has_downloads: env.downloads.lock().map(|d| !d.items().is_empty()).unwrap_or(false),
         download_count: env.downloads.lock().map(|d| d.items().len()).unwrap_or(0),
         downloading_active: env.downloads.lock().map(|d| d.has_active()).unwrap_or(false),
+        is_bookmarked: env.storage.is_bookmarked(&tab.url),
+        bookmark_count: env.storage.bookmark_count(),
         is_private: env.is_effective_private(),
         zoom_pct: (tab.zoom_factor * 100.0).round() as u32,
         profile_id: env.active_profile_id.clone(),
@@ -5129,6 +5225,18 @@ fn refresh_downloads_tabs(tabs: &TabManager) {
         {
             let _ = wv.evaluate_script(
                 "window.__lumenRefreshDownloads && window.__lumenRefreshDownloads();",
+            );
+        }
+    }
+}
+
+fn refresh_bookmarks_tabs(tabs: &TabManager) {
+    for tab in tabs.tabs() {
+        if normalize_internal_url(&tab.url) == INTERNAL_BOOKMARKS_URL
+            && let Some(wv) = tab.webview.as_ref()
+        {
+            let _ = wv.evaluate_script(
+                "window.__lumenRefreshBookmarks && window.__lumenRefreshBookmarks();",
             );
         }
     }

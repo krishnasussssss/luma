@@ -82,6 +82,16 @@ pub struct HistoryEntry {
     pub last_visited: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BookmarkEntry {
+    pub id: i64,
+    pub url: String,
+    pub title: String,
+    pub favicon: Option<String>,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedSessionTab {
     pub url: String,
@@ -126,9 +136,10 @@ impl StorageService {
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 url TEXT NOT NULL UNIQUE,
                 title TEXT NOT NULL,
+                favicon TEXT,
                 created_at INTEGER NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS idx_bookmarks_created ON bookmarks(created_at ASC);
+            CREATE INDEX IF NOT EXISTS idx_bookmarks_created ON bookmarks(created_at DESC, id DESC);
 
             CREATE TABLE IF NOT EXISTS site_zoom (
                 host TEXT PRIMARY KEY,
@@ -163,6 +174,8 @@ impl StorageService {
             CREATE INDEX IF NOT EXISTS idx_downloads_created ON downloads(created_at DESC, id DESC);",
         )
         .map_err(|e| format!("SQLite schema error: {e}"))?;
+
+        let _ = conn.execute("ALTER TABLE bookmarks ADD COLUMN favicon TEXT", []);
 
         let _ = conn.execute_batch(
             "DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY last_visited DESC LIMIT 5000);
@@ -539,6 +552,98 @@ impl StorageService {
         .map(|rows| rows.filter_map(Result::ok).collect())
         .unwrap_or_default()
     }
+
+    pub fn is_bookmarked(&self, url: &str) -> bool {
+        if !is_recordable_url(url) {
+            return false;
+        }
+        let Ok(conn) = self.conn.lock() else {
+            return false;
+        };
+        conn.query_row(
+            "SELECT 1 FROM bookmarks WHERE url = ?1 LIMIT 1",
+            params![url],
+            |_| Ok(()),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .is_some()
+    }
+
+    pub fn bookmark_count(&self) -> usize {
+        let Ok(conn) = self.conn.lock() else {
+            return 0;
+        };
+        conn.query_row("SELECT COUNT(*) FROM bookmarks", [], |row| row.get::<_, i64>(0))
+            .unwrap_or(0)
+            .max(0) as usize
+    }
+
+    pub fn list_bookmarks(&self) -> Vec<BookmarkEntry> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, url, title, favicon, created_at FROM bookmarks ORDER BY created_at DESC, id DESC LIMIT 500",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map([], |row| {
+            Ok(BookmarkEntry {
+                id: row.get(0)?,
+                url: row.get(1)?,
+                title: row.get(2)?,
+                favicon: row.get(3)?,
+                created_at: row.get(4)?,
+            })
+        })
+        .map(|rows| rows.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+    }
+
+    pub fn upsert_bookmark(&self, url: &str, title: &str, favicon: Option<&str>) -> Result<(), String> {
+        if !is_recordable_url(url) {
+            return Err("Only http/https URLs can be bookmarked".to_string());
+        }
+        let now = now_epoch_i64();
+        let trimmed = title.trim();
+        let effective_title = if trimmed.is_empty() { url } else { trimmed };
+        let conn = self.conn.lock().map_err(|_| "DB lock error".to_string())?;
+        conn.execute(
+            "INSERT INTO bookmarks (url, title, favicon, created_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(url) DO UPDATE SET
+               title = excluded.title,
+               favicon = COALESCE(excluded.favicon, bookmarks.favicon)",
+            params![url, effective_title, favicon, now],
+        )
+        .map_err(|e| format!("Bookmark save error: {e}"))?;
+        Ok(())
+    }
+
+    pub fn toggle_bookmark(&self, url: &str, title: &str, favicon: Option<&str>) -> bool {
+        if !is_recordable_url(url) {
+            return false;
+        }
+        if self.is_bookmarked(url) {
+            if let Ok(conn) = self.conn.lock() {
+                let _ = conn.execute("DELETE FROM bookmarks WHERE url = ?1", params![url]);
+            }
+            false
+        } else {
+            self.upsert_bookmark(url, title, favicon).is_ok()
+        }
+    }
+
+    pub fn delete_bookmark(&self, id: i64) -> bool {
+        let Ok(conn) = self.conn.lock() else {
+            return false;
+        };
+        conn.execute("DELETE FROM bookmarks WHERE id = ?1", params![id])
+            .map(|n| n > 0)
+            .unwrap_or(false)
+    }
 }
 
 fn map_history_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
@@ -662,6 +767,20 @@ mod tests {
         assert_eq!(stored[0].status, DownloadStatus::Completed);
         svc.delete_download(&dl.path);
         assert!(svc.list_downloads().is_empty());
+
+        assert!(!svc.is_bookmarked("https://rust-lang.org/"));
+        assert!(svc.toggle_bookmark("https://rust-lang.org/", "Rust", None));
+        assert!(svc.is_bookmarked("https://rust-lang.org/"));
+        assert_eq!(svc.bookmark_count(), 1);
+        let bms = svc.list_bookmarks();
+        assert_eq!(bms.len(), 1);
+        assert_eq!(bms[0].title, "Rust");
+        assert!(!svc.toggle_bookmark("https://rust-lang.org/", "Rust", None));
+        assert!(!svc.is_bookmarked("https://rust-lang.org/"));
+        svc.upsert_bookmark("https://example.org/", "Example", None).expect("upsert");
+        let bms2 = svc.list_bookmarks();
+        assert!(svc.delete_bookmark(bms2[0].id));
+        assert_eq!(svc.bookmark_count(), 0);
 
         drop(svc);
         let _ = fs::remove_dir_all(&dir);

@@ -629,9 +629,14 @@ impl PlatformBackend for WindowsBackend {
                     let mut is_user = BOOL::from(false);
                     args.IsUserInitiated(&mut is_user)?;
                     if !is_user.as_bool() && block_popups.load(Ordering::Relaxed) {
-                        args.SetHandled(true)?;
-                        popup_cb();
-                        return Ok(());
+                        let lower_uri = uri.to_ascii_lowercase();
+                        let allow_auth_popup = lower_uri.starts_with("https://accounts.google.com/")
+                            || lower_uri.starts_with("https://mail.google.com/");
+                        if !allow_auth_popup {
+                            args.SetHandled(true)?;
+                            popup_cb();
+                            return Ok(());
+                        }
                     }
                     let is_sized_popup = args.WindowFeatures().ok().is_some_and(|wf| {
                         let mut hp = BOOL::from(false);
@@ -859,6 +864,8 @@ impl PlatformBackend for WindowsBackend {
         {
             let doc_url_lock = Arc::clone(&current_doc_url);
             let err_cb = Arc::new(callbacks.on_navigation_error);
+            let adblock_comp = Arc::clone(&adblock);
+            let core_comp = core.clone();
             let comp_handler =
                 NavigationCompletedEventHandler::create(Box::new(move |_sender, args| {
                     let Some(args) = args else {
@@ -878,6 +885,18 @@ impl PlatformBackend for WindowsBackend {
                                 && !failed_url.is_empty()
                             {
                                 err_cb(failed_url, format!("Network error (code {})", status.0));
+                            }
+                        }
+                    } else if ok.as_bool() {
+                        let committed_url = doc_url_lock
+                            .read()
+                            .map(|s| s.clone())
+                            .unwrap_or_default();
+                        let host = normalize_host(&host_from_url(&committed_url));
+                        if youtube::is_youtube_host(&host) && adblock_comp.is_enabled_for_host(&host) {
+                            let yt_js = HSTRING::from(youtube::build_youtube_document_start_script());
+                            unsafe {
+                                let _ = core_comp.ExecuteScript(&yt_js, None);
                             }
                         }
                     }
@@ -976,9 +995,9 @@ impl PlatformBackend for WindowsBackend {
                         .read()
                         .map(|s| s.clone())
                         .unwrap_or_default();
-                    if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
-                        && (main_url.is_empty() || main_url == url)
-                    {
+                    let is_top_level_doc = ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
+                        && (main_url.is_empty() || main_url == url || referer.as_deref().is_none_or(str::is_empty));
+                    if is_top_level_doc {
                         req_type = "main_frame";
                     }
                     let source_url = referer

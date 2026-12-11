@@ -593,6 +593,12 @@
           </span>
           <span class="newtab-label">Private Window</span>
         </button>
+        <button class="newtab-btn" id="btn-bookmarks" title="Bookmarks">
+          <span class="newtab-icon">
+            <svg viewBox="0 0 16 16" fill="none"><path d="M4 2.5h8a1 1 0 0 1 1 1v10l-5-2.8L3 13.5v-10a1 1 0 0 1 1-1z"/></svg>
+          </span>
+          <span class="newtab-label">Bookmarks</span>
+        </button>
         <button class="newtab-btn" id="btn-history" title="History (Ctrl+H)">
           <span class="newtab-icon">
             <svg viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5.25"/><path d="M8 5.25v3l2 1.25"/></svg>
@@ -723,6 +729,9 @@
       });
       document.getElementById("btn-private").addEventListener("click", () => {
         send({ type: "open_private_window" });
+      });
+      document.getElementById("btn-bookmarks").addEventListener("click", () => {
+        send({ type: "open_bookmarks" });
       });
       document.getElementById("btn-history").addEventListener("click", () => {
         send({ type: "open_history" });

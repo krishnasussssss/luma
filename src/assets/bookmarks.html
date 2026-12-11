@@ -1,0 +1,1315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bookmarks — Lumen</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #F5F5F7;
+      --surface: rgba(255, 255, 255, 0.84);
+      --border: rgba(0, 0, 0, 0.09);
+      --text: #1D1D1F;
+      --muted: #6E6E73;
+      --accent: #007AFF;
+      --danger: #DC2626;
+      --gallery-text: #1D1D1F;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #121216;
+        --surface: rgba(32, 32, 38, 0.82);
+        --border: rgba(255, 255, 255, 0.11);
+        --text: #F5F5F7;
+        --muted: #9A9AA3;
+        --accent: #0A84FF;
+        --danger: #F87171;
+        --gallery-text: #FFFFFF;
+      }
+    }
+
+    html[data-private="true"] {
+      --bg: #111329;
+      --surface: rgba(28, 31, 66, 0.84);
+      --border: rgba(165, 180, 252, 0.18);
+      --text: #EEF2FF;
+      --muted: #A5B4FC;
+      --accent: #A5B4FC;
+      --gallery-text: #FFFFFF;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background:
+        radial-gradient(1100px 560px at 50% 10%, rgba(10, 132, 255, 0.12), transparent 65%),
+        var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+    }
+
+    .topbar {
+      position: fixed;
+      top: 16px;
+      left: 20px;
+      right: 20px;
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      pointer-events: none;
+    }
+
+    .topbar-card {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+    }
+
+    .title {
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .count-pill {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(10, 132, 255, 0.14);
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .add-form {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+    }
+
+    .add-form input {
+      height: 28px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: rgba(128, 128, 128, 0.10);
+      color: var(--text);
+      padding: 0 10px;
+      font-size: 12px;
+      font-family: inherit;
+      outline: none;
+    }
+
+    .add-form input:focus {
+      border-color: var(--accent);
+    }
+
+    .btn {
+      height: 28px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: rgba(128, 128, 128, 0.14);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      transition: transform 140ms ease, opacity 140ms ease, background-color 140ms ease;
+    }
+
+    .btn:hover {
+      background: rgba(128, 128, 128, 0.24);
+    }
+
+    .btn:active {
+      transform: scale(0.96);
+    }
+
+    .btn.primary {
+      background: var(--accent);
+      border-color: transparent;
+      color: #FFFFFF;
+    }
+
+    .btn.danger {
+      color: var(--danger);
+      border-color: rgba(220, 38, 38, 0.35);
+      background: rgba(220, 38, 38, 0.10);
+    }
+
+    .stage-wrap {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      padding-top: 46px;
+    }
+
+    /* CircularGallery Component CSS */
+    .circular-gallery {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      touch-action: pan-y;
+      user-select: none;
+      -webkit-user-select: none;
+      cursor: grab;
+    }
+
+    .circular-gallery[data-pointer] {
+      cursor: pointer;
+    }
+
+    .circular-gallery[data-dragging] {
+      cursor: grabbing;
+    }
+
+    .circular-gallery-canvas {
+      position: absolute;
+      inset: 0;
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .circular-gallery-labels {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+
+    .circular-gallery-label {
+      position: absolute;
+      top: 0;
+      left: 0;
+      line-height: 1.2;
+      white-space: nowrap;
+      will-change: transform, opacity;
+      max-width: 240px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .circular-gallery-caption {
+      position: absolute;
+      top: 0;
+      left: 50%;
+      width: min(90%, 36rem);
+      text-align: center;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .circular-gallery-caption-text {
+      margin: 0;
+      line-height: 1.4;
+      opacity: 0.72;
+      word-break: break-all;
+    }
+
+    .circular-gallery-actions {
+      margin-top: 10px;
+      display: inline-flex;
+      gap: 8px;
+      pointer-events: auto;
+    }
+
+    .circular-gallery-close {
+      position: absolute;
+      top: 64px;
+      right: 20px;
+      z-index: 25;
+      display: grid;
+      place-items: center;
+      width: 40px;
+      height: 40px;
+      padding: 0;
+      border: 0;
+      border-radius: 50%;
+      background: var(--surface);
+      color: inherit;
+      cursor: pointer;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
+
+    .circular-gallery-close[data-visible] {
+      opacity: 0.85;
+      pointer-events: auto;
+    }
+
+    .circular-gallery-close:hover {
+      opacity: 1;
+    }
+
+    .circular-gallery-close:focus-visible {
+      outline: 2px solid currentColor;
+      outline-offset: 2px;
+    }
+
+    .circular-gallery-hidden {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .empty-state {
+      position: fixed;
+      inset: 0;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      text-align: center;
+      padding: 24px;
+      pointer-events: none;
+    }
+
+    .empty-state.visible {
+      display: flex;
+    }
+
+    .empty-title {
+      font-size: 20px;
+      font-weight: 700;
+    }
+
+    .empty-desc {
+      max-width: 380px;
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="topbar-card">
+      <span class="title">Bookmarks</span>
+      <span class="count-pill" id="bm-count">0</span>
+    </div>
+    <form class="add-form" id="add-form">
+      <input type="url" id="add-url" placeholder="https://example.com" required style="width:220px" />
+      <input type="text" id="add-title" placeholder="Title (optional)" maxlength="80" style="width:140px" />
+      <button type="submit" class="btn primary">Add</button>
+    </form>
+  </div>
+
+  <div class="empty-state" id="empty-state">
+    <div class="empty-title">No Bookmarks Yet</div>
+    <div class="empty-desc">Click the star button in the toolbar to save any webpage, or add one above.</div>
+  </div>
+
+  <main class="stage-wrap" id="stage-wrap">
+    <div id="gallery-root" class="circular-gallery" role="region" aria-roledescription="carousel" aria-label="Bookmarks Gallery">
+      <canvas class="circular-gallery-canvas" id="cg-canvas" aria-hidden="true"></canvas>
+      <div class="circular-gallery-labels" id="cg-labels" aria-hidden="true"></div>
+      <div class="circular-gallery-caption" id="cg-caption" aria-hidden="true">
+        <p class="circular-gallery-caption-text" id="cg-caption-text"></p>
+        <div class="circular-gallery-actions" id="cg-actions" style="display:none">
+          <button type="button" class="btn primary" id="cg-open-url">Open Page</button>
+          <button type="button" class="btn danger" id="cg-delete-bm">Remove</button>
+        </div>
+      </div>
+      <button type="button" class="circular-gallery-close" id="cg-close" data-gallery-close="" tabindex="-1" aria-label="Close">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+          <path d="M4 4l10 10M14 4L4 14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+        </svg>
+      </button>
+      <ul class="circular-gallery-hidden" id="cg-list" data-gallery-list=""></ul>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      const SEGMENTS_X = 32;
+      const SEGMENTS_Y = 24;
+      const INTRO_SECONDS = 1.4;
+      const WORLD_HEIGHT = 16.57;
+      const STEPS = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+
+      const VERTEX = `#version 300 es
+      in vec2 aPosition;
+      uniform vec2 uResolution;
+      uniform vec2 uCenter;
+      uniform vec2 uSize;
+      uniform float uAngle;
+      uniform float uPad;
+      uniform float uWave;
+      uniform float uWaveTime;
+      uniform float uFocal;
+      out vec2 vLocal;
+      void main() {
+        vec2 local = aPosition * (uSize + 2.0 * uPad);
+        vec2 unit = local / max(uSize, vec2(1.0));
+        float z = uWave * (sin(unit.x * 4.0 + uWaveTime) + cos(unit.y * 2.0 + uWaveTime)) * 0.5;
+        float depth = uFocal / max(uFocal - z, 1.0);
+        float c = cos(uAngle);
+        float s = sin(uAngle);
+        vec2 turned = vec2(c * local.x - s * local.y, s * local.x + c * local.y);
+        vLocal = local;
+        gl_Position = vec4((uCenter + turned * depth) / (uResolution * 0.5), 0.0, 1.0);
+      }`;
+
+      const FRAGMENT = `#version 300 es
+      precision highp float;
+      uniform sampler2D uTexture;
+      uniform vec2 uResolution;
+      uniform vec2 uSize;
+      uniform float uRadius;
+      uniform float uImageAspect;
+      uniform float uReady;
+      uniform vec3 uPlaceholder;
+      uniform float uGray;
+      uniform float uDim;
+      uniform float uAlpha;
+      uniform float uRing;
+      uniform vec3 uRingColor;
+      uniform float uRingWidth;
+      uniform float uRingGap;
+      uniform float uFade;
+      uniform float uShadow;
+      uniform float uBlur;
+      uniform vec2 uShadowOffset;
+      in vec2 vLocal;
+      out vec4 outColor;
+
+      float roundBox(vec2 p, vec2 b, float r) {
+        vec2 q = abs(p) - b + r;
+        return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+      }
+
+      float smoother(float x) {
+        x = clamp(x, 0.0, 1.0);
+        return x * x * x * (x * (x * 6.0 - 15.0) + 10.0);
+      }
+
+      float edgeFade() {
+        if (uFade <= 0.0) return 1.0;
+        float u = gl_FragCoord.x / uResolution.x;
+        return smoother(u / uFade) * smoother((1.0 - u) / uFade);
+      }
+
+      void main() {
+        vec2 extent = uSize * 0.5;
+        if (uShadow > 0.0) {
+          float d = roundBox(vLocal - uShadowOffset, extent, uRadius);
+          float a = uShadow * (1.0 - smoothstep(-uBlur, uBlur, d)) * uAlpha * edgeFade();
+          outColor = vec4(0.0, 0.0, 0.0, a);
+          return;
+        }
+        float d = roundBox(vLocal, extent, uRadius);
+        float pixel = max(length(vec2(dFdx(d), dFdy(d))), 1e-4);
+        float cover = clamp(0.5 - d / pixel, 0.0, 1.0);
+        vec2 uv = vLocal / uSize + 0.5;
+        float aspect = uSize.x / uSize.y;
+        vec2 crop = aspect > uImageAspect ? vec2(1.0, uImageAspect / aspect) : vec2(aspect / uImageAspect, 1.0);
+        vec3 image = texture(uTexture, (uv - 0.5) * crop + 0.5).rgb;
+        vec3 color = mix(uPlaceholder, image, uReady);
+        float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+        color = mix(color, vec3(luma), uGray) * (1.0 - uDim);
+        float body = cover * mix(0.08, 1.0, uReady);
+        float band = abs(d - uRingGap - uRingWidth * 0.5) - uRingWidth * 0.5;
+        float ring = clamp(0.5 - band / pixel, 0.0, 1.0) * uRing;
+        vec4 card = vec4(color * body, body);
+        vec4 outline = vec4(uRingColor * ring, ring);
+        outColor = (card + outline * (1.0 - card.a)) * uAlpha * edgeFade();
+      }`;
+
+      const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+      const mix = (a, b, t) => a + (b - a) * t;
+      const ease = value => value * value * (3 - 2 * value);
+      const wrap = (value, length) => ((value % length) + length) % length;
+
+      function compile(gl, type, source) {
+        const shader = gl.createShader(type);
+        if (!shader) return null;
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        if (gl.getShaderParameter(shader, gl.COMPILE_STATUS)) return shader;
+        gl.deleteShader(shader);
+        return null;
+      }
+
+      function link(gl) {
+        const vertex = compile(gl, gl.VERTEX_SHADER, VERTEX);
+        const fragment = compile(gl, gl.FRAGMENT_SHADER, FRAGMENT);
+        const program = gl.createProgram();
+        if (!vertex || !fragment || !program) return null;
+        gl.attachShader(program, vertex);
+        gl.attachShader(program, fragment);
+        gl.bindAttribLocation(program, 0, 'aPosition');
+        gl.linkProgram(program);
+        gl.deleteShader(vertex);
+        gl.deleteShader(fragment);
+        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+          gl.deleteProgram(program);
+          return null;
+        }
+        const uniforms = {};
+        const count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
+        for (let i = 0; i < count; i++) {
+          const info = gl.getActiveUniform(program, i);
+          if (info) uniforms[info.name] = gl.getUniformLocation(program, info.name);
+        }
+        return { program, uniforms };
+      }
+
+      function hostFromUrl(url) {
+        try { return new URL(url).hostname.replace(/^www\./, ''); } catch (_) { return url; }
+      }
+
+      function hashStr(str) {
+        let h = 2166136261;
+        for (let i = 0; i < str.length; i++) {
+          h ^= str.charCodeAt(i);
+          h = Math.imul(h, 16777619);
+        }
+        return h >>> 0;
+      }
+
+      const PALETTES = [
+        ['#0F172A', '#1E3A8A', '#38BDF8'],
+        ['#1E1B4B', '#4C1D95', '#C084FC'],
+        ['#064E3B', '#047857', '#34D399'],
+        ['#3F1D2B', '#9D174D', '#FB7185'],
+        ['#1F2937', '#334155', '#60A5FA'],
+        ['#431407', '#9A3412', '#FDBA74'],
+      ];
+
+      function buildCardImage(bm) {
+        const w = 624;
+        const h = 800;
+        const cv = document.createElement('canvas');
+        cv.width = w;
+        cv.height = h;
+        const ctx = cv.getContext('2d');
+        const host = hostFromUrl(bm.url);
+        const pal = PALETTES[hashStr(host) % PALETTES.length];
+
+        const grad = ctx.createLinearGradient(0, 0, w, h);
+        grad.addColorStop(0, pal[0]);
+        grad.addColorStop(0.58, pal[1]);
+        grad.addColorStop(1, pal[2]);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+
+        // Soft radial highlight
+        const rg = ctx.createRadialGradient(w * 0.5, h * 0.34, 16, w * 0.5, h * 0.34, 340);
+        rg.addColorStop(0, 'rgba(255,255,255,0.22)');
+        rg.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = rg;
+        ctx.fillRect(0, 0, w, h);
+
+        // Glass emblem circle
+        const cx = w / 2;
+        const cy = h * 0.41;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, 86, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(255,255,255,0.16)';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+        ctx.stroke();
+        ctx.restore();
+
+        const letter = (host[0] || bm.title[0] || 'B').toUpperCase();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = '700 72px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(letter, cx, cy + 3);
+
+        // Host pill & URL footer
+        ctx.fillStyle = 'rgba(0,0,0,0.28)';
+        ctx.fillRect(0, h - 180, w, 180);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = '600 28px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        ctx.fillText(host.slice(0, 26), cx, h - 110);
+
+        ctx.fillStyle = 'rgba(255,255,255,0.72)';
+        ctx.font = '400 20px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        const shortUrl = bm.url.replace(/^https?:\/\//i, '').slice(0, 38);
+        ctx.fillText(shortUrl, cx, h - 66);
+
+        return cv.toDataURL('image/png');
+      }
+
+      const container = document.getElementById('gallery-root');
+      const canvas = document.getElementById('cg-canvas');
+      const labelLayer = document.getElementById('cg-labels');
+      const caption = document.getElementById('cg-caption');
+      const captionText = document.getElementById('cg-caption-text');
+      const captionActions = document.getElementById('cg-actions');
+      const openBtn = document.getElementById('cg-open-url');
+      const delBtn = document.getElementById('cg-delete-bm');
+      const closeBtn = document.getElementById('cg-close');
+      const listEl = document.getElementById('cg-list');
+      const emptyState = document.getElementById('empty-state');
+      const bmCountEl = document.getElementById('bm-count');
+
+      const gl = canvas.getContext('webgl2', {
+        alpha: true,
+        premultipliedAlpha: true,
+        antialias: false,
+        depth: false,
+        stencil: false
+      });
+
+      const settings = {
+        items: [],
+        bend: 3,
+        textColor: getComputedStyle(document.documentElement).getPropertyValue('--gallery-text').trim() || '#ffffff',
+        borderRadius: 0.05,
+        scrollSpeed: 2,
+        scrollEase: 0.05,
+        itemSize: 0.92,
+        itemAspect: 0.78,
+        gap: 0.26,
+        wave: 1,
+        fadeEdges: 0.12,
+        shadow: 0.25,
+        grayscale: false,
+        showTitles: true,
+        snap: true,
+        autoScroll: 0,
+        openOnClick: true,
+        intro: true,
+        font: 'bold 30px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+      };
+
+      const program = gl ? link(gl) : null;
+      let engine = null;
+
+      if (gl && program) {
+        const u = program.uniforms;
+        const vertices = [];
+        for (let y = 0; y <= SEGMENTS_Y; y++) {
+          for (let x = 0; x <= SEGMENTS_X; x++) vertices.push(x / SEGMENTS_X - 0.5, y / SEGMENTS_Y - 0.5);
+        }
+        const indices = [];
+        for (let y = 0; y < SEGMENTS_Y; y++) {
+          for (let x = 0; x < SEGMENTS_X; x++) {
+            const a = y * (SEGMENTS_X + 1) + x;
+            const b = a + 1;
+            const c = a + SEGMENTS_X + 1;
+            const d = c + 1;
+            indices.push(a, b, d, a, d, c);
+          }
+        }
+        const vao = gl.createVertexArray();
+        gl.bindVertexArray(vao);
+        const vertexBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vertices), gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+        const indexBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
+
+        const anisotropy = gl.getExtension('EXT_texture_filter_anisotropic');
+        const blank = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, blank);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+
+        const probe = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+        const parseColor = (value) => {
+          let rgb = [1, 1, 1];
+          if (probe) {
+            probe.clearRect(0, 0, 1, 1);
+            probe.fillStyle = '#ffffff';
+            probe.fillStyle = String(value);
+            probe.fillRect(0, 0, 1, 1);
+            const [r, g, b] = probe.getImageData(0, 0, 1, 1).data;
+            rgb = [r / 255, g / 255, b / 255];
+          }
+          return rgb;
+        };
+
+        const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+        const textures = new Map();
+        const view = { width: 1, height: 1, ratio: 1 };
+        const state = {
+          scroll: 0,
+          target: 0,
+          velocity: 0,
+          open: 0,
+          openTarget: 0,
+          intro: settings.intro && !reduce ? 0 : 1,
+          waveTime: 0,
+          ring: 0,
+          keyboard: false,
+          hovered: null,
+          hover: new Map(),
+          focus: new Map(),
+          drag: null,
+          lastInput: 0,
+          active: 0,
+          spacing: 1
+        };
+        let cards = [];
+        let pool = [];
+        let buttons = [];
+        let raf = 0;
+        let last = 0;
+        let visible = true;
+        let snapTimer = 0;
+        let lastItems = null;
+        let typing = false;
+
+        const textureFor = (url) => {
+          const existing = textures.get(url);
+          if (existing) return existing;
+          const entry = { texture: null, aspect: 0.78, ready: 0, loaded: false };
+          textures.set(url, entry);
+          const image = new Image();
+          image.decoding = 'async';
+          image.onload = () => {
+            if (!textures.has(url)) return;
+            const texture = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_2D, texture);
+            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+            gl.generateMipmap(gl.TEXTURE_2D);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            if (anisotropy) {
+              const max = gl.getParameter(anisotropy.MAX_TEXTURE_MAX_ANISOTROPY_EXT);
+              gl.texParameterf(gl.TEXTURE_2D, anisotropy.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, max));
+            }
+            entry.texture = texture;
+            entry.aspect = image.naturalWidth / Math.max(1, image.naturalHeight);
+            entry.loaded = true;
+            wake();
+          };
+          image.src = url;
+          return entry;
+        };
+
+        const prune = (list) => {
+          const keep = new Set(list.map(item => item.image));
+          textures.forEach((entry, url) => {
+            if (keep.has(url)) return;
+            if (entry.texture) gl.deleteTexture(entry.texture);
+            textures.delete(url);
+          });
+        };
+
+        const measure = () => {
+          const height = 0.6 * view.height * settings.itemSize;
+          const width = height * settings.itemAspect;
+          const scale = Math.min(1, (view.width * 0.82) / width);
+          return { w: width * scale, h: height * scale, spacing: width * scale * (1 + settings.gap) };
+        };
+
+        const arcOf = (x) => {
+          if (!settings.bend) return { y: 0, angle: 0 };
+          const depth = (Math.abs(settings.bend) * view.height) / WORLD_HEIGHT;
+          const half = Math.max(view.width, view.height * 1.9) / 2;
+          const radius = (half * half + depth * depth) / (2 * depth);
+          const reach = Math.min(Math.abs(x), half, radius * 0.999);
+          const arc = radius - Math.sqrt(radius * radius - reach * reach);
+          const angle = Math.sign(x) * Math.asin(reach / radius);
+          return settings.bend > 0 ? { y: -arc, angle: -angle } : { y: arc, angle };
+        };
+
+        const captionSize = () => clamp(view.height * 0.045, 15, 22);
+
+        const ensurePool = (spacing) => {
+          const size = Math.ceil(view.width / Math.max(spacing, 1)) + 8;
+          if (pool.length === size) return;
+          labelLayer.replaceChildren();
+          pool = Array.from({ length: size }, () => {
+            const el = document.createElement('span');
+            el.className = 'circular-gallery-label';
+            el.style.opacity = '0';
+            labelLayer.appendChild(el);
+            return { el, slot: null, font: '', text: '' };
+          });
+        };
+
+        const syncActiveUi = () => {
+          const list = settings.items;
+          if (!list.length) return;
+          const idx = wrap(state.active, list.length);
+          const item = list[idx];
+          const isOpen = state.openTarget > 0;
+          closeBtn.toggleAttribute('data-visible', isOpen);
+          closeBtn.tabIndex = isOpen ? 0 : -1;
+          caption.setAttribute('aria-hidden', String(!isOpen));
+          captionText.textContent = item ? item.description : '';
+          captionActions.style.display = isOpen && item ? 'inline-flex' : 'none';
+          buttons.forEach((btn, i) => {
+            btn.tabIndex = i === idx ? 0 : -1;
+            if (i === idx) btn.setAttribute('aria-current', 'true');
+            else btn.removeAttribute('aria-current');
+          });
+        };
+
+        const layout = () => {
+          const list = settings.items;
+          const count = list.length;
+          if (!count) {
+            cards = [];
+            return { w: 1, h: 1, spacing: 1, openH: 1, openY: 0, titleSpace: 0 };
+          }
+          const { w, h, spacing } = measure();
+          state.spacing = spacing;
+          const introEase = 1 - Math.pow(1 - state.intro, 3);
+          const scroll = state.scroll + (1 - introEase) * spacing * 1.6;
+          const margin = Math.max(20, Math.min(view.width, view.height) * 0.06);
+          const baseLabel = h * 0.072;
+          const openFrame = (item) => {
+            const aspect = textureFor(item.image).aspect || w / h;
+            const titleSpace = item.text && settings.showTitles ? captionSize() * 2.4 : 0;
+            const captionSpace = titleSpace + (item.description ? 90 : 40);
+            const width = Math.min(view.width - margin * 2, (view.height - margin * 2 - captionSpace) * aspect);
+            return { width, height: width / aspect, y: captionSpace / 2, titleSpace };
+          };
+          const activeFrame = openFrame(list[wrap(state.active, count)]);
+          const spread = Math.max(0, activeFrame.width / 2 - w / 2);
+          const activeX = state.active * spacing - scroll;
+          const first = Math.floor((scroll - view.width / 2 - spacing * 2) / spacing);
+          const lastSlot = Math.ceil((scroll + view.width / 2 + spacing * 2) / spacing);
+          const next = [];
+          let lead = null;
+          for (let slot = first; slot <= lastSlot; slot++) {
+            const index = wrap(slot, count);
+            const item = list[index];
+            const entry = textureFor(item.image);
+            const focus = ease(state.focus.get(slot) || 0);
+            let x = slot * spacing - scroll;
+            x += Math.sign(x - activeX) * state.open * (1 - focus) * spread;
+            const arc = arcOf(x);
+            const frame = focus > 0 ? openFrame(item) : activeFrame;
+            const order = Math.abs(slot * spacing - state.scroll) / spacing;
+            const shown = ease(clamp(state.intro * 2.2 - order * 0.22, 0, 1));
+            const hover = state.hover.get(slot) || 0;
+            const lift = 1 + hover * 0.04 * (1 - focus);
+            const card = {
+              slot, index, item, entry,
+              x: mix(x, 0, focus),
+              y: mix(arc.y, frame.y, focus) - (1 - shown) * h * 0.18,
+              angle: arc.angle * (1 - focus),
+              w: mix(w, frame.width, focus) * lift,
+              h: mix(h, frame.height, focus) * lift,
+              radius: settings.borderRadius * Math.min(w, h),
+              alpha: shown * mix(1, 0.12, state.open * (1 - focus)),
+              dim: state.open * (1 - focus) * 0.4,
+              gray: settings.grayscale ? 1 - Math.max(hover, focus, slot === state.active ? state.ring : 0) : 0,
+              focus,
+              labelAlpha: mix(1 - state.open, 1, focus),
+              labelSize: mix(baseLabel, captionSize(), focus),
+              frame
+            };
+            if (!lead || focus > lead.focus) lead = card;
+            next.push(card);
+          }
+          next.sort((a, b) => a.focus - b.focus || Math.abs(b.x) - Math.abs(a.x));
+          cards = next;
+          const frame = lead && lead.focus > 0 ? lead.frame : activeFrame;
+          return { w, h, spacing, openH: frame.height, openY: frame.y, titleSpace: frame.titleSpace };
+        };
+
+        const draw = (metrics) => {
+          const ratio = view.ratio;
+          const speed = Math.min(Math.abs(state.velocity) / Math.max(metrics.spacing * 4, 1), 1);
+          const wavePx = reduce ? 0 : settings.wave * speed * view.height * 0.08 * ratio;
+          gl.viewport(0, 0, canvas.width, canvas.height);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          if (!cards.length) return;
+          gl.enable(gl.BLEND);
+          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+          gl.useProgram(program.program);
+          gl.bindVertexArray(vao);
+          gl.uniform2f(u.uResolution, canvas.width, canvas.height);
+          gl.uniform1f(u.uFocal, view.height * 1.207 * ratio);
+          gl.uniform1f(u.uWaveTime, state.waveTime);
+          gl.uniform1f(u.uFade, settings.fadeEdges);
+          const textRgb = parseColor(settings.textColor);
+          gl.uniform3fv(u.uPlaceholder, textRgb);
+          gl.uniform3fv(u.uRingColor, textRgb);
+          gl.uniform1f(u.uRingWidth, 2 * ratio);
+          gl.uniform1f(u.uRingGap, 5 * ratio);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.uniform1i(u.uTexture, 0);
+          const count = SEGMENTS_X * SEGMENTS_Y * 6;
+          const blur = Math.max(10, metrics.h * 0.09) * ratio;
+          const place = (card) => {
+            gl.uniform2f(u.uCenter, card.x * ratio, card.y * ratio);
+            gl.uniform2f(u.uSize, card.w * ratio, card.h * ratio);
+            gl.uniform1f(u.uAngle, card.angle);
+            gl.uniform1f(u.uRadius, Math.min(card.radius, card.w / 2, card.h / 2) * ratio);
+            gl.uniform1f(u.uWave, wavePx * (1 - card.focus));
+            gl.uniform1f(u.uAlpha, card.alpha);
+          };
+          if (settings.shadow > 0) {
+            gl.uniform1f(u.uShadow, settings.shadow);
+            gl.uniform1f(u.uBlur, blur);
+            gl.uniform2f(u.uShadowOffset, 0, -blur * 0.45);
+            gl.uniform1f(u.uPad, blur * 1.6);
+            gl.bindTexture(gl.TEXTURE_2D, blank);
+            cards.forEach((card) => {
+              place(card);
+              gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0);
+            });
+          }
+          gl.uniform1f(u.uShadow, 0);
+          gl.uniform1f(u.uPad, 10 * ratio);
+          cards.forEach((card) => {
+            place(card);
+            const entry = card.entry;
+            gl.bindTexture(gl.TEXTURE_2D, entry.texture || blank);
+            gl.uniform1f(u.uImageAspect, entry.aspect);
+            gl.uniform1f(u.uReady, entry.ready);
+            gl.uniform1f(u.uGray, card.gray);
+            gl.uniform1f(u.uDim, card.dim);
+            gl.uniform1f(u.uRing, card.slot === state.active ? state.ring * (1 - card.focus) : 0);
+            gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0);
+          });
+        };
+
+        const placeLabels = (metrics) => {
+          ensurePool(metrics.spacing);
+          const used = new Set();
+          const fade = (value) => {
+            if (settings.fadeEdges <= 0) return 1;
+            const t = clamp(value / settings.fadeEdges, 0, 1);
+            return t * t * t * (t * (t * 6 - 15) + 10);
+          };
+          if (settings.showTitles && cards.length) {
+            cards.forEach((card) => {
+              if (!card.item.text) return;
+              const entry = pool[wrap(card.slot, pool.length)];
+              used.add(entry);
+              if (entry.slot !== card.slot || entry.text !== card.item.text) {
+                entry.slot = card.slot;
+                entry.text = card.item.text;
+                entry.el.textContent = card.item.text;
+              }
+              if (entry.font !== settings.font) {
+                entry.font = settings.font;
+                entry.el.style.font = settings.font;
+              }
+              const size = card.labelSize;
+              const offset = card.h / 2 + size * 1.1;
+              const x = card.x + Math.sin(card.angle) * offset;
+              const y = card.y - Math.cos(card.angle) * offset;
+              const cssX = view.width / 2 + x;
+              const cssY = view.height / 2 - y;
+              const edge = fade(cssX / view.width) * fade(1 - cssX / view.width);
+              entry.el.style.fontSize = `${size}px`;
+              entry.el.style.color = settings.textColor;
+              entry.el.style.transform = `translate(${cssX}px, ${cssY}px) translate(-50%, -50%) rotate(${-card.angle}rad)`;
+              entry.el.style.opacity = String(card.alpha * card.labelAlpha * mix(edge, 1, card.focus));
+            });
+          }
+          pool.forEach((entry) => {
+            if (!used.has(entry) && entry.el.style.opacity !== '0') entry.el.style.opacity = '0';
+          });
+          const top = view.height / 2 - (metrics.openY - metrics.openH / 2) + metrics.titleSpace + 4;
+          caption.style.transform = `translate(-50%, ${top}px)`;
+          caption.style.opacity = String(ease(clamp((state.open - 0.5) / 0.5, 0, 1)));
+          caption.style.color = settings.textColor;
+          caption.style.fontSize = `${captionSize() * 0.8}px`;
+        };
+
+        const nearest = () => Math.round(state.target / Math.max(state.spacing, 1));
+
+        const setSlot = (slot) => {
+          state.target = slot * state.spacing;
+          if (slot !== state.active) {
+            state.active = slot;
+            syncActiveUi();
+          }
+          wake();
+        };
+
+        const openSlot = (slot) => {
+          setSlot(slot);
+          state.openTarget = 1;
+          syncActiveUi();
+          wake();
+        };
+
+        const close = () => {
+          state.openTarget = 0;
+          syncActiveUi();
+          wake();
+        };
+
+        const frame = (now) => {
+          raf = 0;
+          if (resizePending) {
+            resizePending = false;
+            applyResize();
+          }
+          if (!visible || document.hidden) return;
+          const dt = last ? clamp((now - last) / 1000, 0.0005, 0.05) : 1 / 60;
+          last = now;
+          if (settings.items !== lastItems) {
+            lastItems = settings.items;
+            prune(settings.items);
+            settings.items.forEach(item => textureFor(item.image));
+          }
+          const follow = reduce ? 1 : 1 - Math.pow(1 - settings.scrollEase, dt * 60);
+          const before = state.scroll;
+          state.scroll += (state.target - state.scroll) * follow;
+          if (Math.abs(state.target - state.scroll) < 0.05) state.scroll = state.target;
+          const velocity = (state.scroll - before) / dt;
+          state.velocity += (velocity - state.velocity) * (1 - Math.exp(-dt / 0.08));
+          if (Math.abs(state.velocity) < 0.5) state.velocity = 0;
+          state.waveTime += dt * 2.4;
+          const openFollow = reduce ? 1 : 1 - Math.exp(-dt / 0.14);
+          state.open += (state.openTarget - state.open) * openFollow;
+          if (Math.abs(state.openTarget - state.open) < 0.001) state.open = state.openTarget;
+          state.ring += ((state.keyboard ? 1 : 0) - state.ring) * (1 - Math.exp(-dt / 0.1));
+          if (Math.abs((state.keyboard ? 1 : 0) - state.ring) < 0.002) state.ring = state.keyboard ? 1 : 0;
+          if (state.intro < 1) state.intro = Math.min(1, state.intro + dt / INTRO_SECONDS);
+          let settling = false;
+          state.hover.forEach((value, slot) => {
+            const goal = slot === state.hovered ? 1 : 0;
+            const next = value + (goal - value) * (1 - Math.exp(-dt / 0.12));
+            if (Math.abs(goal - next) < 0.002) {
+              if (goal === 0) state.hover.delete(slot);
+              else state.hover.set(slot, 1);
+            } else {
+              state.hover.set(slot, next);
+              settling = true;
+            }
+          });
+          if (state.openTarget > 0 && !state.focus.has(state.active)) state.focus.set(state.active, 0);
+          state.focus.forEach((value, slot) => {
+            const goal = state.openTarget > 0 && slot === state.active ? 1 : 0;
+            const next = reduce ? goal : value + (goal - value) * (1 - Math.exp(-dt / 0.16));
+            if (Math.abs(goal - next) < 0.001) {
+              if (goal === 0) state.focus.delete(slot);
+              else state.focus.set(slot, 1);
+            } else {
+              state.focus.set(slot, next);
+              settling = true;
+            }
+          });
+          textures.forEach((entry) => {
+            if (!entry.loaded || entry.ready >= 1) return;
+            entry.ready = reduce ? 1 : Math.min(1, entry.ready + dt / 0.45);
+            settling = true;
+          });
+          const slot = nearest();
+          if (slot !== state.active && !state.drag && settings.items.length) {
+            state.active = slot;
+            syncActiveUi();
+          }
+          const metrics = layout();
+          draw(metrics);
+          placeLabels(metrics);
+          const moving =
+            state.scroll !== state.target ||
+            state.velocity !== 0 ||
+            state.open !== state.openTarget ||
+            state.intro < 1 ||
+            (state.ring !== 0 && state.ring !== 1) ||
+            settling;
+          if (moving) raf = requestAnimationFrame(frame);
+          else last = 0;
+        };
+
+        function wake() {
+          if (!raf && visible && !document.hidden) raf = requestAnimationFrame(frame);
+        }
+
+        let resizePending = false;
+        const applyResize = () => {
+          view.width = Math.max(1, container.clientWidth);
+          view.height = Math.max(1, container.clientHeight);
+          view.ratio = Math.min(window.devicePixelRatio || 1, 2);
+          canvas.width = Math.max(1, Math.round(view.width * view.ratio));
+          canvas.height = Math.max(1, Math.round(view.height * view.ratio));
+          const before = state.spacing;
+          const { spacing } = measure();
+          if (before > 1 && spacing !== before) {
+            state.scroll = (state.scroll / before) * spacing;
+            state.target = (state.target / before) * spacing;
+          }
+          state.spacing = spacing;
+        };
+
+        const resize = () => {
+          resizePending = true;
+          wake();
+        };
+
+        const point = (event) => {
+          const rect = container.getBoundingClientRect();
+          return { x: event.clientX - rect.left - rect.width / 2, y: rect.height / 2 - (event.clientY - rect.top) };
+        };
+
+        const hit = ({ x, y }) => {
+          for (let i = cards.length - 1; i >= 0; i--) {
+            const card = cards[i];
+            if (card.alpha < 0.05) continue;
+            const dx = x - card.x;
+            const dy = y - card.y;
+            const c = Math.cos(-card.angle);
+            const s = Math.sin(-card.angle);
+            const lx = c * dx - s * dy;
+            const ly = s * dx + c * dy;
+            if (Math.abs(lx) <= card.w / 2 && Math.abs(ly) <= card.h / 2) return card;
+          }
+          return null;
+        };
+
+        const setPointer = (card) => {
+          const slot = card ? card.slot : null;
+          if (slot !== state.hovered) {
+            state.hovered = slot;
+            if (slot !== null && !state.hover.has(slot)) state.hover.set(slot, 0);
+            wake();
+          }
+          if (card) container.setAttribute('data-pointer', '');
+          else container.removeAttribute('data-pointer');
+        };
+
+        const snapNow = () => {
+          if (!settings.snap && state.open < 0.5) return;
+          setSlot(nearest());
+        };
+
+        container.addEventListener('pointerdown', (event) => {
+          if (event.button !== 0 || event.target.closest('[data-gallery-close]') || event.target.closest('#cg-actions')) return;
+          const p = point(event);
+          state.drag = { id: event.pointerId, x0: event.clientX, y0: event.clientY, start: state.target, moved: false, samples: [], p };
+          state.lastInput = performance.now();
+          wake();
+        });
+
+        container.addEventListener('pointermove', (event) => {
+          const drag = state.drag;
+          if (drag && drag.id === event.pointerId) {
+            const dx = event.clientX - drag.x0;
+            const dy = event.clientY - drag.y0;
+            if (!drag.moved && Math.hypot(dx, dy) > 6) {
+              drag.moved = true;
+              container.setPointerCapture?.(event.pointerId);
+              container.setAttribute('data-dragging', '');
+              setPointer(null);
+            }
+            if (drag.moved) {
+              state.target = drag.start - dx * (settings.scrollSpeed / 2);
+              drag.samples.push({ x: event.clientX, t: performance.now() });
+              if (drag.samples.length > 6) drag.samples.shift();
+              state.lastInput = performance.now();
+              wake();
+            }
+            return;
+          }
+          if (event.pointerType === 'mouse') setPointer(hit(point(event)));
+        });
+
+        container.addEventListener('pointerup', (event) => {
+          const drag = state.drag;
+          if (!drag || drag.id !== event.pointerId) return;
+          state.drag = null;
+          container.removeAttribute('data-dragging');
+          if (container.hasPointerCapture?.(event.pointerId)) container.releasePointerCapture(event.pointerId);
+          if (drag.moved) {
+            const samples = drag.samples;
+            if (samples.length > 1) {
+              const a = samples[0];
+              const b = samples[samples.length - 1];
+              const span = Math.max(b.t - a.t, 16);
+              const speed = ((b.x - a.x) / span) * 1000;
+              state.target -= speed * 0.18 * (settings.scrollSpeed / 2);
+            }
+            snapNow();
+            return;
+          }
+          const card = hit(drag.p);
+          if (!card) {
+            if (state.open > 0.5) close();
+            return;
+          }
+          if (state.open > 0.5 && card.slot === state.active) {
+            window.location.href = card.item.url;
+          } else {
+            openSlot(card.slot);
+          }
+        });
+
+        container.addEventListener('pointercancel', (event) => {
+          if (state.drag && state.drag.id === event.pointerId) {
+            state.drag = null;
+            container.removeAttribute('data-dragging');
+            snapNow();
+          }
+        });
+        container.addEventListener('pointerleave', () => setPointer(null));
+        container.addEventListener('wheel', (event) => {
+          const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? view.height : 1;
+          const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+          if (!delta) return;
+          event.preventDefault();
+          state.target += delta * unit * (settings.scrollSpeed / 2);
+          state.lastInput = performance.now();
+          clearTimeout(snapTimer);
+          snapTimer = setTimeout(snapNow, 140);
+          wake();
+        }, { passive: false });
+
+        container.addEventListener('keydown', (event) => {
+          if (!settings.items.length) return;
+          const step = STEPS[event.key];
+          state.lastInput = performance.now();
+          if (step) {
+            event.preventDefault();
+            if (container.contains(document.activeElement) && document.activeElement !== container) state.keyboard = true;
+            setSlot(nearest() + step);
+            const index = wrap(state.active, settings.items.length);
+            if (container.contains(document.activeElement)) buttons[index]?.focus({ preventScroll: true });
+            return;
+          }
+          if (event.key === 'Home' || event.key === 'End') {
+            event.preventDefault();
+            const base = nearest() - wrap(nearest(), settings.items.length);
+            setSlot(event.key === 'Home' ? base : base + settings.items.length - 1);
+            return;
+          }
+          if (event.key === 'Escape' && state.openTarget > 0) {
+            event.preventDefault();
+            close();
+          }
+        });
+
+        closeBtn.addEventListener('click', close);
+        openBtn.addEventListener('click', () => {
+          const item = settings.items[wrap(state.active, settings.items.length)];
+          if (item) window.location.href = item.url;
+        });
+        delBtn.addEventListener('click', async () => {
+          const item = settings.items[wrap(state.active, settings.items.length)];
+          if (!item) return;
+          await fetch('/api/bookmarks/delete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: item.id })
+          });
+          close();
+          loadBookmarks();
+        });
+
+        new ResizeObserver(resize).observe(container);
+        new IntersectionObserver((entries) => {
+          visible = entries.some(e => e.isIntersecting);
+          if (visible) { last = 0; wake(); }
+        }).observe(container);
+        document.addEventListener('visibilitychange', () => { last = 0; wake(); });
+        resize();
+
+        engine = {
+          setItems(items) {
+            settings.items = items;
+            listEl.replaceChildren();
+            buttons = items.map((item, index) => {
+              const li = document.createElement('li');
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.textContent = item.text || item.url;
+              btn.addEventListener('focus', () => setSlot(index));
+              btn.addEventListener('click', () => openSlot(index));
+              li.appendChild(btn);
+              listEl.appendChild(li);
+              return btn;
+            });
+            state.openTarget = 0;
+            state.open = 0;
+            state.active = 0;
+            state.scroll = 0;
+            state.target = 0;
+            syncActiveUi();
+            wake();
+          }
+        };
+      }
+
+      async function loadBookmarks() {
+        try {
+          const res = await fetch('/api/bookmarks');
+          if (!res.ok) return;
+          const rows = await res.json();
+          bmCountEl.textContent = String(rows.length);
+          emptyState.classList.toggle('visible', rows.length === 0);
+          const items = rows.map((bm) => ({
+            id: bm.id,
+            url: bm.url,
+            text: bm.title || hostFromUrl(bm.url),
+            description: bm.url,
+            image: buildCardImage(bm),
+          }));
+          engine?.setItems(items);
+        } catch (_) {}
+      }
+
+      document.getElementById('add-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const urlEl = document.getElementById('add-url');
+        const titleEl = document.getElementById('add-title');
+        const url = urlEl.value.trim();
+        if (!url) return;
+        const res = await fetch('/api/bookmarks/add', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url, title: titleEl.value.trim() })
+        });
+        if (res.ok) {
+          urlEl.value = '';
+          titleEl.value = '';
+          loadBookmarks();
+        }
+      });
+
+      window.__lumenRefreshBookmarks = loadBookmarks;
+      loadBookmarks();
+    })();
+  </script>
+</body>
+</html>

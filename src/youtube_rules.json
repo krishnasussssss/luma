@@ -10,11 +10,16 @@
     "adSlots",
     "playerAds",
     "adBreakHeartbeatParams",
-    "adBreakParams"
+    "adBreakParams",
+    "adInfoRenderer",
+    "adBreakServiceRenderer",
+    "instreamAdBreak",
+    "linearAdSequenceRenderer"
   ],
   "player_api_substrings": [
     "/youtubei/v1/player",
     "/youtubei/v1/next",
+    "/youtubei/v1/ad_break",
     "/watch",
     "/get_video_info"
   ],
@@ -22,10 +27,13 @@
     "#player-ads",
     ".ad-container",
     ".ytp-ad-overlay-container",
+    ".ytp-ad-player-overlay",
+    ".ytp-ad-player-overlay-layout",
     ".ytp-ad-text-overlay",
     ".ytp-ad-image-overlay",
     ".ytp-ad-module",
     "ytd-ad-slot-renderer",
+    "ytd-rich-item-renderer:has(ytd-ad-slot-renderer)",
     "ytd-banner-promo-renderer",
     "ytd-statement-banner-renderer",
     "ytd-in-feed-ad-layout-renderer",
@@ -49,6 +57,8 @@
     ".ytp-skip-ad-button",
     ".ytp-ad-skip-button",
     ".ytp-ad-skip-button-modern",
-    ".ytp-ad-skip-button-slot button"
+    ".ytp-ad-skip-button-slot button",
+    "[id^=\"skip-button\"]",
+    "button[class*=\"skip-ad\"]"
   ]
 }
