@@ -4,7 +4,7 @@ use crate::downloads::{
     is_executable_or_script, media_kind_and_mime, reveal_in_folder,
 };
 use crate::platform::{
-    BrowserShortcut, ExtensionInfo, PageLifecycleCallbacks, PermissionPromptRequest, PlatformBackend,
+    BrowserShortcut, PageLifecycleCallbacks, PermissionPromptRequest, PlatformBackend,
     PlatformDownloadEvent, SystemAccessibility, current_backend, file_icon_data_url,
     open_path_in_os,
 };
@@ -23,6 +23,7 @@ use crate::url_util::{
     resolve_omnibox_input,
 };
 use crate::youtube;
+use extensions::ExtensionCacheState;
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
@@ -46,6 +47,11 @@ use wry::Theme as WryTheme;
 use tao::platform::windows::WindowBuilderExtWindows;
 #[cfg(target_os = "windows")]
 use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
+
+mod extensions;
+
+const PAGE_SWAP_DELAY: Duration = Duration::from_millis(150);
+const REVEAL_TIMEOUT: Duration = Duration::from_millis(1200);
 
 const TOOLBAR_HTML: &str = include_str!("assets/toolbar.html");
 const SIDEBAR_HTML: &str = include_str!("assets/sidebar.html");
@@ -188,12 +194,16 @@ enum AppEvent {
     SettingsUpdated(BrowserSettings),
     DownloadsChanged,
     BookmarksChanged,
-    ExtensionsSync,
-    ExtensionsInstall { path: String },
-    ExtensionsToggle { id: String, enabled: bool },
-    ExtensionsRemove { id: String },
-    ExtensionsUpdated(Result<Vec<ExtensionInfo>, String>),
-    ExtensionsOpDone(Result<(), String>),
+    HideBackgroundTab {
+        profile_id: String,
+        tab_id: TabId,
+    },
+    DropClosedTabs,
+    /// A newly created page has loaded, or has taken long enough.
+    RevealTab {
+        tab_id: TabId,
+    },
+    Extension(extensions::ExtensionEvent),
     ClearBrowsingData,
     SwitchProfile {
         id: String,
@@ -266,6 +276,10 @@ struct AppUiState {
     suggestions: Option<Vec<SuggestionItem>>,
     selected_sug_idx: Option<usize>,
     shield_panel_open: bool,
+    /// Closed tabs whose pages are still covering the next one.
+    closing_tabs: Vec<Tab>,
+    /// A new page still loading, and the tab left on top of it.
+    pending_reveal: std::cell::Cell<Option<(TabId, Option<TabId>)>>,
     find_bar_visible: bool,
     permission_queue: VecDeque<PermissionPromptPayload>,
     permission_owners: HashMap<u64, (String, TabId)>,
@@ -302,6 +316,8 @@ impl AppUiState {
             suggestions: None,
             selected_sug_idx: None,
             shield_panel_open: false,
+            closing_tabs: Vec::new(),
+            pending_reveal: Default::default(),
             find_bar_visible: false,
             permission_queue: VecDeque::new(),
             permission_owners: HashMap::new(),
@@ -419,12 +435,6 @@ struct ProfileRuntime {
     tabs: TabManager,
 }
 
-#[derive(Default)]
-struct ExtensionCacheState {
-    items: Vec<ExtensionInfo>,
-    last_error: Option<String>,
-}
-
 struct BrowserEnv {
     is_private: bool,
     profiles: Arc<Mutex<ProfileManager>>,
@@ -533,6 +543,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = webview_data_dir();
     let mut web_context = WebContext::new(Some(data_dir));
 
+    let mut extension_popup = extensions::popup::ExtensionPopup::default();
     let mut tabs = TabManager::new(INTERNAL_NEWTAB_URL.to_string());
     if !effective_private && settings.restore_session {
         let saved = storage.load_session();
@@ -595,6 +606,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         &env,
         platform.as_ref(),
     )?;
+    let _ = page_wv.set_visible(true);
     tabs.active_tab_mut().webview = Some(page_wv);
 
     let sidebar_wv = build_ui_webview(
@@ -661,6 +673,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     platform.trim_process_memory();
                     return;
                 }
+                extension_popup.close();
                 sync_all_bounds(
                     &window,
                     &tabs,
@@ -737,6 +750,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     url,
                 } => {
                     let norm_url = normalize_internal_url(&url);
+                    if !started && profile_id == env.active_profile_id {
+                        send_later(&env.proxy, AppEvent::RevealTab { tab_id });
+                    }
                     if profile_id != env.active_profile_id {
                         if started
                             && !norm_url.is_empty()
@@ -1422,6 +1438,53 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     );
                     refresh_downloads_tabs(&tabs);
                 }
+                AppEvent::HideBackgroundTab { profile_id, tab_id } => {
+                    let profile_tabs = env.tabs_for_profile_mut(&profile_id, &mut tabs);
+                    // It may have been selected again in the meantime.
+                    if let Some(profile_tabs) = profile_tabs
+                        && profile_tabs.active_id() != tab_id
+                        && let Some(tab) = profile_tabs.tab(tab_id)
+                        && let Some(wv) = tab.webview.as_ref()
+                    {
+                        let _ = wv.set_visible(false);
+                        platform.set_low_memory_mode(wv, true);
+                        if !tab.is_playing_audio && !tab.is_loading {
+                            platform.set_suspended(wv, true);
+                        }
+                    }
+                }
+                AppEvent::DropClosedTabs => {
+                    // A closed page may still be covering one that is loading.
+                    if ui_state.pending_reveal.get().is_some() {
+                        send_later(&env.proxy, AppEvent::DropClosedTabs);
+                    } else {
+                        ui_state.closing_tabs.clear();
+                        platform.trim_process_memory();
+                    }
+                }
+                AppEvent::RevealTab { tab_id } => {
+                    let Some((waiting_id, cover_id)) = ui_state.pending_reveal.get() else {
+                        return;
+                    };
+                    if waiting_id != tab_id {
+                        return;
+                    }
+                    ui_state.pending_reveal.set(None);
+                    if tabs.active_id() == tab_id
+                        && let Some(wv) = tabs.active_tab().webview.as_ref()
+                    {
+                        platform.bring_to_front(wv);
+                        if !ui_state.is_fullscreen {
+                            platform.bring_to_front(&sidebar_wv);
+                        }
+                        if ui_state.needs_overlay_visible() {
+                            platform.bring_to_front(&overlay_wv);
+                        }
+                    }
+                    if let Some(cover_id) = cover_id {
+                        hide_later(&env, cover_id);
+                    }
+                }
                 AppEvent::BookmarksChanged => {
                     push_toolbar_state(
                         &tabs,
@@ -1433,79 +1496,25 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     );
                     refresh_bookmarks_tabs(&tabs);
                 }
-                AppEvent::ExtensionsSync => {
-                    if let Some(wv) = tabs.active_tab().webview.as_ref() {
-                        let p = env.proxy.clone();
-                        platform.list_extensions(
-                            wv,
-                            Box::new(move |res| {
-                                let _ = p.send_event(AppEvent::ExtensionsUpdated(res));
-                            }),
+                AppEvent::Extension(event) => match event {
+                    extensions::ExtensionEvent::MenuReady { profile_id, result } => {
+                        extension_popup.show_menu(
+                            &profile_id,
+                            result,
+                            &window,
+                            &mut web_context,
+                            &tabs,
+                            &env,
+                            current_theme,
+                            platform.as_ref(),
                         );
                     }
-                }
-                AppEvent::ExtensionsInstall { path } => {
-                    if let Some(wv) = tabs.active_tab().webview.as_ref() {
-                        let p = env.proxy.clone();
-                        platform.install_extension(
-                            wv,
-                            &path,
-                            Box::new(move |res| {
-                                let _ = p.send_event(AppEvent::ExtensionsOpDone(res.map(|_| ())));
-                            }),
-                        );
+                    extensions::ExtensionEvent::ArmPopup => {
+                        extension_popup.arm(&env, platform.as_ref())
                     }
-                }
-                AppEvent::ExtensionsToggle { id, enabled } => {
-                    if let Some(wv) = tabs.active_tab().webview.as_ref() {
-                        let p = env.proxy.clone();
-                        platform.set_extension_enabled(
-                            wv,
-                            &id,
-                            enabled,
-                            Box::new(move |res| {
-                                let _ = p.send_event(AppEvent::ExtensionsOpDone(res));
-                            }),
-                        );
-                    }
-                }
-                AppEvent::ExtensionsRemove { id } => {
-                    if let Some(wv) = tabs.active_tab().webview.as_ref() {
-                        let p = env.proxy.clone();
-                        platform.remove_extension(
-                            wv,
-                            &id,
-                            Box::new(move |res| {
-                                let _ = p.send_event(AppEvent::ExtensionsOpDone(res));
-                            }),
-                        );
-                    }
-                }
-                AppEvent::ExtensionsOpDone(res) => {
-                    if let Err(err) = res {
-                        if let Ok(mut g) = env.extensions_cache.lock() {
-                            g.last_error = Some(err);
-                        }
-                        refresh_extensions_tabs(&tabs);
-                    } else {
-                        if let Ok(mut g) = env.extensions_cache.lock() {
-                            g.last_error = None;
-                        }
-                        let _ = env.proxy.send_event(AppEvent::ExtensionsSync);
-                    }
-                }
-                AppEvent::ExtensionsUpdated(res) => {
-                    if let Ok(mut g) = env.extensions_cache.lock() {
-                        match res {
-                            Ok(items) => {
-                                g.items = items;
-                                g.last_error = None;
-                            }
-                            Err(err) => g.last_error = Some(err),
-                        }
-                    }
-                    refresh_extensions_tabs(&tabs);
-                }
+                    extensions::ExtensionEvent::ClosePopup => extension_popup.close(),
+                    other => extensions::events::handle(other, &tabs, &env, platform.as_ref()),
+                },
                 AppEvent::PermissionRequest {
                     profile_id,
                     tab_id,
@@ -2198,7 +2207,9 @@ fn handle_ui_command(
         }
         UiCommand::CloseOtherTabs { id } => {
             let prev_active = tabs.active_id();
-            let _dropped = tabs.close_other_tabs(id);
+            // Kept until the next page has drawn, as when closing one tab.
+            ui_state.closing_tabs.extend(tabs.close_other_tabs(id));
+            send_later(&env.proxy, AppEvent::DropClosedTabs);
             if tabs.active_id() != prev_active {
                 switch_active_webview(
                     window,
@@ -2496,7 +2507,17 @@ fn handle_ui_command(
                 platform,
             );
         }
-        UiCommand::OpenExtensions => {
+        UiCommand::OpenExtensionsMenu
+            if cfg!(target_os = "windows") && !env.is_effective_private() =>
+        {
+            let _ = env.proxy.send_event(AppEvent::Extension(
+                extensions::ExtensionEvent::MenuRequested {
+                    profile_id: env.active_profile_id.clone(),
+                },
+            ));
+        }
+        // Where the menu is unavailable, the page explains why.
+        UiCommand::OpenExtensions | UiCommand::OpenExtensionsMenu => {
             open_or_navigate_internal(
                 INTERNAL_EXTENSIONS_URL,
                 window,
@@ -3478,8 +3499,12 @@ fn close_tab_and_sync(
     let pid = env.active_profile_id.clone();
     cancel_pending_permissions_for_tab(ui_state, &pid, id, platform);
     exit_fullscreen_and_reset_wheel(window, tabs, ui_state, toolbar_wv, sidebar_wv, platform);
-    drop(dropped);
-    platform.trim_process_memory();
+
+    // Kept until the next page has drawn, so the closed one covers the gap.
+    if let Some(tab) = dropped {
+        ui_state.closing_tabs.push(tab);
+        send_later(&env.proxy, AppEvent::DropClosedTabs);
+    }
 
     match result {
         CloseResult::LastEmptyTab => {
@@ -3539,6 +3564,40 @@ fn close_tab_and_sync(
     );
 }
 
+/// Posts `event` once a newly shown page has had time to draw.
+fn send_later(proxy: &EventLoopProxy<AppEvent>, event: AppEvent) {
+    send_after(proxy, PAGE_SWAP_DELAY, event);
+}
+
+fn send_after(proxy: &EventLoopProxy<AppEvent>, delay: Duration, event: AppEvent) {
+    let proxy = proxy.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        let _ = proxy.send_event(event);
+    });
+}
+
+fn hide_later(env: &BrowserEnv, tab_id: TabId) {
+    send_later(
+        &env.proxy,
+        AppEvent::HideBackgroundTab {
+            profile_id: env.active_profile_id.clone(),
+            tab_id,
+        },
+    );
+}
+
+/// Painted by a page view until the page itself draws.
+fn page_background(theme: Theme, is_private: bool) -> (u8, u8, u8, u8) {
+    if is_private {
+        (19, 21, 51, 255)
+    } else if matches!(theme, Theme::Dark) {
+        (30, 30, 30, 255)
+    } else {
+        (245, 245, 247, 255)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn switch_active_webview(
     window: &Window,
@@ -3553,17 +3612,6 @@ fn switch_active_webview(
     theme: Theme,
     platform: &dyn PlatformBackend,
 ) {
-    if let Some(pid) = prev_id
-        && pid != next_id
-            && let Some(prev_tab) = tabs.tab(pid)
-                && let Some(wv) = prev_tab.webview.as_ref() {
-                    let _ = wv.set_visible(false);
-                    platform.set_low_memory_mode(wv, true);
-                    if !prev_tab.is_playing_audio && !prev_tab.is_loading {
-                        platform.set_suspended(wv, true);
-                    }
-                }
-
     let pg_rect = page_rect(window, ui_state.is_fullscreen);
     let needs_create = tabs.tab(next_id).is_some_and(|t| t.webview.is_none());
 
@@ -3581,6 +3629,8 @@ fn switch_active_webview(
                 platform,
             ) {
                 Ok(wv) => {
+                    let _ = wv.set_visible(true);
+                    let _ = wv.focus();
                     tab.is_sleeping = false;
                     tab.webview = Some(wv);
                 }
@@ -3597,6 +3647,36 @@ fn switch_active_webview(
             let _ = wv.set_visible(true);
             let _ = wv.focus();
         }
+
+    // The window is transparent, so the page on screen is only hidden once the
+    // next one has drawn. If a page was still loading, the one covering it is
+    // what is on screen.
+    let waiting = ui_state.pending_reveal.take();
+    let on_screen = waiting.and_then(|(_, cover)| cover).or(prev_id);
+    let cover = on_screen
+        .filter(|&id| id != next_id)
+        .and_then(|id| tabs.tab(id))
+        .or_else(|| ui_state.closing_tabs.last())
+        .and_then(|t| t.webview.as_ref());
+
+    let mut hide = [prev_id, waiting.and_then(|(_, cover)| cover)];
+    if needs_create && let Some(cover) = cover {
+        // Stay on top until the new page has loaded.
+        platform.bring_to_front(cover);
+        let cover_id = on_screen.filter(|&id| id != next_id);
+        ui_state.pending_reveal.set(Some((next_id, cover_id)));
+        hide.iter_mut().for_each(|id| *id = id.filter(|&id| Some(id) != cover_id));
+        send_after(
+            &env.proxy,
+            REVEAL_TIMEOUT,
+            AppEvent::RevealTab { tab_id: next_id },
+        );
+    } else if let Some(wv) = tabs.tab(next_id).and_then(|t| t.webview.as_ref()) {
+        platform.bring_to_front(wv);
+    }
+    for tab_id in hide.into_iter().flatten().filter(|&id| id != next_id) {
+        hide_later(env, tab_id);
+    }
 
     if ui_state.is_sidebar_expanded(tabs) {
         let _ = sidebar_wv.set_bounds(sidebar_rect(window, true));
@@ -3699,8 +3779,6 @@ fn create_page_webview(
     env: &BrowserEnv,
     platform: &dyn PlatformBackend,
 ) -> Result<WebView, Box<dyn std::error::Error>> {
-    #[cfg(not(target_os = "windows"))]
-    let _ = theme;
     let load_proxy = env.proxy.clone();
     let url_proxy = env.proxy.clone();
     let title_proxy = env.proxy.clone();
@@ -3719,6 +3797,7 @@ fn create_page_webview(
     let proto_is_private = env.is_effective_private();
     let proto_profiles = Arc::clone(&env.profiles);
     let proto_exts = Arc::clone(&env.extensions_cache);
+    let proto_pid = env.active_profile_id.clone();
     let proto_proxy = env.proxy.clone();
     let pid_load = env.active_profile_id.clone();
     let pid_url = env.active_profile_id.clone();
@@ -3730,9 +3809,13 @@ fn create_page_webview(
     let pid_crash = env.active_profile_id.clone();
     let pid_blk = env.active_profile_id.clone();
 
+    // Created hidden: a visible view draws nothing until its engine is ready,
+    // which would leave a see-through hole in the transparent window.
     #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut builder = WebViewBuilder::new_with_web_context(web_context)
         .with_bounds(bounds)
+        .with_visible(false)
+        .with_background_color(page_background(theme, env.is_effective_private()))
         .with_incognito(env.is_effective_private());
 
     #[cfg(target_os = "windows")]
@@ -3740,7 +3823,8 @@ fn create_page_webview(
         builder = builder
             .with_theme(to_wry_theme(theme))
             .with_additional_browser_args(LOW_RESOURCE_BROWSER_ARGS)
-            .with_browser_extensions_enabled(true);
+            .with_browser_extensions_enabled(true)
+            .with_initialization_script(crate::platform::STORE_HELPER_JS);
         if let Some(pname) = env.active_profile_webview_name() {
             builder = builder.with_profile_name(pname);
         }
@@ -3756,6 +3840,7 @@ fn create_page_webview(
                 &proto_profiles,
                 &proto_exts,
                 &proto_proxy,
+                &proto_pid,
             )
         })
         .with_url(initial_url)
@@ -3800,6 +3885,8 @@ fn create_page_webview(
     }
 
     let pid_newtab = env.active_profile_id.clone();
+    let pid_store = env.active_profile_id.clone();
+    let store_proxy = env.proxy.clone();
     let pid_dl = env.active_profile_id.clone();
     let pid_perm = env.active_profile_id.clone();
     let callbacks = PageLifecycleCallbacks {
@@ -3860,6 +3947,14 @@ fn create_page_webview(
                 profile_id: pid_dl.clone(),
                 ev,
             });
+        }),
+        on_store_install: Box::new(move |url| {
+            let _ = store_proxy.send_event(AppEvent::Extension(
+                extensions::ExtensionEvent::StorePageInstall {
+                    profile_id: pid_store.clone(),
+                    url,
+                },
+            ));
         }),
         on_permission_request: Box::new(move |req| {
             let _ = perm_proxy.send_event(AppEvent::PermissionRequest {
@@ -3977,6 +4072,7 @@ fn has_valid_api_token(req: &Request<Vec<u8>>, allow_query_token: bool) -> bool 
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 fn serve_internal_page(
     req: Request<Vec<u8>>,
     storage: &StorageService,
@@ -3985,6 +4081,7 @@ fn serve_internal_page(
     profiles: &Arc<Mutex<ProfileManager>>,
     extensions_cache: &Arc<Mutex<ExtensionCacheState>>,
     proxy: &EventLoopProxy<AppEvent>,
+    profile_id: &str,
 ) -> Response<Cow<'static, [u8]>> {
     if !req
         .uri()
@@ -4176,122 +4273,15 @@ fn serve_internal_page(
         return json_response(200, bytes);
     }
 
-    if path == "/api/extensions" && method == Method::GET {
-        if req
-            .uri()
-            .query()
-            .is_some_and(|qs| qs.contains("sync=1"))
-        {
-            let _ = proxy.send_event(AppEvent::ExtensionsSync);
-        }
-        let (items, error) = extensions_cache
-            .lock()
-            .map(|g| (g.items.clone(), g.last_error.clone()))
-            .unwrap_or_default();
-        let enriched: Vec<serde_json::Value> = items
-            .into_iter()
-            .map(|ext| {
-                let launch_url = extension_launch_url(&ext.id);
-                serde_json::json!({
-                    "id": ext.id,
-                    "name": ext.name,
-                    "enabled": ext.enabled,
-                    "launchUrl": launch_url,
-                })
-            })
-            .collect();
-        let bytes = serde_json::json!({ "items": enriched, "error": error })
-            .to_string()
-            .into_bytes();
-        return json_response(200, bytes);
-    }
-
-    if path == "/api/extensions/install" && method == Method::POST {
-        #[derive(Deserialize)]
-        struct InstallReq {
-            path: String,
-        }
-        if req.body().len() > 4096 {
-            return json_response(413, br#"{"ok":false,"error":"payload too large"}"#.to_vec());
-        }
-        let Ok(parsed) = serde_json::from_slice::<InstallReq>(req.body()) else {
-            return json_response(400, br#"{"ok":false,"error":"invalid json"}"#.to_vec());
-        };
-        let p = parsed.path.trim().trim_matches('"').to_string();
-        if p.is_empty() || p.len() > 1024 {
-            return json_response(400, br#"{"ok":false,"error":"invalid path"}"#.to_vec());
-        }
-        let _ = proxy.send_event(AppEvent::ExtensionsInstall { path: p });
-        return json_response(200, br#"{"ok":true}"#.to_vec());
-    }
-
-    if path == "/api/extensions/install-edge" && method == Method::POST {
-        #[derive(Deserialize)]
-        struct InstallEdgeReq {
-            target: String,
-        }
-        if req.body().len() > 4096 {
-            return json_response(413, br#"{"ok":false,"error":"payload too large"}"#.to_vec());
-        }
-        let Ok(parsed) = serde_json::from_slice::<InstallEdgeReq>(req.body()) else {
-            return json_response(400, br#"{"ok":false,"error":"invalid json"}"#.to_vec());
-        };
-        let Some(ext_id) = extract_edge_extension_id(&parsed.target) else {
-            return json_response(
-                400,
-                br#"{"ok":false,"error":"Enter a valid Edge Add-ons / Chrome Web Store URL or 32-character extension ID"}"#.to_vec(),
-            );
-        };
-        let prefer_cws = parsed
-            .target
-            .to_ascii_lowercase()
-            .contains("chromewebstore.google.com");
-        let p = proxy.clone();
-        std::thread::spawn(move || match download_and_unpack_edge_crx(&ext_id, prefer_cws) {
-            Ok(dir) => {
-                let _ = p.send_event(AppEvent::ExtensionsInstall {
-                    path: dir.to_string_lossy().into_owned(),
-                });
-            }
-            Err(err) => {
-                let _ = p.send_event(AppEvent::ExtensionsOpDone(Err(err)));
-            }
-        });
-        return json_response(200, br#"{"ok":true}"#.to_vec());
-    }
-
-    if path == "/api/extensions/toggle" && method == Method::POST {
-        #[derive(Deserialize)]
-        struct ToggleReq {
-            id: String,
-            enabled: bool,
-        }
-        let Ok(parsed) = serde_json::from_slice::<ToggleReq>(req.body()) else {
-            return json_response(400, br#"{"ok":false,"error":"invalid json"}"#.to_vec());
-        };
-        if parsed.id.trim().is_empty() {
-            return json_response(400, br#"{"ok":false,"error":"missing id"}"#.to_vec());
-        }
-        let _ = proxy.send_event(AppEvent::ExtensionsToggle {
-            id: parsed.id,
-            enabled: parsed.enabled,
-        });
-        return json_response(200, br#"{"ok":true}"#.to_vec());
-    }
-
-    if path == "/api/extensions/remove" && method == Method::POST {
-        #[derive(Deserialize)]
-        struct RemoveReq {
-            id: String,
-        }
-        let Ok(parsed) = serde_json::from_slice::<RemoveReq>(req.body()) else {
-            return json_response(400, br#"{"ok":false,"error":"invalid json"}"#.to_vec());
-        };
-        if parsed.id.trim().is_empty() {
-            return json_response(400, br#"{"ok":false,"error":"missing id"}"#.to_vec());
-        }
-        let _ = proxy.send_event(AppEvent::ExtensionsRemove { id: parsed.id });
-        return json_response(200, br#"{"ok":true}"#.to_vec());
+    let extensions_api = extensions::api::ApiContext {
+        cache: extensions_cache,
+        profiles,
+        proxy,
+        profile_id,
+        is_private,
+    };
+    if let Some(resp) = extensions::api::handle(&req, path, &method, &extensions_api) {
+        return resp;
     }
 
     if path == "/api/import/browsers" && method == Method::GET {
@@ -5649,18 +5639,6 @@ fn refresh_bookmarks_tabs(tabs: &TabManager) {
     }
 }
 
-fn refresh_extensions_tabs(tabs: &TabManager) {
-    for tab in tabs.tabs() {
-        if normalize_internal_url(&tab.url) == INTERNAL_EXTENSIONS_URL
-            && let Some(wv) = tab.webview.as_ref()
-        {
-            let _ = wv.evaluate_script(
-                "window.__lumenRefreshExtensions && window.__lumenRefreshExtensions();",
-            );
-        }
-    }
-}
-
 fn cached_download_cover(
     path: &Path,
     media_kind: &str,
@@ -5728,202 +5706,6 @@ fn parse_http_range_spec(range_str: &str, total_len: u64) -> Result<(u64, u64), 
         parsed_e.min(max_end)
     };
     Ok((s, e))
-}
-
-fn is_crx_id_segment(s: &str) -> bool {
-    s.len() == 32 && s.bytes().all(|b| matches!(b, b'a'..=b'p' | b'A'..=b'P'))
-}
-
-fn extract_edge_extension_id(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if is_crx_id_segment(trimmed) {
-        return Some(trimmed.to_ascii_lowercase());
-    }
-    let parsed = Url::parse(trimmed).ok()?;
-    let host = parsed.host_str()?.to_ascii_lowercase();
-    if host != "microsoftedge.microsoft.com" && host != "chromewebstore.google.com" {
-        return None;
-    }
-    parsed
-        .path_segments()?
-        .find(|seg| is_crx_id_segment(seg))
-        .map(|s| s.to_ascii_lowercase())
-}
-
-fn extension_launch_url(ext_id: &str) -> Option<String> {
-    if !is_crx_id_segment(ext_id) {
-        return None;
-    }
-    let manifest_path = app_data_root()
-        .join("extensions")
-        .join(ext_id.to_ascii_lowercase())
-        .join("manifest.json");
-    let raw = std::fs::read_to_string(manifest_path).ok()?;
-    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let rel = val
-        .get("options_ui")
-        .and_then(|o| o.get("page"))
-        .and_then(|v| v.as_str())
-        .or_else(|| val.get("options_page").and_then(|v| v.as_str()))
-        .or_else(|| {
-            val.get("action")
-                .and_then(|a| a.get("default_popup"))
-                .and_then(|v| v.as_str())
-        })
-        .or_else(|| {
-            val.get("browser_action")
-                .and_then(|a| a.get("default_popup"))
-                .and_then(|v| v.as_str())
-        })?
-        .trim()
-        .trim_start_matches('/');
-    if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
-        return None;
-    }
-    Some(format!("chrome-extension://{}/{rel}", ext_id.to_ascii_lowercase()))
-}
-
-fn fetch_crx_bytes(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, String> {
-    let mut resp = agent
-        .get(url)
-        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")
-        .call()
-        .map_err(|e| format!("Store download failed: {e}"))?;
-    let mut bytes = Vec::new();
-    resp.body_mut()
-        .as_reader()
-        .take(64 * 1024 * 1024)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("CRX read failed: {e}"))?;
-    if !bytes.starts_with(b"Cr24") && !bytes.windows(4).any(|w| w == b"PK\x03\x04") {
-        return Err("Store returned an invalid extension package".to_string());
-    }
-    Ok(bytes)
-}
-
-fn download_and_unpack_edge_crx(ext_id: &str, prefer_cws: bool) -> Result<PathBuf, String> {
-    let edge_url = format!(
-        "https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=redirect&prod=edgecrx&prodchannel=&x=id%3D{ext_id}%26installsource%3Dondemand%26uc"
-    );
-    let cws_url = format!(
-        "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=131.0.0.0&acceptformat=crx2,crx3&x=id%3D{ext_id}%26uc"
-    );
-    let agent = build_suggestions_agent();
-    let urls = if prefer_cws {
-        [cws_url, edge_url]
-    } else {
-        [edge_url, cws_url]
-    };
-    let mut bytes = None;
-    let mut last_err = String::from("Extension download failed");
-    for u in urls {
-        match fetch_crx_bytes(&agent, &u) {
-            Ok(b) => {
-                bytes = Some(b);
-                break;
-            }
-            Err(err) => last_err = err,
-        }
-    }
-    let bytes = bytes.ok_or(last_err)?;
-
-    let dest = app_data_root().join("extensions").join(ext_id);
-    if dest.exists() {
-        let _ = std::fs::remove_dir_all(&dest);
-    }
-    std::fs::create_dir_all(&dest).map_err(|e| format!("Extensions dir error: {e}"))?;
-    unpack_crx_zip_to_dir(&bytes, &dest)?;
-    if !dest.join("manifest.json").is_file() {
-        return Err("Downloaded package did not contain manifest.json".to_string());
-    }
-    Ok(dest)
-}
-
-fn unpack_crx_zip_to_dir(crx: &[u8], dest_dir: &Path) -> Result<(), String> {
-    let zip_start = if crx.starts_with(b"Cr24") && crx.len() >= 12 {
-        let ver = u32::from_le_bytes([crx[4], crx[5], crx[6], crx[7]]);
-        if ver == 3 {
-            let hdr_len = u32::from_le_bytes([crx[8], crx[9], crx[10], crx[11]]) as usize;
-            12usize.saturating_add(hdr_len)
-        } else {
-            crx.windows(4)
-                .position(|w| w == b"PK\x03\x04")
-                .ok_or_else(|| "Invalid CRX archive".to_string())?
-        }
-    } else {
-        crx.windows(4)
-            .position(|w| w == b"PK\x03\x04")
-            .ok_or_else(|| "Invalid CRX/ZIP archive".to_string())?
-    };
-
-    let zip = crx.get(zip_start..).ok_or_else(|| "Truncated CRX archive".to_string())?;
-    let eocd_min = zip.len().saturating_sub(65_557);
-    let eocd_pos = zip[eocd_min..]
-        .windows(4)
-        .rposition(|w| w == b"PK\x05\x06")
-        .map(|p| eocd_min + p)
-        .ok_or_else(|| "ZIP central directory missing".to_string())?;
-    if eocd_pos + 22 > zip.len() {
-        return Err("Truncated ZIP EOCD".to_string());
-    }
-    let cd_size = u32::from_le_bytes([zip[eocd_pos + 12], zip[eocd_pos + 13], zip[eocd_pos + 14], zip[eocd_pos + 15]]) as usize;
-    let cd_off = u32::from_le_bytes([zip[eocd_pos + 16], zip[eocd_pos + 17], zip[eocd_pos + 18], zip[eocd_pos + 19]]) as usize;
-    let cd_end = cd_off.checked_add(cd_size).filter(|&end| end <= zip.len()).ok_or_else(|| "Invalid ZIP central directory bounds".to_string())?;
-
-    let mut pos = cd_off;
-    while pos + 46 <= cd_end {
-        if &zip[pos..pos + 4] != b"PK\x01\x02" {
-            break;
-        }
-        let method = u16::from_le_bytes([zip[pos + 10], zip[pos + 11]]);
-        let comp_size = u32::from_le_bytes([zip[pos + 20], zip[pos + 21], zip[pos + 22], zip[pos + 23]]) as usize;
-        let name_len = u16::from_le_bytes([zip[pos + 28], zip[pos + 29]]) as usize;
-        let extra_len = u16::from_le_bytes([zip[pos + 30], zip[pos + 31]]) as usize;
-        let comment_len = u16::from_le_bytes([zip[pos + 32], zip[pos + 33]]) as usize;
-        let local_off = u32::from_le_bytes([zip[pos + 42], zip[pos + 43], zip[pos + 44], zip[pos + 45]]) as usize;
-        let name_start = pos + 46;
-        let next_pos = name_start + name_len + extra_len + comment_len;
-        if next_pos > cd_end {
-            return Err("Truncated ZIP entry".to_string());
-        }
-        let raw_name = std::str::from_utf8(&zip[name_start..name_start + name_len]).unwrap_or("");
-        pos = next_pos;
-
-        if raw_name.is_empty() || raw_name.ends_with('/') {
-            continue;
-        }
-        let rel = Path::new(raw_name);
-        if rel.is_absolute() || rel.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_))) {
-            continue;
-        }
-        if local_off + 30 > zip.len() || &zip[local_off..local_off + 4] != b"PK\x03\x04" {
-            return Err("Invalid local ZIP header".to_string());
-        }
-        let l_name_len = u16::from_le_bytes([zip[local_off + 26], zip[local_off + 27]]) as usize;
-        let l_extra_len = u16::from_le_bytes([zip[local_off + 28], zip[local_off + 29]]) as usize;
-        let data_start = local_off + 30 + l_name_len + l_extra_len;
-        let data_end = data_start.checked_add(comp_size).filter(|&e| e <= zip.len()).ok_or_else(|| "Invalid ZIP payload bounds".to_string())?;
-        let payload = &zip[data_start..data_end];
-
-        let out_bytes = match method {
-            0 => payload.to_vec(),
-            8 => {
-                let dec = flate2::read::DeflateDecoder::new(payload);
-                let mut buf = Vec::new();
-                dec.take(32 * 1024 * 1024)
-                    .read_to_end(&mut buf)
-                    .map_err(|e| format!("Deflate unpack error: {e}"))?;
-                buf
-            }
-            _ => return Err(format!("Unsupported ZIP compression method: {method}")),
-        };
-        let out_path = dest_dir.join(rel);
-        if let Some(parent) = out_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("Unpack mkdir error: {e}"))?;
-        }
-        std::fs::write(&out_path, &out_bytes).map_err(|e| format!("Unpack write error: {e}"))?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -6041,22 +5823,6 @@ mod tests {
         assert!(!bad_err.contains("href=\"javascript:alert(1)\""));
         let good_err = render_error_html("https://example.com", "timeout");
         assert!(good_err.contains("href=\"https://example.com\""));
-    }
-
-    #[test]
-    fn extracts_edge_extension_id_from_url_or_bare_id() {
-        assert_eq!(
-            extract_edge_extension_id("odfafepnkmbhccpbejgmiehpchacaeak"),
-            Some("odfafepnkmbhccpbejgmiehpchacaeak".to_string())
-        );
-        assert_eq!(
-            extract_edge_extension_id(
-                "https://microsoftedge.microsoft.com/addons/detail/ublock-origin/ODFAFEPNKMBHCCPBEJGMIEHPCHACAEAK?hl=en-US"
-            ),
-            Some("odfafepnkmbhccpbejgmiehpchacaeak".to_string())
-        );
-        assert_eq!(extract_edge_extension_id("https://evil.example/abc"), None);
-        assert_eq!(extract_edge_extension_id("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"), None);
     }
 
     #[test]

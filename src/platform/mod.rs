@@ -7,6 +7,12 @@ use std::sync::Arc;
 use tao::window::{Theme, Window};
 use wry::WebView;
 
+/// Script that adapts the Edge Add-ons and Chrome Web Store pages to Lumen.
+/// It has to be given to the WebView builder, so that it is in place before the
+/// first page loads.
+#[cfg(target_os = "windows")]
+pub const STORE_HELPER_JS: &str = include_str!("windows/edge_addons_compat.js");
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "windows")]
@@ -87,6 +93,9 @@ pub struct PageLifecycleCallbacks {
     pub on_process_failed: Box<dyn Fn(String) + Send + Sync>,
     pub on_download_event: Box<dyn Fn(PlatformDownloadEvent) + Send + Sync>,
     pub on_permission_request: Box<dyn Fn(PermissionPromptRequest) + Send + Sync>,
+    /// A store page asked to install the extension at the given URL.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub on_store_install: Box<dyn Fn(String) + Send + Sync>,
 }
 
 /// Platform abstraction for window backdrop, theme, accessibility, and native web engine hooks.
@@ -132,6 +141,11 @@ pub trait PlatformBackend {
         id: &str,
         on_done: Box<dyn FnOnce(Result<(), String>) + Send>,
     );
+
+    /// Shows a native menu at the mouse pointer and returns the chosen item's index.
+    fn choose_from_menu(&self, window: &Window, items: &[String]) -> Option<usize>;
+    /// Calls `on_dismiss` when an extension popup loses focus or closes itself.
+    fn watch_popup(&self, webview: &WebView, on_dismiss: Box<dyn Fn() + Send + Sync>);
 
     fn install_shortcuts(
         &self,
