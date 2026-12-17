@@ -5,7 +5,10 @@
 //! from `GET /api/extensions`.
 
 use super::registry::{self, Origin, Registry};
-use super::store::{download_and_unpack_edge_crx, extension_launch_url, extract_edge_extension_id};
+use super::store::{
+    download_and_unpack_edge_crx, extension_launch_url, extract_edge_extension_id,
+    is_crx_id_segment, is_safe_extension_page,
+};
 use super::{ExtensionCacheState, ExtensionEvent};
 use crate::app::{AppEvent, json_response};
 use crate::profiles::ProfileManager;
@@ -137,13 +140,18 @@ fn list(req: &Request<Vec<u8>>, ctx: &ApiContext) -> Result<ApiResponse, ApiResp
         .items
         .iter()
         .map(|ext| {
-            let launch_url = match registry.find(&ext.id) {
-                Some(record) => record
-                    .page
-                    .as_ref()
-                    .map(|page| format!("chrome-extension://{}/{page}", ext.id)),
-                // Installed before the registry existed.
-                None => extension_launch_url(&ext.id),
+            let launch_url = if is_crx_id_segment(&ext.id) {
+                match registry.find(&ext.id) {
+                    Some(record) => record
+                        .page
+                        .as_deref()
+                        .and_then(is_safe_extension_page)
+                        .map(|page| format!("chrome-extension://{}/{page}", ext.id.to_ascii_lowercase())),
+                    // Installed before the registry existed.
+                    None => extension_launch_url(&ext.id),
+                }
+            } else {
+                None
             };
             serde_json::json!({
                 "id": ext.id,
@@ -195,12 +203,17 @@ fn install_folder(req: &Request<Vec<u8>>, ctx: &ApiContext) -> Result<ApiRespons
     }
     let parsed: InstallReq = read_body(req)?;
     let path = parsed.path.trim().trim_matches('"');
-    if path.is_empty() || path.len() > MAX_PATH_CHARS || !Path::new(path).is_absolute() {
+    if path.is_empty()
+        || path.len() > MAX_PATH_CHARS
+        || path.chars().any(char::is_control)
+        || !Path::new(path).is_absolute()
+    {
         return Err(error_response(
             400,
             "Enter the full path of the extension folder",
         ));
     }
+    let dir = profile_dir(ctx)?;
     let source = PathBuf::from(path);
     if !source.join("manifest.json").is_file() {
         return Err(error_response(
@@ -214,7 +227,7 @@ fn install_folder(req: &Request<Vec<u8>>, ctx: &ApiContext) -> Result<ApiRespons
     let origin = Origin::Folder(canonical);
     let op_id = begin_op(ctx, &origin.key())?;
     let profile_id = ctx.profile_id.to_string();
-    let event = match registry::in_place(source, origin) {
+    let event = match registry::in_place(dir, source, origin) {
         Ok(prepared) => ExtensionEvent::Install {
             op_id,
             profile_id,
@@ -262,6 +275,14 @@ pub(super) fn start_store_install(ctx: &ApiContext, target: &str) -> Result<u64,
     Ok(op_id)
 }
 
+fn parse_extension_id(raw: &str) -> Result<String, ApiResponse> {
+    let trimmed = raw.trim();
+    if !is_crx_id_segment(trimmed) {
+        return Err(error_response(400, "invalid extension id"));
+    }
+    Ok(trimmed.to_ascii_lowercase())
+}
+
 fn toggle(req: &Request<Vec<u8>>, ctx: &ApiContext) -> Result<ApiResponse, ApiResponse> {
     #[derive(Deserialize)]
     struct ToggleReq {
@@ -269,16 +290,14 @@ fn toggle(req: &Request<Vec<u8>>, ctx: &ApiContext) -> Result<ApiResponse, ApiRe
         enabled: bool,
     }
     let parsed: ToggleReq = read_body(req)?;
-    if parsed.id.trim().is_empty() {
-        return Err(error_response(400, "missing id"));
-    }
-    let op_id = begin_op(ctx, &format!("id:{}", parsed.id))?;
+    let id = parse_extension_id(&parsed.id)?;
+    let op_id = begin_op(ctx, &format!("id:{id}"))?;
     send(
         ctx.proxy,
         ExtensionEvent::Toggle {
             op_id,
             profile_id: ctx.profile_id.to_string(),
-            id: parsed.id,
+            id,
             enabled: parsed.enabled,
         },
     );
@@ -291,16 +310,14 @@ fn remove(req: &Request<Vec<u8>>, ctx: &ApiContext) -> Result<ApiResponse, ApiRe
         id: String,
     }
     let parsed: RemoveReq = read_body(req)?;
-    if parsed.id.trim().is_empty() {
-        return Err(error_response(400, "missing id"));
-    }
-    let op_id = begin_op(ctx, &format!("id:{}", parsed.id))?;
+    let id = parse_extension_id(&parsed.id)?;
+    let op_id = begin_op(ctx, &format!("id:{id}"))?;
     send(
         ctx.proxy,
         ExtensionEvent::Remove {
             op_id,
             profile_id: ctx.profile_id.to_string(),
-            id: parsed.id,
+            id,
         },
     );
     Ok(started(op_id))
@@ -327,5 +344,16 @@ mod tests {
             parse_body::<serde_json::Value>(b"{oops").unwrap_err().0,
             400
         );
+    }
+
+    #[test]
+    fn validates_extension_ids_for_toggle_and_remove() {
+        assert_eq!(
+            parse_extension_id("  CJPALHDLNBPafiamejdnhcphjbkeiagm ").unwrap(),
+            "cjpalhdlnbpafiamejdnhcphjbkeiagm"
+        );
+        assert!(parse_extension_id("../evil").is_err());
+        assert!(parse_extension_id("").is_err());
+        assert!(parse_extension_id("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz").is_err());
     }
 }

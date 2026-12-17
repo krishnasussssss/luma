@@ -694,7 +694,11 @@ impl PlatformBackend for WindowsBackend {
                         hp.as_bool() || hs.as_bool()
                     });
                     if is_sized_popup {
-                        // Let user-triggered sized popups (OAuth/payments) open natively with window.opener intact.
+                        if !uri.is_empty() && is_allowed_link_scheme(&uri) {
+                            // Let user-triggered sized popups (OAuth/payments) open natively with window.opener intact.
+                            return Ok(());
+                        }
+                        args.SetHandled(true)?;
                         return Ok(());
                     }
                     args.SetHandled(true)?;
@@ -1099,12 +1103,14 @@ impl PlatformBackend for WindowsBackend {
 
                     let referer = unsafe { request.Headers() }.ok().and_then(|headers| {
                         let req_host = normalize_host(&host_from_url(&url));
-                        if matches!(
-                            req_host.as_str(),
-                            "microsoftedge.microsoft.com"
-                                | "edge.microsoft.com"
-                                | "chromewebstore.google.com"
-                        ) {
+                        if lower.starts_with("https://")
+                            && matches!(
+                                req_host.as_str(),
+                                "microsoftedge.microsoft.com"
+                                    | "edge.microsoft.com"
+                                    | "chromewebstore.google.com"
+                            )
+                        {
                             for hdr_name in [w!("Sec-CH-UA"), w!("Sec-CH-UA-Full-Version-List")] {
                                 let mut ch = PWSTR::null();
                                 if unsafe { headers.GetHeader(hdr_name, &mut ch) }.is_ok() {

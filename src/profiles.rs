@@ -174,7 +174,7 @@ impl ProfileManager {
             modified = true;
         }
         let mut found_default = false;
-        for p in &mut registry.profiles {
+        for (idx, p) in registry.profiles.iter_mut().enumerate() {
             if p.is_default {
                 if found_default {
                     p.is_default = false;
@@ -182,6 +182,15 @@ impl ProfileManager {
                 } else {
                     found_default = true;
                 }
+            }
+            let palette = preset_palette(idx);
+            if !is_valid_hex_color(&p.color_a) {
+                p.color_a = palette.0.to_string();
+                modified = true;
+            }
+            if !is_valid_hex_color(&p.color_b) {
+                p.color_b = palette.1.to_string();
+                modified = true;
             }
         }
         if !registry.profiles.iter().any(|p| p.id == registry.active_id) {
@@ -436,6 +445,15 @@ mod tests {
         let mgr2 = ProfileManager::load(dir.clone());
         assert_eq!(mgr2.active_id(), "default");
         assert_eq!(mgr2.profiles().len(), 1);
+
+        fs::write(
+            dir.join("profiles.json"),
+            r##"{"activeId":"good","profiles":[{"id":"good","name":"Good","subtitle":"","colorA":"red;background:url(javascript:1)","colorB":"evil","isDefault":true}]}"##,
+        )
+        .unwrap();
+        let mgr3 = ProfileManager::load(dir.clone());
+        assert!(is_valid_hex_color(&mgr3.profiles()[0].color_a));
+        assert!(is_valid_hex_color(&mgr3.profiles()[0].color_b));
 
         let _ = fs::remove_dir_all(&dir);
     }

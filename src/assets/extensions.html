@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Extensions — Lumen</title>
   <style>
@@ -215,7 +216,7 @@
           actions.className = "ext-actions";
           const busy = isBusy(ext.id);
 
-          if (ext.launchUrl && ext.enabled) {
+          if (ext.launchUrl && ext.enabled && /^chrome-extension:\/\/[a-p]{32}\//i.test(ext.launchUrl)) {
             actions.appendChild(actionButton("Open", "btn", busy, () => {
               window.open(ext.launchUrl, "_blank", "noopener");
             }));

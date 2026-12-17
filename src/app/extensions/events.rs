@@ -226,12 +226,14 @@ fn install<'a>(
     platform: &dyn PlatformBackend,
 ) {
     let Some(wv) = webview_of(&profile_id) else {
-        registry::discard(&prepared.folder);
+        registry::discard(&prepared.profile_dir, &prepared.folder);
         finish(env, op_id, profile_id, Err(NO_PAGE.to_string()));
         return;
     };
     let p = env.proxy.clone();
     let path = prepared.folder.to_string_lossy().into_owned();
+    let discard_profile_dir = prepared.profile_dir.clone();
+    let discard_folder = prepared.folder.clone();
     platform.install_extension(
         wv,
         &path,
@@ -251,7 +253,7 @@ fn install<'a>(
                 },
             ),
             Err(err) => {
-                registry::discard(&prepared.folder);
+                registry::discard(&discard_profile_dir, &discard_folder);
                 send(
                     &p,
                     ExtensionEvent::OpDone {
@@ -283,15 +285,17 @@ fn record_install(
     // until the extension is removed. A different ID means a second registration.
     if old.id != new_id
         && old.folder != new_folder
+        && matches!(old.origin, super::registry::Origin::Store(_))
         && let Some(wv) = webview
     {
         let folder = old.folder;
+        let profile_dir = dir;
         platform.remove_extension(
             wv,
             &old.id,
             Box::new(move |result| {
                 if result.is_ok() {
-                    registry::discard(&folder);
+                    registry::discard(&profile_dir, &folder);
                 }
             }),
         );
@@ -303,7 +307,7 @@ fn forget(env: &BrowserEnv, profile_id: &str, id: &str) -> Result<(), String> {
     let dir = super::profile_dir(&env.profiles, profile_id)
         .ok_or_else(|| "The profile no longer exists".to_string())?;
     if let Some(record) = Registry::load(&dir).remove(id)? {
-        registry::discard_all_versions(&record.folder);
+        registry::discard_all_versions(&dir, &record);
     }
     Ok(())
 }

@@ -200,7 +200,7 @@
           a.className = "item-main";
           a.style.textDecoration = "none";
           a.style.color = "inherit";
-          a.href = row.url;
+          a.href = /^https?:\/\//i.test(row.url || "") ? row.url : "#";
 
           const title = document.createElement("div");
           title.className = "item-title";

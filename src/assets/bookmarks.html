@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Bookmarks — Lumen</title>
   <style>
@@ -1170,7 +1171,9 @@
             return;
           }
           if (state.open > 0.5 && card.slot === state.active) {
-            window.location.href = card.item.url;
+            if (/^https?:\/\//i.test(card.item.url || '')) {
+              window.location.href = card.item.url;
+            }
           } else {
             openSlot(card.slot);
           }
@@ -1223,7 +1226,7 @@
         closeBtn.addEventListener('click', close);
         openBtn.addEventListener('click', () => {
           const item = settings.items[wrap(state.active, settings.items.length)];
-          if (item) window.location.href = item.url;
+          if (item && /^https?:\/\//i.test(item.url || '')) window.location.href = item.url;
         });
         delBtn.addEventListener('click', async () => {
           const item = settings.items[wrap(state.active, settings.items.length)];

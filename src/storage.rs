@@ -201,6 +201,9 @@ impl StorageService {
                 return BrowserSettings::default();
             }
         };
+        parsed
+            .favorites
+            .retain(|f| is_recordable_url(f.url.trim()));
         parsed.favorites.truncate(8);
         parsed.tab_sleep_minutes = parsed.tab_sleep_minutes.clamp(1, 240);
         parsed
@@ -211,6 +214,9 @@ impl StorageService {
             return Ok(());
         }
         let mut clean = settings.clone();
+        clean
+            .favorites
+            .retain(|f| is_recordable_url(f.url.trim()));
         clean.favorites.truncate(8);
         clean.tab_sleep_minutes = clean.tab_sleep_minutes.clamp(1, 240);
         let json = serde_json::to_string_pretty(&clean)
@@ -656,12 +662,16 @@ fn map_history_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
 }
 
 fn is_recordable_url(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    (lower.starts_with("https://") || lower.starts_with("http://"))
-        && !lower.starts_with("http://lumen.localhost/")
-        && !lower.starts_with("https://lumen.localhost/")
-        && lower != "http://lumen.localhost"
-        && lower != "https://lumen.localhost"
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.len() > 8192 || trimmed.chars().any(char::is_control) {
+        return false;
+    }
+    url::Url::parse(trimmed).is_ok_and(|u| {
+        matches!(u.scheme(), "http" | "https")
+            && !u
+                .host_str()
+                .is_some_and(|h| h.eq_ignore_ascii_case("lumen.localhost"))
+    })
 }
 
 fn escape_like_pattern(q: &str) -> String {

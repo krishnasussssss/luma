@@ -10,6 +10,8 @@ const GITHUB_LATEST_RELEASE_URL: &str =
 const IST_OFFSET_SECS: u64 = 19_800; // UTC+05:30
 const SECS_PER_DAY: u64 = 86_400;
 const MIDNIGHT_WINDOW_SECS: u64 = 120; // 12:00:00 AM - 12:01:59 AM IST
+const MAX_RELEASE_JSON_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_INSTALLER_BYTES: u64 = 128 * 1024 * 1024;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -112,6 +114,7 @@ fn build_http_agent() -> ureq::Agent {
         .build();
     let config = ureq::Agent::config_builder()
         .tls_config(tls)
+        .https_only(true)
         .timeout_global(Some(Duration::from_secs(60)))
         .build();
     ureq::Agent::new_with_config(config)
@@ -148,14 +151,72 @@ fn sanitize_tag_filename(tag: &str) -> String {
     }
 }
 
+fn is_staged_installer_in_dir(dir: &Path, candidate: &Path) -> bool {
+    if !candidate.is_file() {
+        return false;
+    }
+    let is_exe = candidate
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+    if !is_exe {
+        return false;
+    }
+    let (Ok(canon_dir), Ok(canon_cand)) = (dir.canonicalize(), candidate.canonicalize()) else {
+        return false;
+    };
+    canon_cand.parent() == Some(canon_dir.as_path())
+}
+
+fn write_bounded_installer(reader: impl Read, part_path: &Path, limit: u64) -> Result<(), String> {
+    let write_res = (|| -> Result<(), String> {
+        let mut out = std::fs::File::create(part_path)
+            .map_err(|e| format!("Create update file failed: {e}"))?;
+        let mut limited = reader.take(limit + 1);
+        let mut total = 0u64;
+        let mut first_two = [0u8; 2];
+        let mut magic_len = 0usize;
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = limited
+                .read(&mut buf)
+                .map_err(|e| format!("Read update file failed: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            if magic_len < 2 {
+                let take = (2 - magic_len).min(n);
+                first_two[magic_len..magic_len + take].copy_from_slice(&buf[..take]);
+                magic_len += take;
+            }
+            total = total.saturating_add(n as u64);
+            if total > limit {
+                return Err("Installer payload exceeds maximum allowed size".to_string());
+            }
+            std::io::Write::write_all(&mut out, &buf[..n])
+                .map_err(|e| format!("Write update file failed: {e}"))?;
+        }
+        if magic_len < 2 || &first_two != b"MZ" {
+            return Err("Downloaded installer is not a valid Windows executable".to_string());
+        }
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(part_path);
+    }
+    write_res
+}
+
 fn cleanup_stale_updates() {
     let dir = updates_dir();
     let pending_file = pending_manifest_path();
     if let Ok(raw) = std::fs::read_to_string(&pending_file)
         && let Ok(p) = serde_json::from_str::<PendingUpdate>(&raw)
-            && is_newer_version(&p.version, CURRENT_VERSION) && Path::new(&p.installer_path).is_file() {
-                return;
-            }
+        && is_newer_version(&p.version, CURRENT_VERSION)
+        && is_staged_installer_in_dir(&dir, Path::new(&p.installer_path))
+    {
+        return;
+    }
     let _ = std::fs::remove_file(&pending_file);
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.filter_map(Result::ok) {
@@ -183,6 +244,8 @@ pub fn check_and_stage_update() -> Result<Option<String>, String> {
 
     let raw_body = resp
         .body_mut()
+        .with_config()
+        .limit(MAX_RELEASE_JSON_BYTES)
         .read_to_string()
         .map_err(|e| format!("GitHub release read failed: {e}"))?;
     let release: GithubRelease = serde_json::from_str(&raw_body)
@@ -224,18 +287,14 @@ pub fn check_and_stage_update() -> Result<Option<String>, String> {
             .call()
             .map_err(|e| format!("Installer download failed: {e}"))?;
 
-        {
-            let mut out = std::fs::File::create(&part_path)
-                .map_err(|e| format!("Create update file failed: {e}"))?;
-            let mut reader = dl_resp.body_mut().as_reader().take(128 * 1024 * 1024);
-            std::io::copy(&mut reader, &mut out)
-                .map_err(|e| format!("Write update file failed: {e}"))?;
-        }
+        write_bounded_installer(dl_resp.body_mut().as_reader(), &part_path, MAX_INSTALLER_BYTES)?;
         if final_path.exists() {
             let _ = std::fs::remove_file(&final_path);
         }
-        std::fs::rename(&part_path, &final_path)
-            .map_err(|e| format!("Finalize update file failed: {e}"))?;
+        if let Err(e) = std::fs::rename(&part_path, &final_path) {
+            let _ = std::fs::remove_file(&part_path);
+            return Err(format!("Finalize update file failed: {e}"));
+        }
     }
 
     let manifest = PendingUpdate {
@@ -266,7 +325,7 @@ pub fn consume_pending_update_and_launch(relaunch: bool) -> bool {
         return false;
     }
     let installer = Path::new(&pending.installer_path);
-    if !installer.is_file() {
+    if !is_staged_installer_in_dir(&updates_dir(), installer) {
         let _ = std::fs::remove_file(&pending_file);
         return false;
     }
@@ -376,5 +435,39 @@ mod tests {
         assert!(!is_newer_version("v0.4.0-beta.2", "0.3.5"));
         assert!(!is_newer_version("v0.5.0", "0.4.0-demo"));
         assert!(is_newer_version("v0.3.6", "0.3.5"));
+    }
+
+    #[test]
+    fn staged_installer_must_reside_inside_updates_dir_and_be_bounded_pe() {
+        let base = std::env::temp_dir().join(format!("lumen_upd_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let upd_dir = base.join("updates");
+        let other_dir = base.join("other");
+        std::fs::create_dir_all(&upd_dir).unwrap();
+        std::fs::create_dir_all(&other_dir).unwrap();
+
+        let good = upd_dir.join("LumenSetup-v1.0.0.exe");
+        let evil_ext = upd_dir.join("LumenSetup-v1.0.0.bat");
+        let outside = other_dir.join("evil.exe");
+        std::fs::write(&good, b"MZ").unwrap();
+        std::fs::write(&evil_ext, b"calc").unwrap();
+        std::fs::write(&outside, b"MZ").unwrap();
+
+        assert!(is_staged_installer_in_dir(&upd_dir, &good));
+        assert!(!is_staged_installer_in_dir(&upd_dir, &evil_ext));
+        assert!(!is_staged_installer_in_dir(&upd_dir, &outside));
+        assert!(!is_staged_installer_in_dir(
+            &upd_dir,
+            &upd_dir.join("..").join("other").join("evil.exe")
+        ));
+
+        let part = upd_dir.join("test.part");
+        assert!(write_bounded_installer(&b"MZpayload"[..], &part, 16).is_ok());
+        assert!(write_bounded_installer(&b"<html>nope"[..], &part, 64).is_err());
+        assert!(!part.exists());
+        assert!(write_bounded_installer(&b"MZ0123456789abcdef"[..], &part, 8).is_err());
+        assert!(!part.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

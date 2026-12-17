@@ -7,7 +7,7 @@
 
 use super::ExtensionCacheState;
 use super::registry::Registry;
-use super::store::{parse_manifest, popup_page};
+use super::store::{is_crx_id_segment, is_safe_extension_page, parse_manifest, popup_page};
 use crate::app::{AppEvent, BrowserEnv};
 use crate::platform::{ExtensionInfo, PlatformBackend};
 use crate::tabs::TabManager;
@@ -48,6 +48,9 @@ fn popup_of(manifest: &serde_json::Value) -> Option<(String, bool)> {
 }
 
 fn entry(ext: &ExtensionInfo, folder: &Path) -> Option<Entry> {
+    if !is_crx_id_segment(&ext.id) {
+        return None;
+    }
     let raw = std::fs::read_to_string(folder.join("manifest.json")).ok()?;
     let (page, limited) = popup_of(&parse_manifest(&raw)?)?;
     let name = if ext.name.is_empty() {
@@ -61,7 +64,7 @@ fn entry(ext: &ExtensionInfo, folder: &Path) -> Option<Entry> {
         name.clone()
     };
     Some(Entry {
-        id: ext.id.clone(),
+        id: ext.id.to_ascii_lowercase(),
         label,
         page,
     })
@@ -72,11 +75,11 @@ fn entries(items: &[ExtensionInfo], registry: &Registry) -> Vec<Entry> {
     let shared = crate::app::app_data_root().join("extensions");
     items
         .iter()
-        .filter(|ext| ext.enabled)
+        .filter(|ext| ext.enabled && is_crx_id_segment(&ext.id))
         .filter_map(|ext| match registry.find(&ext.id) {
             Some(record) => entry(ext, &record.folder),
             // Installed before the registry existed.
-            None => entry(ext, &shared.join(&ext.id)),
+            None => entry(ext, &shared.join(ext.id.to_ascii_lowercase())),
         })
         .collect()
 }
@@ -197,6 +200,32 @@ fn popup_bounds(window: &Window) -> Rect {
     }
 }
 
+fn is_safe_popup_new_window_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 8192 {
+        return false;
+    }
+    if trimmed.eq_ignore_ascii_case("about:blank") {
+        return true;
+    }
+    url::Url::parse(trimmed).is_ok_and(|u| {
+        matches!(
+            u.scheme(),
+            "https" | "http" | "chrome-extension" | "extension"
+        )
+    })
+}
+
+fn is_popup_origin_url(target: &str, ext_id: &str) -> bool {
+    url::Url::parse(target).is_ok_and(|u| {
+        u.scheme() == "chrome-extension"
+            && u.host_str().is_some_and(|h| h.eq_ignore_ascii_case(ext_id))
+            && u.port().is_none()
+            && u.username().is_empty()
+            && u.password().is_none()
+    })
+}
+
 fn open(
     entry: &Entry,
     window: &Window,
@@ -206,14 +235,20 @@ fn open(
     theme: Theme,
     platform: &dyn PlatformBackend,
 ) -> Result<WebView, wry::Error> {
+    if !is_crx_id_segment(&entry.id) {
+        return Err(wry::Error::InitScriptError);
+    }
+    let Some(safe_page) = is_safe_extension_page(&entry.page) else {
+        return Err(wry::Error::InitScriptError);
+    };
     let page_url = tabs
         .active_tab()
         .webview
         .as_ref()
         .and_then(|wv| wv.url().ok())
         .unwrap_or_default();
-    let origin = format!("chrome-extension://{}/", entry.id);
-    let url = format!("{origin}{}", entry.page);
+    let ext_id = entry.id.to_ascii_lowercase();
+    let url = format!("chrome-extension://{ext_id}/{safe_page}");
     let new_tab = env.proxy.clone();
     let profile_id = env.active_profile_id.clone();
 
@@ -224,12 +259,14 @@ fn open(
         .with_focused(false)
         .with_initialization_script(redirect_script(&page_url))
         .with_url(&url)
-        .with_navigation_handler(move |target| target.starts_with(&origin))
+        .with_navigation_handler(move |target| is_popup_origin_url(&target, &ext_id))
         .with_new_window_req_handler(move |url, _| {
-            let _ = new_tab.send_event(AppEvent::OpenInNewTab {
-                profile_id: profile_id.clone(),
-                url,
-            });
+            if is_safe_popup_new_window_url(&url) {
+                let _ = new_tab.send_event(AppEvent::OpenInNewTab {
+                    profile_id: profile_id.clone(),
+                    url,
+                });
+            }
             wry::NewWindowResponse::Deny
         })
         .with_devtools(cfg!(debug_assertions));
@@ -293,5 +330,37 @@ mod tests {
     fn page_address_cannot_break_out_of_the_injected_script() {
         let script = redirect_script("https://a.example/\"};alert(1)//");
         assert!(script.contains(r#"const page = "https://a.example/\"};alert(1)//";"#));
+    }
+
+    #[test]
+    fn validates_popup_origin_and_new_window_urls() {
+        let id = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
+        assert!(is_popup_origin_url(
+            "chrome-extension://cjpalhdlnbpafiamejdnhcphjbkeiagm/popup.html",
+            id
+        ));
+        assert!(!is_popup_origin_url(
+            "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/popup.html",
+            id
+        ));
+        assert!(!is_popup_origin_url("https://evil.example/", id));
+
+        assert!(is_safe_popup_new_window_url("https://example.com/"));
+        assert!(is_safe_popup_new_window_url(
+            "chrome-extension://cjpalhdlnbpafiamejdnhcphjbkeiagm/options.html"
+        ));
+        assert!(!is_safe_popup_new_window_url("javascript:alert(1)"));
+        assert!(!is_safe_popup_new_window_url("file:///C:/Windows/win.ini"));
+        assert!(!is_safe_popup_new_window_url("data:text/html,<script>alert(1)</script>"));
+    }
+
+    #[test]
+    fn ignores_invalid_extension_ids_when_building_popup_entries() {
+        let bad = ExtensionInfo {
+            id: "../escape".to_string(),
+            name: "Bad".to_string(),
+            enabled: true,
+        };
+        assert!(entry(&bad, Path::new(".")).is_none());
     }
 }

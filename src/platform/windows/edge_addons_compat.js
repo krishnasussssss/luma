@@ -1,5 +1,6 @@
 (function(){
   try {
+    if (location.protocol !== 'https:' || window.top !== window) return;
     var host = (location.hostname || '').toLowerCase();
     if (host !== 'microsoftedge.microsoft.com' && host !== 'chromewebstore.google.com') return;
 

@@ -25,8 +25,38 @@ fn user_agent(version: &str) -> String {
     )
 }
 
-fn is_crx_id_segment(s: &str) -> bool {
+pub(super) fn is_crx_id_segment(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| matches!(b, b'a'..=b'p' | b'A'..=b'P'))
+}
+
+pub(super) fn is_safe_extension_page(raw: &str) -> Option<String> {
+    let page = raw.trim().trim_start_matches('/');
+    if page.is_empty()
+        || page.len() > 512
+        || page.contains('\\')
+        || page.contains(':')
+        || page.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let path_only = page.split(['?', '#']).next().unwrap_or(page);
+    if path_only.is_empty()
+        || path_only
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return None;
+    }
+    let parsed = Url::parse(&format!(
+        "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/{page}"
+    ))
+    .ok()?;
+    if parsed.scheme() != "chrome-extension"
+        || parsed.host_str() != Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    {
+        return None;
+    }
+    Some(page.to_string())
 }
 
 /// Which store a package should be requested from first.
@@ -43,6 +73,13 @@ pub(super) fn extract_edge_extension_id(raw: &str) -> Option<(String, Store)> {
         return Some((trimmed.to_ascii_lowercase(), Store::Edge));
     }
     let parsed = Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "https"
+        || parsed.port().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
     let segments: Vec<&str> = parsed.path_segments()?.collect();
     let store = match parsed.host_str()?.to_ascii_lowercase().as_str() {
         "microsoftedge.microsoft.com" => Store::Edge,
@@ -99,11 +136,7 @@ fn first_page(manifest: &serde_json::Value, pointers: &[&str]) -> Option<String>
     pointers
         .iter()
         .filter_map(|pointer| manifest.pointer(pointer)?.as_str())
-        .map(|page| page.trim().trim_start_matches('/'))
-        .find(|page| {
-            !page.is_empty() && !page.contains('\\') && !page.split('/').any(|part| part == "..")
-        })
-        .map(str::to_string)
+        .find_map(is_safe_extension_page)
 }
 
 /// Writes the store's public key into the manifest so that the unpacked
@@ -136,6 +169,7 @@ fn build_store_agent() -> ureq::Agent {
         .build();
     ureq::Agent::config_builder()
         .tls_config(tls_config)
+        .https_only(true)
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .timeout_recv_body(Some(Duration::from_secs(300)))
@@ -207,7 +241,10 @@ pub(super) fn download_and_unpack_edge_crx(
     if !dest.join("manifest.json").is_file() {
         return Err("Downloaded package did not contain manifest.json".to_string());
     }
-    if let Some(key) = crx3_public_key(&bytes, ext_id) {
+    if bytes.starts_with(b"Cr24") && bytes.get(4..8) == Some(&3u32.to_le_bytes()) {
+        let Some(key) = crx3_public_key(&bytes, ext_id) else {
+            return Err("Extension package ID does not match requested store ID".to_string());
+        };
         add_manifest_key(dest, key)?;
     }
     Ok(())
@@ -274,6 +311,34 @@ mod tests {
         );
         assert_eq!(
             launch_page(&manifest(r#"{"options_page":"a/../../b.html"}"#)),
+            None
+        );
+        assert_eq!(
+            launch_page(&manifest(r#"{"options_page":"https://evil.example/phish.html"}"#)),
+            None
+        );
+        assert_eq!(
+            popup_page(&manifest(r#"{"action":{"default_popup":"javascript:alert(1)"}}"#)),
+            None
+        );
+        assert_eq!(
+            popup_page(&manifest(r#"{"action":{"default_popup":"popup.html?tab=1"}}"#)),
+            Some("popup.html?tab=1".to_string())
+        );
+    }
+
+    #[test]
+    fn rejects_non_https_and_userinfo_store_urls() {
+        assert_eq!(
+            parsed("http://chromewebstore.google.com/detail/ublock-origin/cjpalhdlnbpafiamejdnhcphjbkeiagm"),
+            None
+        );
+        assert_eq!(
+            parsed("https://user@chromewebstore.google.com/detail/ublock-origin/cjpalhdlnbpafiamejdnhcphjbkeiagm"),
+            None
+        );
+        assert_eq!(
+            parsed("https://chromewebstore.google.com:8443/detail/ublock-origin/cjpalhdlnbpafiamejdnhcphjbkeiagm"),
             None
         );
     }

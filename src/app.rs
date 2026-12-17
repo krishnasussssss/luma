@@ -1159,6 +1159,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 AppEvent::OpenInNewTab { profile_id, url } => {
+                    if !is_safe_tab_url(&url) {
+                        return;
+                    }
                     if profile_id != env.active_profile_id {
                         if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs) {
                             let _ = target_tabs.new_tab(url, true);
@@ -4037,8 +4040,11 @@ fn build_token_script(token: &str) -> String {
 
 fn is_lumen_request_origin(req: &Request<Vec<u8>>) -> bool {
     let header_ok = |name: &str| -> bool {
-        let Some(val) = req.headers().get(name).and_then(|v| v.to_str().ok()) else {
+        let Some(raw) = req.headers().get(name) else {
             return true;
+        };
+        let Ok(val) = raw.to_str() else {
+            return false;
         };
         let Ok(u) = Url::parse(val) else {
             return false;
@@ -4153,6 +4159,13 @@ fn serve_internal_page(
         }
         return match serde_json::from_slice::<BrowserSettings>(req.body()) {
             Ok(mut parsed) => {
+                parsed.favorites.retain(|f| {
+                    let trimmed = f.url.trim();
+                    Url::parse(trimmed).is_ok_and(|u| {
+                        matches!(u.scheme(), "http" | "https")
+                            && !u.host_str().is_some_and(|h| h.eq_ignore_ascii_case("lumen.localhost"))
+                    })
+                });
                 parsed.favorites.truncate(8);
                 parsed.tab_sleep_minutes = parsed.tab_sleep_minutes.clamp(1, 240);
                 if let Err(err) = storage.save_settings(&parsed) {
@@ -5800,6 +5813,15 @@ mod tests {
             .body(Vec::new())
             .expect("req");
         assert!(!is_lumen_request_origin(&with_port));
+
+        let non_utf8 = Request::builder()
+            .method(Method::POST)
+            .uri("http://lumen.localhost/api/clear-data")
+            .header("origin", wry::http::HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap())
+            .header("x-lumen-token", internal_session_token())
+            .body(Vec::new())
+            .expect("req");
+        assert!(!is_lumen_request_origin(&non_utf8));
     }
 
     #[test]

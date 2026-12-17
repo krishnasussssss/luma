@@ -41,13 +41,15 @@ pub(super) fn listen_for_store_installs(
         };
         let mut source = PWSTR::null();
         unsafe { args.Source(&mut source) }?;
-        if !is_store_page(&take_pwstr(source)) {
+        let source_url = take_pwstr(source);
+        if !is_store_page(&source_url) {
             return Ok(());
         }
         let mut message = PWSTR::null();
         // Fails for non-string messages, which are not ours.
         if unsafe { args.TryGetWebMessageAsString(&mut message) }.is_ok()
             && let Some(url) = take_pwstr(message).strip_prefix(STORE_MESSAGE_PREFIX)
+            && is_matching_store_install_url(&source_url, url)
         {
             on_install(url.to_string());
         }
@@ -61,11 +63,47 @@ pub(super) fn listen_for_store_installs(
 fn is_store_page(source: &str) -> bool {
     url::Url::parse(source).is_ok_and(|url| {
         url.scheme() == "https"
+            && url.port().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
             && matches!(
-                url.host_str(),
+                url.host_str().map(str::to_ascii_lowercase).as_deref(),
                 Some("microsoftedge.microsoft.com" | "chromewebstore.google.com")
             )
     })
+}
+
+fn store_detail_id(raw: &str) -> Option<(String, String)> {
+    let parsed = url::Url::parse(raw.trim()).ok()?;
+    if parsed.scheme() != "https"
+        || parsed.port().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if !matches!(
+        host.as_str(),
+        "microsoftedge.microsoft.com" | "chromewebstore.google.com"
+    ) {
+        return None;
+    }
+    let segments: Vec<&str> = parsed.path_segments()?.collect();
+    let detail_idx = segments.iter().position(|s| *s == "detail")?;
+    let after = &segments[detail_idx + 1..];
+    let id = [after.get(1), after.first()]
+        .into_iter()
+        .flatten()
+        .find(|seg| seg.len() == 32 && seg.bytes().all(|b| matches!(b, b'a'..=b'p' | b'A'..=b'P')))?;
+    Some((host, id.to_ascii_lowercase()))
+}
+
+fn is_matching_store_install_url(source: &str, target: &str) -> bool {
+    match (store_detail_id(source), store_detail_id(target)) {
+        (Some(src), Some(dst)) => src == dst,
+        _ => false,
+    }
 }
 
 /// Shows a popup menu at the mouse pointer. Returns `None` if it is dismissed.
@@ -328,6 +366,33 @@ mod tests {
         ));
         assert!(!is_store_page(
             "https://evil.example/?https://chromewebstore.google.com"
+        ));
+        assert!(!is_store_page(
+            "https://chromewebstore.google.com:8443/detail/x/y"
+        ));
+        assert!(!is_store_page(
+            "https://user@chromewebstore.google.com/detail/x/y"
+        ));
+    }
+
+    #[test]
+    fn store_install_message_must_match_sender_page_host_and_extension_id() {
+        let id_a = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
+        let id_b = "odfafepnkmbhccpbejgmiehpchacaeak";
+        let src = format!("https://chromewebstore.google.com/detail/ublock/{id_a}");
+        assert!(is_matching_store_install_url(&src, &src));
+        assert!(!is_matching_store_install_url(
+            &src,
+            &format!("https://chromewebstore.google.com/detail/other/{id_b}")
+        ));
+        assert!(!is_matching_store_install_url(&src, id_a));
+        assert!(!is_matching_store_install_url(
+            "https://chromewebstore.google.com/",
+            &src
+        ));
+        assert!(!is_matching_store_install_url(
+            &src,
+            &format!("https://microsoftedge.microsoft.com/addons/detail/x/{id_a}")
         ));
     }
 }

@@ -864,7 +864,7 @@
 
           const link = document.createElement("a");
           link.className = "hist-link";
-          link.href = row.url;
+          link.href = /^https?:\/\//i.test(row.url || "") ? row.url : "#";
 
           const title = document.createElement("div");
           title.className = "hist-title";
@@ -1090,7 +1090,9 @@
           left.className = "prof-left";
           const sw = document.createElement("div");
           sw.className = "prof-swatch";
-          sw.style.background = `linear-gradient(135deg, ${prof.colorA}, ${prof.colorB})`;
+          const safeA = /^#[0-9a-f]{6}$/i.test(prof.colorA || "") ? prof.colorA : "#6c5ce7";
+          const safeB = /^#[0-9a-f]{6}$/i.test(prof.colorB || "") ? prof.colorB : "#a29bfe";
+          sw.style.background = `linear-gradient(135deg, ${safeA}, ${safeB})`;
           sw.textContent = (prof.name || "P").charAt(0).toUpperCase();
 
           const info = document.createElement("div");

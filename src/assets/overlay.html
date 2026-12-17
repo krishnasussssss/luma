@@ -1857,7 +1857,9 @@
           pw.profiles.forEach((p, idx) => {
             const card = document.createElement("div");
             card.className = "pw-card";
-            card.style.background = `linear-gradient(150deg, ${p.colorA}, ${p.colorB})`;
+            const safeA = /^#[0-9a-f]{6}$/i.test(p.colorA || "") ? p.colorA : "#6c5ce7";
+            const safeB = /^#[0-9a-f]{6}$/i.test(p.colorB || "") ? p.colorB : "#a29bfe";
+            card.style.background = `linear-gradient(150deg, ${safeA}, ${safeB})`;
 
             const top = document.createElement("div");
             top.className = "pw-card-top";
@@ -2004,8 +2006,10 @@
           ptHideTimer = null;
         }
         if (tr) {
-          ptOrb.style.background = `radial-gradient(circle, ${tr.colorA}, ${tr.colorB})`;
-          ptSwatch.style.background = `linear-gradient(135deg, ${tr.colorA}, ${tr.colorB})`;
+          const safeA = /^#[0-9a-f]{6}$/i.test(tr.colorA || "") ? tr.colorA : "#6c5ce7";
+          const safeB = /^#[0-9a-f]{6}$/i.test(tr.colorB || "") ? tr.colorB : "#a29bfe";
+          ptOrb.style.background = `radial-gradient(circle, ${safeA}, ${safeB})`;
+          ptSwatch.style.background = `linear-gradient(135deg, ${safeA}, ${safeB})`;
           ptSwatch.textContent = (tr.name || "P").trim().charAt(0).toUpperCase();
           ptLabel.textContent = tr.isIncognito ? `${tr.name} · Private` : tr.name;
           profileTransition.classList.add("visible");

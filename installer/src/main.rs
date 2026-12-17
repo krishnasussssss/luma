@@ -125,30 +125,29 @@ fn main() {
     let cli_engine = arg_value(&args, "--engine=");
     let cli_default_browser = args.iter().any(|a| a == "--default-browser");
 
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-    }
-
-    let res = if uninstall {
-        run_uninstall()
-    } else if silent {
-        let dir = cli_dir.unwrap_or_else(resolve_default_or_existing_dir);
-        install_lumen(
-            &InstallOptions {
-                install_dir: dir,
-                search_engine: cli_engine,
-                register_default_browser: cli_default_browser,
-                open_default_apps_ui: false,
-            },
-            |_, _| {},
-        )
-        .map(|summary| {
-            if relaunch {
-                let _ = Command::new(&summary.exe_path).spawn();
-            }
-        })
-    } else {
-        run_gui()
+    let res = {
+        let _com = ComGuard::new();
+        if uninstall {
+            run_uninstall()
+        } else if silent {
+            let dir = cli_dir.unwrap_or_else(resolve_default_or_existing_dir);
+            install_lumen(
+                &InstallOptions {
+                    install_dir: dir,
+                    search_engine: cli_engine,
+                    register_default_browser: cli_default_browser,
+                    open_default_apps_ui: false,
+                },
+                |_, _| {},
+            )
+            .map(|summary| {
+                if relaunch {
+                    let _ = Command::new(&summary.exe_path).spawn();
+                }
+            })
+        } else {
+            run_gui()
+        }
     };
 
     if let Err(err) = res {
@@ -157,11 +156,8 @@ fn main() {
         } else {
             show_error(&err);
         }
-        unsafe { CoUninitialize() };
         std::process::exit(1);
     }
-
-    unsafe { CoUninitialize() };
 }
 
 fn arg_value(args: &[String], prefix: &str) -> Option<String> {
@@ -228,13 +224,13 @@ fn run_gui() -> Result<(), String> {
             }
         })
         .with_url("lumensetup://localhost/")
+        .with_navigation_handler(|url| is_trusted_setup_uri(&url))
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_ipc_handler(move |req| {
-            let origin = req.uri().to_string();
-            let lower = origin.to_ascii_lowercase();
-            if !lower.starts_with("http://lumensetup.localhost/")
-                && !lower.starts_with("https://lumensetup.localhost/")
-                && !lower.starts_with("lumensetup://")
-            {
+            if req.body().len() > 64 * 1024 {
+                return;
+            }
+            if !is_trusted_setup_uri(&req.uri().to_string()) {
                 return;
             }
             if let Ok(cmd) = serde_json::from_str::<SetupIpc>(req.body()) {
@@ -558,6 +554,9 @@ where
 fn run_uninstall() -> Result<(), String> {
     kill_running_browser();
     let install_dir = resolve_default_or_existing_dir();
+    if !install_dir.is_absolute() || install_dir.parent().is_none() {
+        return Err("Refusing to uninstall from an unsafe install directory".into());
+    }
     let exe_path = install_dir.join("lumen.exe");
     if exe_path.exists() {
         fs::remove_file(&exe_path)
@@ -602,13 +601,14 @@ fn run_uninstall() -> Result<(), String> {
     }
 
     if schedule_self_delete {
-        let cmd_script = format!(
-            "ping 127.0.0.1 -n 3 > nul & del /F /Q \"{}\" & rmdir \"{}\"",
-            uninst.display(),
-            install_dir.display()
-        );
         let _ = Command::new("cmd.exe")
-            .args(["/C", &cmd_script])
+            .env("LUMEN_UNINST", &uninst)
+            .env("LUMEN_DIR", &install_dir)
+            .args([
+                "/V:ON",
+                "/C",
+                "ping 127.0.0.1 -n 3 > nul & del /F /Q \"!LUMEN_UNINST!\" & rmdir \"!LUMEN_DIR!\"",
+            ])
             .creation_flags(CREATE_NO_WINDOW)
             .spawn();
     } else if install_dir.exists() {
@@ -725,7 +725,7 @@ fn save_search_engine_preference(engine: &str) {
     if let Ok(raw) = fs::read_to_string(root.join("profiles.json"))
         && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
             && let Some(active_id) = val.get("activeId").and_then(|v| v.as_str())
-                && active_id != "default" && !active_id.is_empty() {
+                && active_id != "default" && is_safe_profile_id(active_id) {
                     let prof_dir = root.join("profiles").join(active_id);
                     if prof_dir.exists() {
                         write_engine_to_settings_file(&prof_dir.join("settings.json"), normalized);
@@ -933,6 +933,29 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+fn is_trusted_setup_uri(uri: &str) -> bool {
+    let lower = uri.trim().to_ascii_lowercase();
+    let (expected_host, rest) = if let Some(r) = lower.strip_prefix("lumensetup://") {
+        ("localhost", r)
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        ("lumensetup.localhost", r)
+    } else if let Some(r) = lower.strip_prefix("https://") {
+        ("lumensetup.localhost", r)
+    } else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    authority == expected_host
+}
+
+fn is_safe_profile_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 48
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -950,6 +973,27 @@ mod tests {
 
     #[test]
     fn version_matches_cargo_package() {
-        assert_eq!(APP_VERSION, "0.3.7");
+        assert_eq!(APP_VERSION, "0.3.8");
+    }
+
+    #[test]
+    fn rejects_untrusted_setup_uris() {
+        assert!(is_trusted_setup_uri("lumensetup://localhost/"));
+        assert!(is_trusted_setup_uri("http://lumensetup.localhost/"));
+        assert!(is_trusted_setup_uri("https://lumensetup.localhost/icon.png"));
+        assert!(!is_trusted_setup_uri("https://lumensetup.localhost.evil.com/"));
+        assert!(!is_trusted_setup_uri("https://lumensetup.localhost:8080/"));
+        assert!(!is_trusted_setup_uri("https://user@lumensetup.localhost/"));
+        assert!(!is_trusted_setup_uri("lumensetup://evil.example/"));
+        assert!(!is_trusted_setup_uri("javascript:alert(1)"));
+    }
+
+    #[test]
+    fn validates_profile_ids_for_paths() {
+        assert!(is_safe_profile_id("work_1-test"));
+        assert!(!is_safe_profile_id(""));
+        assert!(!is_safe_profile_id("../escape"));
+        assert!(!is_safe_profile_id("a\\b"));
+        assert!(!is_safe_profile_id(&"x".repeat(49)));
     }
 }

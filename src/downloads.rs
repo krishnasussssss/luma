@@ -124,6 +124,9 @@ pub fn default_download_dir() -> PathBuf {
 }
 
 pub fn reveal_in_folder(path: &str) {
+    if path.chars().any(char::is_control) {
+        return;
+    }
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -175,6 +178,21 @@ pub fn is_executable_or_script(filename: &str) -> bool {
             | "msc"
             | "chm"
             | "inf"
+            | "url"
+            | "scf"
+            | "iso"
+            | "img"
+            | "vhd"
+            | "vhdx"
+            | "appref-ms"
+            | "application"
+            | "diagcab"
+            | "website"
+            | "settingcontent-ms"
+            | "py"
+            | "pyw"
+            | "sh"
+            | "command"
     )
 }
 
@@ -196,9 +214,9 @@ pub fn sanitize_download_filename(raw: &str) -> String {
     if cleaned.is_empty() {
         return "download".to_string();
     }
-    let stem = Path::new(&cleaned)
-        .file_stem()
-        .and_then(|s| s.to_str())
+    let stem = cleaned
+        .split('.')
+        .next()
         .unwrap_or("")
         .to_ascii_uppercase();
     let is_reserved = matches!(
@@ -433,9 +451,12 @@ mod tests {
         assert!(is_executable_or_script("payload.dll"));
         assert!(is_executable_or_script("setup.inf"));
         assert!(is_executable_or_script("task.wsh"));
+        assert!(is_executable_or_script("shortcut.url"));
+        assert!(is_executable_or_script("disk.iso"));
         assert!(!is_executable_or_script("photo.png"));
 
         assert_eq!(sanitize_download_filename("..\\..\\CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_download_filename("con.tar.gz"), "_con.tar.gz");
         assert_eq!(sanitize_download_filename("nul"), "_nul");
         assert_eq!(sanitize_download_filename("report:final?.pdf"), "report_final_.pdf");
         assert_eq!(sanitize_download_filename("..."), "download");

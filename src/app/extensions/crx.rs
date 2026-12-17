@@ -28,16 +28,19 @@ struct Entry<'a> {
     crc: u32,
     compressed: &'a [u8],
     size: u64,
+    is_symlink: bool,
 }
 
 fn u16_at(data: &[u8], at: usize) -> Result<u16, String> {
-    data.get(at..at + 2)
+    let end = at.checked_add(2).ok_or_else(|| "Truncated archive".to_string())?;
+    data.get(at..end)
         .map(|b| u16::from_le_bytes([b[0], b[1]]))
         .ok_or_else(|| "Truncated archive".to_string())
 }
 
 fn u32_at(data: &[u8], at: usize) -> Result<u32, String> {
-    data.get(at..at + 4)
+    let end = at.checked_add(4).ok_or_else(|| "Truncated archive".to_string())?;
+    data.get(at..end)
         .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
         .ok_or_else(|| "Truncated archive".to_string())
 }
@@ -169,16 +172,25 @@ fn read_entries(zip: &[u8]) -> Result<Vec<Entry<'_>>, String> {
     let mut entries = Vec::with_capacity(usize::from(count));
     let mut pos = cd_off as usize;
     for _ in 0..count {
-        if pos + 46 > cd_end || &zip[pos..pos + 4] != CENTRAL_SIG {
+        if pos.checked_add(46).is_none_or(|p| p > cd_end) || &zip[pos..pos + 4] != CENTRAL_SIG {
             return Err("Corrupt ZIP central directory".to_string());
         }
+        let version_made_by_os = zip[pos + 5];
+        let ext_attr = u32_at(zip, pos + 38)?;
+        let is_symlink =
+            matches!(version_made_by_os, 3 | 19) && ((ext_attr >> 16) & 0o170000) == 0o120000;
         let flags = u16_at(zip, pos + 8)?;
         let name_len = usize::from(u16_at(zip, pos + 28)?);
-        let next = pos
-            + 46
-            + name_len
-            + usize::from(u16_at(zip, pos + 30)?)
-            + usize::from(u16_at(zip, pos + 32)?);
+        let extra_len = usize::from(u16_at(zip, pos + 30)?);
+        let comment_len = usize::from(u16_at(zip, pos + 32)?);
+        let name_end = pos
+            .checked_add(46)
+            .and_then(|p| p.checked_add(name_len))
+            .ok_or_else(|| "Truncated ZIP entry".to_string())?;
+        let next = name_end
+            .checked_add(extra_len)
+            .and_then(|p| p.checked_add(comment_len))
+            .ok_or_else(|| "Truncated ZIP entry".to_string())?;
         if next > cd_end {
             return Err("Truncated ZIP entry".to_string());
         }
@@ -187,22 +199,28 @@ fn read_entries(zip: &[u8]) -> Result<Vec<Entry<'_>>, String> {
         if zip.get(local..local.saturating_add(4)) != Some(LOCAL_SIG) {
             return Err("Invalid local ZIP header".to_string());
         }
-        let data_start = local
-            + 30
-            + usize::from(u16_at(zip, local + 26)?)
-            + usize::from(u16_at(zip, local + 28)?);
+        let after_header = local
+            .checked_add(30)
+            .ok_or_else(|| "Invalid ZIP payload bounds".to_string())?;
+        let local_name_len = usize::from(u16_at(zip, local + 26)?);
+        let local_extra_len = usize::from(u16_at(zip, local + 28)?);
+        let data_start = after_header
+            .checked_add(local_name_len)
+            .and_then(|p| p.checked_add(local_extra_len))
+            .ok_or_else(|| "Invalid ZIP payload bounds".to_string())?;
         let compressed = data_start
             .checked_add(u32_at(zip, pos + 20)? as usize)
             .and_then(|data_end| zip.get(data_start..data_end))
             .ok_or_else(|| "Invalid ZIP payload bounds".to_string())?;
 
         entries.push(Entry {
-            name: decode_name(&zip[pos + 46..pos + 46 + name_len], flags)?,
+            name: decode_name(&zip[pos + 46..name_end], flags)?,
             flags,
             method: u16_at(zip, pos + 10)?,
             crc: u32_at(zip, pos + 16)?,
             compressed,
             size: u64::from(u32_at(zip, pos + 24)?),
+            is_symlink,
         });
         pos = next;
     }
@@ -219,8 +237,15 @@ fn relative_path(name: &str) -> Result<Option<String>, String> {
         return Ok(None);
     }
     let unsafe_name = || format!("Unsafe file name in archive: {name}");
+    if name.chars().any(|c| c == '\0' || c.is_control()) {
+        return Err(unsafe_name());
+    }
+    let raw_parts: Vec<&str> = name.split('/').collect();
+    if raw_parts.last().copied() == Some(".") {
+        return Err(unsafe_name());
+    }
     let mut parts = Vec::new();
-    for (index, part) in name.split('/').enumerate() {
+    for (index, part) in raw_parts.into_iter().enumerate() {
         match part {
             "." => continue,
             "" if index > 0 => continue,
@@ -232,7 +257,10 @@ fn relative_path(name: &str) -> Result<Option<String>, String> {
             || (stem.len() == 4
                 && (stem.starts_with("com") || stem.starts_with("lpt"))
                 && stem.ends_with(|c: char| c.is_ascii_digit()));
-        if reserved || part.contains(':') || part.ends_with('.') || part.ends_with(' ') {
+        let bad_char = part
+            .chars()
+            .any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'));
+        if reserved || bad_char || part.ends_with('.') || part.ends_with(' ') {
             return Err(unsafe_name());
         }
         parts.push(part);
@@ -245,6 +273,9 @@ fn relative_path(name: &str) -> Result<Option<String>, String> {
 
 fn extract(entry: &Entry<'_>) -> Result<Vec<u8>, String> {
     let name = &entry.name;
+    if entry.is_symlink {
+        return Err(format!("Symlinks are not allowed in extension archives: {name}"));
+    }
     if entry.flags & FLAG_ENCRYPTED != 0 {
         return Err(format!("Encrypted files are not supported: {name}"));
     }
@@ -252,7 +283,12 @@ fn extract(entry: &Entry<'_>) -> Result<Vec<u8>, String> {
         return Err(format!("File is too large: {name}"));
     }
     let bytes = match entry.method {
-        0 => entry.compressed.to_vec(),
+        0 => {
+            if entry.compressed.len() as u64 != entry.size {
+                return Err(format!("Wrong unpacked size for {name}"));
+            }
+            entry.compressed.to_vec()
+        }
         8 => {
             let mut buf = Vec::new();
             flate2::read::DeflateDecoder::new(entry.compressed)
@@ -492,12 +528,34 @@ mod tests {
         ]);
         assert!(unpack("dup", &dup).0.is_err());
 
-        for (i, name) in [&b"../evil"[..], b"/root", b"a:stream", b"con.js", b"x. "]
-            .iter()
-            .enumerate()
+        for (i, name) in [
+            &b"../evil"[..],
+            b"/root",
+            b"a:stream",
+            b"con.js",
+            b"x. ",
+            b"manifest.json\0.txt",
+            b"icons/.",
+            b"bad<file>.js",
+        ]
+        .iter()
+        .enumerate()
         {
             let zip = build_zip(&[stored(name, b"x")]);
             assert!(unpack(&format!("unsafe{i}"), &zip).0.is_err());
         }
+    }
+
+    #[test]
+    fn rejects_symlink_entries_in_zip() {
+        let mut zip = build_zip(&[stored(b"link.js", b"../../secret")]);
+        // Set version_made_by OS = Unix (3) and external_attrs upper 16 bits = S_IFLNK (0o120000).
+        let cd_pos = zip.windows(4).position(|w| w == CENTRAL_SIG).unwrap();
+        zip[cd_pos + 5] = 3;
+        let mode: u32 = 0o120777 << 16;
+        zip[cd_pos + 38..cd_pos + 42].copy_from_slice(&mode.to_le_bytes());
+        let (res, dir) = unpack("symlink", &zip);
+        assert!(res.is_err());
+        assert!(!dir.join("link.js").exists());
     }
 }

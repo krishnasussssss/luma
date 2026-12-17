@@ -41,6 +41,7 @@ impl Origin {
 pub(in crate::app) struct Prepared {
     pub origin: Origin,
     pub version: String,
+    pub profile_dir: PathBuf,
     pub folder: PathBuf,
     /// Options or popup page named by the manifest.
     pub page: Option<String>,
@@ -110,8 +111,14 @@ impl Registry {
         let staging = self
             .path
             .with_extension(format!("tmp.{}", std::process::id()));
-        std::fs::write(&staging, bytes).map_err(fail)?;
-        std::fs::rename(&staging, &self.path).map_err(fail)
+        std::fs::write(&staging, bytes).map_err(|e| {
+            let _ = std::fs::remove_file(&staging);
+            fail(e)
+        })?;
+        std::fs::rename(&staging, &self.path).map_err(|e| {
+            let _ = std::fs::remove_file(&staging);
+            fail(e)
+        })
     }
 }
 
@@ -129,35 +136,47 @@ pub(super) fn prepare(
     let result = std::fs::create_dir_all(&staging)
         .map_err(|e| format!("Extensions dir error: {e}"))
         .and_then(|()| fill(&staging))
-        .and_then(|()| finalise(&root, &staging, origin));
+        .and_then(|()| finalise(profile_dir, &root, &staging, origin, op_id));
     if result.is_err() {
-        discard(&staging);
+        discard(profile_dir, &staging);
     }
     result
 }
 
-fn finalise(root: &Path, staging: &Path, origin: Origin) -> Result<Prepared, String> {
+fn finalise(
+    profile_dir: &Path,
+    root: &Path,
+    staging: &Path,
+    origin: Origin,
+    op_id: u64,
+) -> Result<Prepared, String> {
     let (version, page) = describe(staging)?;
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or_default();
-    let folder = root.join(format!("{version}-{millis}"));
+    let folder = root.join(format!("{version}-{millis}-{op_id}"));
     std::fs::rename(staging, &folder).map_err(|e| format!("Extensions dir error: {e}"))?;
     Ok(Prepared {
         origin,
         version,
+        profile_dir: profile_dir.to_path_buf(),
         folder,
         page,
     })
 }
 
 /// Prepares a folder that is loaded from where the user keeps it.
-pub(super) fn in_place(folder: PathBuf, origin: Origin) -> Result<Prepared, String> {
+pub(super) fn in_place(
+    profile_dir: PathBuf,
+    folder: PathBuf,
+    origin: Origin,
+) -> Result<Prepared, String> {
     let (version, page) = describe(&folder)?;
     Ok(Prepared {
         origin,
         version,
+        profile_dir,
         folder,
         page,
     })
@@ -169,7 +188,7 @@ fn describe(folder: &Path) -> Result<(String, Option<String>), String> {
         .map_err(|_| "The package does not contain manifest.json".to_string())?;
     // Chromium allows comments in manifests, so an unparsable one is not fatal.
     let manifest = parse_manifest(&manifest);
-    let version = manifest
+    let mut version: String = manifest
         .as_ref()
         .and_then(|m| m.get("version")?.as_str())
         .unwrap_or("0")
@@ -177,21 +196,36 @@ fn describe(folder: &Path) -> Result<(String, Option<String>), String> {
         .filter(|c| c.is_ascii_alphanumeric() || *c == '.')
         .take(32)
         .collect();
+    if version.is_empty() || version.chars().all(|c| c == '.') {
+        version = "0".to_string();
+    }
     Ok((version, manifest.as_ref().and_then(launch_page)))
 }
 
-/// Whether Lumen created this folder. Only such folders are ever deleted.
-fn is_managed(folder: &Path) -> bool {
-    folder
-        .parent()
-        .and_then(Path::parent)
-        .and_then(Path::file_name)
-        .is_some_and(|name| name == INSTALL_DIR)
+/// Whether Lumen created this folder inside `profile_dir/installed_extensions`.
+/// Only such folders are ever deleted.
+fn is_managed_under(profile_dir: &Path, folder: &Path) -> bool {
+    let managed_root = profile_dir.join(INSTALL_DIR);
+    let Some(ext_parent) = folder.parent() else {
+        return false;
+    };
+    let Some(install_root) = ext_parent.parent() else {
+        return false;
+    };
+    install_root == managed_root
+        && ext_parent
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| !n.is_empty() && n != "." && n != "..")
+        && folder
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| !n.is_empty() && n != "." && n != "..")
 }
 
-/// Deletes an install folder, and its parent if that leaves it empty.
-pub(super) fn discard(folder: &Path) {
-    if !is_managed(folder) {
+/// Deletes a Lumen-managed install folder, and its parent if that leaves it empty.
+pub(super) fn discard(profile_dir: &Path, folder: &Path) {
+    if !is_managed_under(profile_dir, folder) {
         return;
     }
     let _ = std::fs::remove_dir_all(folder);
@@ -201,10 +235,11 @@ pub(super) fn discard(folder: &Path) {
     }
 }
 
-/// Deletes every version installed alongside `folder`.
-pub(super) fn discard_all_versions(folder: &Path) {
-    if is_managed(folder)
-        && let Some(parent) = folder.parent()
+/// Deletes every version installed alongside `record.folder` if it is a store-managed install.
+pub(super) fn discard_all_versions(profile_dir: &Path, record: &Record) {
+    if matches!(record.origin, Origin::Store(_))
+        && is_managed_under(profile_dir, &record.folder)
+        && let Some(parent) = record.folder.parent()
     {
         let _ = std::fs::remove_dir_all(parent);
     }
@@ -275,16 +310,50 @@ mod tests {
         let users = root.join("projects").join("my-extension");
         std::fs::create_dir_all(&users).unwrap();
         manifest(&users, "2").unwrap();
-        let prepared = in_place(users.clone(), Origin::Folder(users.clone())).unwrap();
+        let prepared = in_place(root.clone(), users.clone(), Origin::Folder(users.clone())).unwrap();
         assert_eq!(prepared.folder, users);
 
-        discard(&prepared.folder);
-        discard_all_versions(&prepared.folder);
+        discard(&root, &prepared.folder);
+        let folder_record = Record {
+            id: "abc".into(),
+            origin: Origin::Folder(users.clone()),
+            version: "2".into(),
+            folder: users.clone(),
+            page: None,
+        };
+        discard_all_versions(&root, &folder_record);
         assert!(users.join("manifest.json").is_file());
+
+        // Even if a user folder sits two levels under an unrelated `installed_extensions` dir,
+        // it must never be deleted.
+        let decoy = root
+            .join("other_place")
+            .join(INSTALL_DIR)
+            .join("my-ext")
+            .join("1.0");
+        std::fs::create_dir_all(&decoy).unwrap();
+        manifest(&decoy, "1.0").unwrap();
+        discard(&root, &decoy);
+        let decoy_record = Record {
+            id: "def".into(),
+            origin: Origin::Store("def".into()),
+            version: "1.0".into(),
+            folder: decoy.clone(),
+            page: None,
+        };
+        discard_all_versions(&root, &decoy_record);
+        assert!(decoy.join("manifest.json").is_file());
 
         let installed =
             prepare(&root, Origin::Store("abc".into()), 1, |d| manifest(d, "1")).unwrap();
-        discard_all_versions(&installed.folder);
+        let store_record = Record {
+            id: "abc".into(),
+            origin: Origin::Store("abc".into()),
+            version: installed.version.clone(),
+            folder: installed.folder.clone(),
+            page: None,
+        };
+        discard_all_versions(&root, &store_record);
         assert!(!installed.folder.exists());
     }
 }
