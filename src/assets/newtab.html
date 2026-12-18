@@ -170,6 +170,10 @@
 
   <script>
     (function () {
+      if (/Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent)) {
+        const hintEl = document.querySelector(".hint");
+        if (hintEl) hintEl.textContent = "⌘L address bar · ⌘⇧N private window";
+      }
       const form = document.getElementById("nt-form");
       const input = document.getElementById("nt-input");
       let searchTemplate = "https://duckduckgo.com/?q=";

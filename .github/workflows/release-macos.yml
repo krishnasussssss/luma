@@ -102,6 +102,22 @@ jobs:
             <string>11.0</string>
             <key>NSHighResolutionCapable</key>
             <true/>
+            <key>NSCameraUsageDescription</key>
+            <string>Lumen uses the camera for websites that request video access.</string>
+            <key>NSMicrophoneUsageDescription</key>
+            <string>Lumen uses the microphone for websites that request audio access.</string>
+            <key>CFBundleURLTypes</key>
+            <array>
+              <dict>
+                <key>CFBundleURLName</key>
+                <string>Web site URL</string>
+                <key>CFBundleURLSchemes</key>
+                <array>
+                  <string>http</string>
+                  <string>https</string>
+                </array>
+              </dict>
+            </array>
           </dict>
           </plist>
           EOF

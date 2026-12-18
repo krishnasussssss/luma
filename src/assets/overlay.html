@@ -1147,6 +1147,10 @@
 
   <script>
     (function () {
+      if (/Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent)) {
+        const hudClose = document.getElementById("hud-close");
+        if (hudClose) hudClose.title = "Close (⌘⇧F)";
+      }
       const backdrop = document.getElementById("backdrop");
       const menuEl = document.getElementById("ctx-menu");
       const suggestions = document.getElementById("suggestions");

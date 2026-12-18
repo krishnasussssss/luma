@@ -139,7 +139,13 @@ pub fn reveal_in_folder(path: &str) {
             .raw_arg(format!("/select,\"{sanitized}\""))
             .spawn();
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .args(["-R", path])
+            .spawn();
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         let _ = path;
     }
@@ -193,6 +199,17 @@ pub fn is_executable_or_script(filename: &str) -> bool {
             | "pyw"
             | "sh"
             | "command"
+            | "dmg"
+            | "pkg"
+            | "mpkg"
+            | "app"
+            | "scpt"
+            | "applescript"
+            | "workflow"
+            | "mobileconfig"
+            | "terminal"
+            | "webloc"
+            | "inetloc"
     )
 }
 
@@ -453,6 +470,17 @@ mod tests {
         assert!(is_executable_or_script("task.wsh"));
         assert!(is_executable_or_script("shortcut.url"));
         assert!(is_executable_or_script("disk.iso"));
+        assert!(is_executable_or_script("installer.dmg"));
+        assert!(is_executable_or_script("package.pkg"));
+        assert!(is_executable_or_script("suite.mpkg"));
+        assert!(is_executable_or_script("Lumen.app"));
+        assert!(is_executable_or_script("macro.scpt"));
+        assert!(is_executable_or_script("auto.applescript"));
+        assert!(is_executable_or_script("action.workflow"));
+        assert!(is_executable_or_script("profile.mobileconfig"));
+        assert!(is_executable_or_script("shell.terminal"));
+        assert!(is_executable_or_script("link.webloc"));
+        assert!(is_executable_or_script("link.inetloc"));
         assert!(!is_executable_or_script("photo.png"));
 
         assert_eq!(sanitize_download_filename("..\\..\\CON.txt"), "_CON.txt");

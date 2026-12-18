@@ -576,6 +576,20 @@
 
   <script>
     (function () {
+      const isMac = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+      if (isMac) {
+        const map = {
+          "btn-back": "Back (⌘←)",
+          "btn-forward": "Forward (⌘→)",
+          "btn-reload": "Reload (⌘R)",
+          "btn-downloads": "Downloads (⌘J)",
+          "zoom-pill": "Reset Zoom (⌘0)"
+        };
+        Object.keys(map).forEach((id) => {
+          const el = document.getElementById(id);
+          if (el) el.title = map[id];
+        });
+      }
       const addressForm = document.getElementById("address-form");
       const addressWrap = addressForm;
       const addressInput = document.getElementById("address-input");
@@ -821,7 +835,7 @@
         } else {
           iconReload.style.display = "block";
           iconStop.style.display = "none";
-          btnReload.title = "Reload (Ctrl+R)";
+          btnReload.title = isMac ? "Reload (⌘R)" : "Reload (Ctrl+R)";
           btnReload.setAttribute("aria-label", "Reload");
           if (loadingBar.classList.contains("active")) {
             loadingBar.classList.remove("active");

@@ -194,10 +194,13 @@ fn discover_sources() -> Vec<BrowserProfileSource> {
     #[cfg(target_os = "macos")]
     if let Some(ref app_sup) = roaming_app {
         chromium_roots.push(("chrome", "Google Chrome", app_sup.join("Google/Chrome"), false));
+        chromium_roots.push(("chromium", "Chromium", app_sup.join("Chromium"), false));
         chromium_roots.push(("edge", "Microsoft Edge", app_sup.join("Microsoft Edge"), false));
         chromium_roots.push(("brave", "Brave", app_sup.join("BraveSoftware/Brave-Browser"), false));
         chromium_roots.push(("vivaldi", "Vivaldi", app_sup.join("Vivaldi"), false));
         chromium_roots.push(("arc", "Arc", app_sup.join("Arc/User Data"), false));
+        chromium_roots.push(("opera", "Opera", app_sup.join("com.operasoftware.Opera"), true));
+        chromium_roots.push(("operagx", "Opera GX", app_sup.join("com.operasoftware.OperaGX"), true));
     }
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     if let Some(ref cfg) = roaming_app {

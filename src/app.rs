@@ -520,7 +520,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let adblock = Arc::new(AdblockService::new(adblock_data_dir()));
 
-    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+    #[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(unused_mut))]
     let mut window_builder = WindowBuilder::new()
         .with_title(if is_private { "Lumen (Private)" } else { "Lumen" })
         .with_window_icon(load_app_icon())
@@ -532,6 +532,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "windows")]
     {
         window_builder = window_builder.with_undecorated_shadow(true);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use tao::platform::macos::WindowBuilderExtMacOS;
+        window_builder = window_builder.with_has_shadow(true);
     }
 
     let window = window_builder.build(&event_loop)?;
@@ -635,6 +640,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let _ = adb_proxy.send_event(AppEvent::AdblockUpdated);
     }));
 
+    #[cfg(target_os = "windows")]
     if !is_private {
         start_instance_ipc_listener(&proxy);
     }
@@ -658,6 +664,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         *control_flow = ControlFlow::Wait;
 
         match event {
+            #[cfg(target_os = "macos")]
+            Event::Opened { urls, .. } => {
+                let open_urls: Vec<String> = urls
+                    .into_iter()
+                    .map(|u| u.to_string())
+                    .filter(|s| is_safe_ipc_open_url(s))
+                    .take(16)
+                    .collect();
+                if !open_urls.is_empty() {
+                    let _ = env.proxy.send_event(AppEvent::ExternalOpen { urls: open_urls });
+                }
+            }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
@@ -853,12 +871,36 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         let _ = wv.evaluate_script(&format!("window.scrollTo({sx}, {sy});"));
                     }
 
+                    if started && !norm_url.starts_with("data:") && !norm_url.starts_with("lumen:") {
+                        #[cfg(target_os = "macos")]
+                        {
+                            let page_host = host_from_url(&norm_url);
+                            if youtube::is_youtube_host(&page_host)
+                                && env.adblock.is_enabled_for_host(&page_host)
+                                && let Some(wv) = tabs.tab(tab_id).and_then(|t| t.webview.as_ref())
+                            {
+                                let _ = wv.evaluate_script(&youtube::build_youtube_document_start_script());
+                            }
+                        }
+                    }
+
                     if run_generic_cosmetic {
                         let page_host = host_from_url(&finished_url);
                         if youtube::is_youtube_host(&page_host)
                             && let Some(wv) = tabs.tab(tab_id).and_then(|t| t.webview.as_ref())
                         {
+                            #[cfg(target_os = "macos")]
+                            if env.adblock.is_enabled_for_host(&page_host) {
+                                let _ = wv.evaluate_script(&youtube::build_youtube_document_start_script());
+                            }
                             probe_youtube_logs(&profile_id, tab_id, tab_nav_seq, wv, &env.proxy);
+                        }
+                        #[cfg(target_os = "macos")]
+                        if let Some((_, base_script)) = env.adblock.cosmetic_for_url(&finished_url, &page_host)
+                            && !base_script.is_empty()
+                            && let Some(wv) = tabs.tab(tab_id).and_then(|t| t.webview.as_ref())
+                        {
+                            let _ = wv.evaluate_script(&base_script);
                         }
                         if let Some((res, _)) = env.adblock.cosmetic_for_url(&finished_url, &page_host)
                             && !res.generichide
@@ -1101,6 +1143,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(target_tabs) = env.tabs_for_profile_mut(&profile_id, &mut tabs)
                         && let Some(tab) = target_tabs.tab_mut(tab_id) {
                             tab.is_playing_audio = playing;
+                            #[cfg(target_os = "macos")]
+                            if let Some(wv) = tab.webview.as_ref() {
+                                crate::platform::macos::set_webview_audio_playing(wv.id(), playing);
+                            }
                         }
                     if is_curr {
                         push_sidebar_state(
@@ -3706,7 +3752,10 @@ fn build_ui_webview(
     let expected_http = format!("http://lumen.localhost{ui_path}");
     let expected_custom = format!("lumen://localhost{ui_path}");
 
-    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+    #[cfg(target_os = "macos")]
+    let ui_sc_proxy = proxy.clone();
+
+    #[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(unused_mut))]
     let mut builder = WebViewBuilder::new_with_web_context(web_context)
         .with_bounds(bounds)
         .with_transparent(true)
@@ -3738,6 +3787,13 @@ fn build_ui_webview(
         })
         .with_ipc_handler(move |req| {
             let origin = req.uri().to_string();
+            #[cfg(target_os = "macos")]
+            if crate::ui_bridge::is_trusted_ui_uri(&origin)
+                && let Some(sc) = crate::platform::macos::parse_shortcut_ipc(req.body())
+            {
+                let _ = ui_sc_proxy.send_event(AppEvent::Shortcut(sc));
+                return;
+            }
             match parse_ui_command(&origin, req.body()) {
                 Ok(cmd) => {
                     let _ = ui_proxy.send_event(AppEvent::Ui(cmd));
@@ -3754,6 +3810,10 @@ fn build_ui_webview(
         builder = builder
             .with_additional_browser_args(LOW_RESOURCE_BROWSER_ARGS)
             .with_browser_extensions_enabled(true);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.with_initialization_script(crate::platform::macos::ui_shortcut_init_script());
     }
 
     let wv = builder.build_as_child(window)?;
@@ -3814,7 +3874,7 @@ fn create_page_webview(
 
     // Created hidden: a visible view draws nothing until its engine is ready,
     // which would leave a see-through hole in the transparent window.
-    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+    #[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(unused_mut))]
     let mut builder = WebViewBuilder::new_with_web_context(web_context)
         .with_bounds(bounds)
         .with_visible(false)
@@ -3831,6 +3891,171 @@ fn create_page_webview(
         if let Some(pname) = env.active_profile_webview_name() {
             builder = builder.with_profile_name(pname);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use crate::downloads::{
+            DownloadId, DownloadItem, DownloadStatus, default_download_dir, now_epoch_i64,
+            sanitize_download_filename,
+        };
+        use crate::platform::PlatformDownloadEvent;
+        use crate::platform::macos::{MacosPageIpc, page_init_script, parse_page_ipc};
+        use std::collections::VecDeque;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_MAC_DL_ID: AtomicU64 = AtomicU64::new(1);
+
+        let nw_proxy = env.proxy.clone();
+        let nw_pid = env.active_profile_id.clone();
+        let nw_block_popups = Arc::clone(&env.block_popups);
+
+        let active_dls: Arc<Mutex<HashMap<String, VecDeque<DownloadId>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let active_dls_start = Arc::clone(&active_dls);
+        let active_dls_done = Arc::clone(&active_dls);
+        let dl_start_proxy = env.proxy.clone();
+        let dl_start_pid = env.active_profile_id.clone();
+        let dl_done_proxy = env.proxy.clone();
+        let dl_done_pid = env.active_profile_id.clone();
+
+        let ipc_proxy = env.proxy.clone();
+        let ipc_pid = env.active_profile_id.clone();
+
+        builder = builder
+            .with_initialization_script(page_init_script())
+            .with_new_window_req_handler(move |url, features| {
+                let lower = url.to_ascii_lowercase();
+                if features.size.is_some() && nw_block_popups.load(Ordering::Relaxed) {
+                    let allow_auth = lower.starts_with("https://accounts.google.com/")
+                        || lower.starts_with("https://mail.google.com/");
+                    if !allow_auth {
+                        return wry::NewWindowResponse::Deny;
+                    }
+                }
+                if is_safe_tab_url(&url) {
+                    let _ = nw_proxy.send_event(AppEvent::OpenInNewTab {
+                        profile_id: nw_pid.clone(),
+                        url,
+                    });
+                }
+                wry::NewWindowResponse::Deny
+            })
+            .with_download_started_handler(move |url, dest_path| {
+                let dir = default_download_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                let raw_name = dest_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("download");
+                let safe_name = sanitize_download_filename(raw_name);
+                let mut candidate = dir.join(&safe_name);
+                if candidate.exists() {
+                    let stem = std::path::Path::new(&safe_name)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("download");
+                    let ext = std::path::Path::new(&safe_name)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| format!(".{e}"))
+                        .unwrap_or_default();
+                    for idx in 1..1000u32 {
+                        let next = dir.join(format!("{stem} ({idx}){ext}"));
+                        if !next.exists() {
+                            candidate = next;
+                            break;
+                        }
+                    }
+                }
+                *dest_path = candidate.clone();
+                let filename = candidate
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&safe_name)
+                    .to_string();
+                let id = NEXT_MAC_DL_ID.fetch_add(1, Ordering::Relaxed);
+                if let Ok(mut map) = active_dls_start.lock() {
+                    map.entry(url.clone()).or_default().push_back(id);
+                }
+                let item = DownloadItem {
+                    id,
+                    filename,
+                    url,
+                    path: candidate.to_string_lossy().into_owned(),
+                    received_bytes: 0,
+                    total_bytes: 0,
+                    status: DownloadStatus::InProgress,
+                    created_at: now_epoch_i64(),
+                };
+                let _ = dl_start_proxy.send_event(AppEvent::DownloadEvent {
+                    profile_id: dl_start_pid.clone(),
+                    ev: PlatformDownloadEvent::Started(item),
+                });
+                true
+            })
+            .with_download_completed_handler(move |url, _path, success| {
+                let maybe_id = active_dls_done
+                    .lock()
+                    .ok()
+                    .and_then(|mut map| map.get_mut(&url).and_then(|q| q.pop_front()));
+                if let Some(id) = maybe_id {
+                    let status = if success {
+                        DownloadStatus::Completed
+                    } else {
+                        DownloadStatus::Failed
+                    };
+                    let _ = dl_done_proxy.send_event(AppEvent::DownloadEvent {
+                        profile_id: dl_done_pid.clone(),
+                        ev: PlatformDownloadEvent::Finished { id, status },
+                    });
+                }
+            })
+            .with_ipc_handler(move |req| {
+                let Some(ev) = parse_page_ipc(req.body()) else {
+                    return;
+                };
+                match ev {
+                    MacosPageIpc::Shortcut(sc) => {
+                        let _ = ipc_proxy.send_event(AppEvent::Shortcut(sc));
+                    }
+                    MacosPageIpc::Url {
+                        url,
+                        can_go_back,
+                        can_go_forward,
+                    } => {
+                        let _ = ipc_proxy.send_event(AppEvent::UrlChanged {
+                            profile_id: ipc_pid.clone(),
+                            tab_id,
+                            url,
+                            can_go_back,
+                            can_go_forward,
+                            is_new_document: false,
+                        });
+                    }
+                    MacosPageIpc::Favicon(favicon) => {
+                        let _ = ipc_proxy.send_event(AppEvent::FaviconChanged {
+                            profile_id: ipc_pid.clone(),
+                            tab_id,
+                            favicon,
+                        });
+                    }
+                    MacosPageIpc::Fullscreen(fullscreen) => {
+                        let _ = ipc_proxy.send_event(AppEvent::FullscreenChanged {
+                            profile_id: ipc_pid.clone(),
+                            tab_id,
+                            fullscreen,
+                        });
+                    }
+                    MacosPageIpc::Audio(playing) => {
+                        let _ = ipc_proxy.send_event(AppEvent::AudioChanged {
+                            profile_id: ipc_pid.clone(),
+                            tab_id,
+                            playing,
+                        });
+                    }
+                }
+            });
     }
 
     let webview = builder
@@ -4038,27 +4263,41 @@ fn build_token_script(token: &str) -> String {
     )
 }
 
-fn is_lumen_request_origin(req: &Request<Vec<u8>>) -> bool {
-    let header_ok = |name: &str| -> bool {
-        let Some(raw) = req.headers().get(name) else {
-            return true;
-        };
-        let Ok(val) = raw.to_str() else {
-            return false;
-        };
-        let Ok(u) = Url::parse(val) else {
-            return false;
-        };
-        if u.port().is_some() || !u.username().is_empty() || u.password().is_some() {
-            return false;
-        }
-        match u.scheme() {
-            "http" | "https" => u.host_str().is_some_and(|h| h.eq_ignore_ascii_case("lumen.localhost")),
-            "lumen" => u.host_str().is_some_and(|h| h.eq_ignore_ascii_case("localhost")),
-            _ => false,
-        }
+fn is_lumen_url(val: &str, custom_scheme_only: bool) -> bool {
+    let Ok(u) = Url::parse(val) else {
+        return false;
     };
-    header_ok("origin") && header_ok("referer")
+    if u.port().is_some() || !u.username().is_empty() || u.password().is_some() {
+        return false;
+    }
+    match u.scheme() {
+        "lumen" => u.host_str().is_some_and(|h| h.eq_ignore_ascii_case("localhost")),
+        "http" | "https" if !custom_scheme_only => {
+            u.host_str().is_some_and(|h| h.eq_ignore_ascii_case("lumen.localhost"))
+        }
+        _ => false,
+    }
+}
+
+fn is_lumen_request_origin(req: &Request<Vec<u8>>) -> bool {
+    let referer_str = req.headers().get("referer").and_then(|r| r.to_str().ok());
+    if req.headers().get("referer").is_some()
+        && !referer_str.is_some_and(|val| is_lumen_url(val, false))
+    {
+        return false;
+    }
+    let Some(origin_raw) = req.headers().get("origin") else {
+        return true;
+    };
+    let Ok(origin_val) = origin_raw.to_str() else {
+        return false;
+    };
+    if origin_val.trim().eq_ignore_ascii_case("null") {
+        // WKWebView sends `Origin: null` for custom `lumen://` scheme pages;
+        // only allow it when Referer is a valid `lumen://localhost/...` URL.
+        return referer_str.is_some_and(|val| is_lumen_url(val, true));
+    }
+    is_lumen_url(origin_val, false)
 }
 
 fn has_valid_api_token(req: &Request<Vec<u8>>, allow_query_token: bool) -> bool {
@@ -5236,6 +5475,7 @@ fn is_safe_ipc_open_url(raw: &str) -> bool {
         && Url::parse(trimmed).is_ok_and(|u| matches!(u.scheme(), "https" | "http" | "file"))
 }
 
+#[cfg(target_os = "windows")]
 fn start_instance_ipc_listener(proxy: &EventLoopProxy<AppEvent>) {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
@@ -5780,6 +6020,45 @@ mod tests {
             .expect("req");
         assert!(is_lumen_request_origin(&valid));
         assert!(has_valid_api_token(&valid, false));
+
+        let wk_null_valid = Request::builder()
+            .method(Method::POST)
+            .uri("http://lumen.localhost/api/clear-data")
+            .header("origin", "null")
+            .header("referer", "lumen://localhost/settings")
+            .header("x-lumen-token", internal_session_token())
+            .body(Vec::new())
+            .expect("req");
+        assert!(is_lumen_request_origin(&wk_null_valid));
+
+        let wk_null_no_ref = Request::builder()
+            .method(Method::POST)
+            .uri("http://lumen.localhost/api/clear-data")
+            .header("origin", "null")
+            .header("x-lumen-token", internal_session_token())
+            .body(Vec::new())
+            .expect("req");
+        assert!(!is_lumen_request_origin(&wk_null_no_ref));
+
+        let wk_null_evil_ref = Request::builder()
+            .method(Method::POST)
+            .uri("http://lumen.localhost/api/clear-data")
+            .header("origin", "null")
+            .header("referer", "https://evil.example/")
+            .header("x-lumen-token", internal_session_token())
+            .body(Vec::new())
+            .expect("req");
+        assert!(!is_lumen_request_origin(&wk_null_evil_ref));
+
+        let wk_null_http_ref = Request::builder()
+            .method(Method::POST)
+            .uri("http://lumen.localhost/api/clear-data")
+            .header("origin", "null")
+            .header("referer", "http://lumen.localhost/settings")
+            .header("x-lumen-token", internal_session_token())
+            .body(Vec::new())
+            .expect("req");
+        assert!(!is_lumen_request_origin(&wk_null_http_ref));
     }
 
     #[test]

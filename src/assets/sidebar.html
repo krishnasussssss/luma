@@ -629,6 +629,19 @@
 
   <script>
     (function () {
+      const isMac = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+      if (isMac) {
+        const map = {
+          "btn-private": "New Private Window (⌘⇧N)",
+          "btn-history": "History (⌘Y)",
+          "btn-settings": "Settings (⌘,)",
+          "btn-newtab": "New Tab (⌘T)"
+        };
+        Object.keys(map).forEach((id) => {
+          const el = document.getElementById(id);
+          if (el) el.title = map[id];
+        });
+      }
       const HOVER_EXPAND_DELAY_MS = 140; // 0.14s anti-misclick delay
       const sidebar = document.getElementById("sidebar");
       const sidebarBg = document.getElementById("sidebar-bg");
@@ -857,7 +870,7 @@
 
         const closeBtn = document.createElement("button");
         closeBtn.className = "tab-close";
-        closeBtn.title = "Close Tab (Ctrl+W)";
+        closeBtn.title = isMac ? "Close Tab (⌘W)" : "Close Tab (Ctrl+W)";
         closeBtn.setAttribute("aria-label", "Close Tab");
         const xSvg = document.createElementNS(svgNS, "svg");
         xSvg.setAttribute("viewBox", "0 0 12 12");
