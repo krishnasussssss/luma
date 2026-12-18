@@ -487,7 +487,7 @@ impl PlatformBackend for MacosBackend {
 
     fn bring_to_front(&self, webview: &WebView) {
         let wk = webview.webview();
-        if let Some(superview) = wk.superview() {
+        if let Some(superview) = unsafe { wk.superview() } {
             superview.addSubview_positioned_relativeTo(&wk, NSWindowOrderingMode::Above, None);
         }
     }
