@@ -93,12 +93,13 @@ impl Tab {
     }
 }
 
-/// Manages open tabs, pinned ordering, closed-tab stack, and active selection.
+/// Manages open tabs, pinned ordering, closed-tab stack, split view pair, and active selection.
 pub struct TabManager {
     tabs: Vec<Tab>,
     active_id: TabId,
     next_id: TabId,
     closed_stack: Vec<ClosedTab>,
+    split_pair: Option<(TabId, TabId)>,
 }
 
 impl TabManager {
@@ -110,6 +111,7 @@ impl TabManager {
             active_id: first_id,
             next_id: 2,
             closed_stack: Vec::new(),
+            split_pair: None,
         }
     }
 
@@ -146,6 +148,100 @@ impl TabManager {
 
     pub fn can_reopen_closed(&self) -> bool {
         !self.closed_stack.is_empty()
+    }
+
+    pub fn split_pair(&self) -> Option<(TabId, TabId)> {
+        self.split_pair
+    }
+
+    /// Returns the split pair when the active tab is one of the two paired panes.
+    pub fn visible_split_pair(&self) -> Option<(TabId, TabId)> {
+        let (left, right) = self.split_pair?;
+        if self.active_id == left || self.active_id == right {
+            Some((left, right))
+        } else {
+            None
+        }
+    }
+
+    pub fn is_tab_visible(&self, id: TabId) -> bool {
+        if id == self.active_id {
+            return true;
+        }
+        self.visible_split_pair()
+            .is_some_and(|(left, right)| id == left || id == right)
+    }
+
+    pub fn split_side(&self, id: TabId) -> Option<&'static str> {
+        let (left, right) = self.split_pair?;
+        if id == left {
+            Some("left")
+        } else if id == right {
+            Some("right")
+        } else {
+            None
+        }
+    }
+
+    /// Toggles split view for the active tab.
+    ///
+    /// If the active tab is already part of the split pair, closes split view
+    /// and keeps the active tab full width. Otherwise pairs the active tab on
+    /// the left with its nearest neighbor (or a newly created tab on the right
+    /// when only one tab is open, activating the new tab so the address bar is
+    /// ready). Returns `(active_id, partner_id, is_split_now)`.
+    pub fn toggle_split_view(&mut self, new_tab_url: String) -> (TabId, Option<TabId>, bool) {
+        if self.visible_split_pair().is_some() {
+            self.split_pair = None;
+            return (self.active_id, None, false);
+        }
+
+        let left = self.active_id;
+        if self.tabs.len() == 1 {
+            let right = self.new_tab(new_tab_url, true);
+            self.split_pair = Some((left, right));
+            return (right, Some(left), true);
+        }
+
+        let active_idx = self
+            .tabs
+            .iter()
+            .position(|t| t.id == left)
+            .unwrap_or(0);
+        let partner_idx = if active_idx + 1 < self.tabs.len() {
+            active_idx + 1
+        } else {
+            active_idx - 1
+        };
+        let right = self.tabs[partner_idx].id;
+        self.split_pair = Some((left, right));
+        if let Some(t) = self.tab_mut(right) {
+            t.last_active = Instant::now();
+        }
+        (left, Some(right), true)
+    }
+
+    /// Pairs the active tab on the left with `id` on the right and activates `id`.
+    pub fn split_with_tab(&mut self, id: TabId) -> Option<(TabId, TabId)> {
+        if id == self.active_id || !self.tabs.iter().any(|t| t.id == id) {
+            return None;
+        }
+        let left = self.active_id;
+        self.split_pair = Some((left, id));
+        self.select_tab(id);
+        Some((left, id))
+    }
+
+    pub fn swap_split_panes(&mut self) -> bool {
+        let Some((left, right)) = self.split_pair else {
+            return false;
+        };
+        self.split_pair = Some((right, left));
+        true
+    }
+
+    pub fn close_split_view(&mut self) -> bool {
+        self.split_pair.take().is_some()
     }
 
     pub fn new_tab(&mut self, initial_url: String, activate: bool) -> TabId {
@@ -235,6 +331,7 @@ impl TabManager {
             self.next_id += 1;
             self.tabs[0] = Tab::new(fresh_id, INTERNAL_NEWTAB_URL.to_string());
             self.active_id = fresh_id;
+            self.split_pair = None;
             return Some((
                 CloseResult::ReplacedWithNewTab { tab_id: fresh_id },
                 Some(dropped_holder),
@@ -244,6 +341,9 @@ impl TabManager {
         let prev_active = self.active_id;
         let removed = self.tabs.remove(idx);
         self.push_closed(&removed.url, &removed.title);
+        if self.split_pair.is_some_and(|(l, r)| l == id || r == id) {
+            self.split_pair = None;
+        }
 
         if prev_active == id {
             let new_idx = idx.min(self.tabs.len() - 1);
@@ -281,6 +381,11 @@ impl TabManager {
         }
         if !self.tabs.iter().any(|t| t.id == self.active_id) {
             self.active_id = keep_id;
+        }
+        if let Some((l, r)) = self.split_pair
+            && (!self.tabs.iter().any(|t| t.id == l) || !self.tabs.iter().any(|t| t.id == r))
+        {
+            self.split_pair = None;
         }
         removed
     }
@@ -379,13 +484,14 @@ impl TabManager {
         self.tabs = restored;
         self.active_id = active_id.or(first_id).unwrap_or(1);
         self.closed_stack.clear();
+        self.split_pair = None;
     }
 
     pub fn sleep_candidates(&self, now: Instant, timeout: Duration) -> Vec<TabId> {
         self.tabs
             .iter()
             .filter(|t| {
-                t.id != self.active_id
+                !self.is_tab_visible(t.id)
                     && t.webview.is_some()
                     && !t.is_sleeping
                     && !t.is_playing_audio
@@ -464,5 +570,59 @@ mod tests {
 
         let (_, next) = mgr.cycle_tab(1).expect("cycled");
         assert_eq!(next, one);
+    }
+
+    #[test]
+    fn split_view_toggles_swaps_persists_across_third_tab_and_clears_on_close() {
+        let mut mgr = TabManager::new("https://left.dev".to_string());
+        let left = mgr.active_id();
+
+        // Single tab: toggling split creates a new tab on the right and focuses it.
+        let (active, partner, split_now) = mgr.toggle_split_view(INTERNAL_NEWTAB_URL.to_string());
+        assert!(split_now);
+        assert_eq!(partner, Some(left));
+        assert_ne!(active, left);
+        let right = active;
+        assert_eq!(mgr.split_pair(), Some((left, right)));
+        assert_eq!(mgr.visible_split_pair(), Some((left, right)));
+        assert_eq!(mgr.split_side(left), Some("left"));
+        assert_eq!(mgr.split_side(right), Some("right"));
+        assert!(mgr.is_tab_visible(left));
+        assert!(mgr.is_tab_visible(right));
+
+        // Swapping flips left/right order.
+        assert!(mgr.swap_split_panes());
+        assert_eq!(mgr.split_pair(), Some((right, left)));
+        assert_eq!(mgr.split_side(right), Some("left"));
+        assert_eq!(mgr.split_side(left), Some("right"));
+
+        // Selecting a third tab hides split view while remembering the pair.
+        let third = mgr.new_tab("https://third.dev".to_string(), true);
+        assert_eq!(mgr.visible_split_pair(), None);
+        assert_eq!(mgr.split_pair(), Some((right, left)));
+        assert!(!mgr.is_tab_visible(left));
+
+        // Returning to either paired tab restores split view.
+        mgr.select_tab(left);
+        assert_eq!(mgr.visible_split_pair(), Some((right, left)));
+        assert!(mgr.is_tab_visible(right));
+
+        // Closing a paired tab clears split view.
+        let _ = mgr.close_tab(right);
+        assert_eq!(mgr.split_pair(), None);
+        assert_eq!(mgr.visible_split_pair(), None);
+
+        // Split with explicit tab pairs active tab on left with target on right.
+        mgr.select_tab(left);
+        assert_eq!(mgr.split_with_tab(third), Some((left, third)));
+        assert_eq!(mgr.active_id(), third);
+        assert_eq!(mgr.visible_split_pair(), Some((left, third)));
+
+        // Toggle off from inside split view clears the pair.
+        let (stay, partner, still_split) = mgr.toggle_split_view(INTERNAL_NEWTAB_URL.to_string());
+        assert!(!still_split);
+        assert_eq!(stay, third);
+        assert_eq!(partner, None);
+        assert_eq!(mgr.split_pair(), None);
     }
 }

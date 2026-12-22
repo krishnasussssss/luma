@@ -155,6 +155,77 @@
       flex-shrink: 0;
     }
 
+    .split-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin-left: 4px;
+      flex-shrink: 0;
+    }
+
+    #btn-split.active {
+      color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 14%, transparent);
+    }
+
+    .split-pill {
+      display: none;
+      align-items: center;
+      gap: 1px;
+      height: 24px;
+      padding: 2px;
+      border-radius: 7px;
+      border: 1px solid var(--separator);
+      background: var(--surface-subtle);
+    }
+
+    .split-pill.visible {
+      display: inline-flex;
+    }
+
+    .split-pane-btn {
+      height: 18px;
+      min-width: 19px;
+      padding: 0 4px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background-color 120ms ease, color 120ms ease, transform 120ms var(--spring);
+    }
+
+    .split-pane-btn:hover {
+      color: var(--text);
+      background: color-mix(in srgb, var(--text) 8%, transparent);
+    }
+
+    .split-pane-btn.active {
+      color: #FFFFFF;
+      background: var(--accent);
+    }
+
+    .split-pane-btn:active {
+      transform: scale(0.92);
+    }
+
+    .split-pane-btn svg {
+      width: 11px;
+      height: 11px;
+      stroke: currentColor;
+      stroke-width: 1.7;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      fill: none;
+    }
+
     .icon-btn {
       width: 28px;
       height: 28px;
@@ -519,6 +590,22 @@
           <svg id="icon-stop" viewBox="0 0 16 16" style="display:none"><path d="M4.2 4.2L11.8 11.8M11.8 4.2L4.2 11.8"/></svg>
         </button>
       </div>
+
+      <div class="split-group" data-drag="false">
+        <button class="icon-btn" id="btn-split" title="Split View" aria-label="Toggle Split View">
+          <svg viewBox="0 0 16 16">
+            <rect x="2" y="3" width="12" height="10" rx="2"/>
+            <path d="M8 3v10"/>
+          </svg>
+        </button>
+        <div class="split-pill" id="split-controls" role="group" aria-label="Split View panes">
+          <button class="split-pane-btn" id="btn-split-left" title="Focus left pane" aria-label="Focus left pane">L</button>
+          <button class="split-pane-btn" id="btn-split-right" title="Focus right pane" aria-label="Focus right pane">R</button>
+          <button class="split-pane-btn" id="btn-split-swap" title="Swap split panes" aria-label="Swap split panes">
+            <svg viewBox="0 0 16 16"><path d="M3 5.5h10M10.5 3L13 5.5 10.5 8M13 10.5H3M5.5 8L3 10.5 5.5 13"/></svg>
+          </button>
+        </div>
+      </div>
     </div>
 
     <form class="address-wrap" id="address-form" autocomplete="off">
@@ -596,6 +683,11 @@
       const btnBack = document.getElementById("btn-back");
       const btnForward = document.getElementById("btn-forward");
       const btnReload = document.getElementById("btn-reload");
+      const btnSplit = document.getElementById("btn-split");
+      const splitControls = document.getElementById("split-controls");
+      const btnSplitLeft = document.getElementById("btn-split-left");
+      const btnSplitRight = document.getElementById("btn-split-right");
+      const btnSplitSwap = document.getElementById("btn-split-swap");
       const brandIdle = document.getElementById("brand-idle");
       const privatePill = document.getElementById("private-pill");
       const zoomPill = document.getElementById("zoom-pill");
@@ -668,6 +760,10 @@
       btnBack.addEventListener("click", () => send({ type: "back" }));
       btnForward.addEventListener("click", () => send({ type: "forward" }));
       btnReload.addEventListener("click", () => send({ type: "reload_or_stop" }));
+      btnSplit.addEventListener("click", () => send({ type: "toggle_split_view" }));
+      btnSplitLeft.addEventListener("click", () => send({ type: "focus_split_pane", side: "left" }));
+      btnSplitRight.addEventListener("click", () => send({ type: "focus_split_pane", side: "right" }));
+      btnSplitSwap.addEventListener("click", () => send({ type: "swap_split_panes" }));
       brandIdle.addEventListener("click", () => send({ type: "open_profile_wheel" }));
       zoomPill.addEventListener("click", () => send({ type: "zoom_reset" }));
       btnDownloads.addEventListener("click", () => send({ type: "toggle_downloads_panel" }));
@@ -876,6 +972,14 @@
         bmBadge.classList.toggle("visible", bmCount > 0);
         bmBadge.textContent = bmCount > 99 ? "99+" : String(bmCount);
         btnBookmarks.setAttribute("aria-label", bmCount > 0 ? `Bookmarks (${bmCount})` : "Bookmarks Gallery");
+
+        const splitActive = Boolean(state.splitActive);
+        btnSplit.classList.toggle("active", splitActive);
+        btnSplit.title = splitActive ? "Exit Split View" : "Split View";
+        btnSplit.setAttribute("aria-pressed", splitActive ? "true" : "false");
+        splitControls.classList.toggle("visible", splitActive);
+        btnSplitLeft.classList.toggle("active", splitActive && state.splitSide === "left");
+        btnSplitRight.classList.toggle("active", splitActive && state.splitSide === "right");
 
         const pName = typeof state.profileName === "string" && state.profileName ? state.profileName : "Default";
         const pKey = `${state.profileId || ""}:${pName}`;

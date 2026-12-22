@@ -335,6 +335,12 @@ const PAGE_LIFECYCLE_HOOKS_JS: &str = r#"(function(){
   ['play', 'pause', 'ended', 'emptied', 'volumechange'].forEach(function(ev) {
     document.addEventListener(ev, checkAudio, true);
   });
+
+  function emitFocus() {
+    post({ __lumen_page: 'focus' });
+  }
+  window.addEventListener('pointerdown', emitFocus, true);
+  window.addEventListener('focus', emitFocus);
 })();"#;
 
 /// Initialization script for UI WebViews (`toolbar.html`, `sidebar.html`, `overlay.html`) on macOS.
@@ -371,6 +377,7 @@ enum PageIpcEnvelope {
     Audio {
         playing: bool,
     },
+    Focus,
 }
 
 /// Parsed IPC message from a macOS page WebView.
@@ -385,6 +392,7 @@ pub enum MacosPageIpc {
     Favicon(Option<String>),
     Fullscreen(bool),
     Audio(bool),
+    Focus,
 }
 
 fn shortcut_from_name(name: &str) -> Option<BrowserShortcut> {
@@ -442,6 +450,7 @@ pub fn parse_page_ipc(body: &str) -> Option<MacosPageIpc> {
         PageIpcEnvelope::Favicon { favicon } => MacosPageIpc::Favicon(favicon),
         PageIpcEnvelope::Fullscreen { fullscreen } => MacosPageIpc::Fullscreen(fullscreen),
         PageIpcEnvelope::Audio { playing } => MacosPageIpc::Audio(playing),
+        PageIpcEnvelope::Focus => MacosPageIpc::Focus,
     })
 }
 
@@ -644,6 +653,10 @@ mod tests {
         assert_eq!(
             parse_page_ipc(r#"{"__lumen_page":"audio","playing":true}"#),
             Some(MacosPageIpc::Audio(true))
+        );
+        assert_eq!(
+            parse_page_ipc(r#"{"__lumen_page":"focus"}"#),
+            Some(MacosPageIpc::Focus)
         );
     }
 }

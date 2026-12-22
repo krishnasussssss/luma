@@ -1355,18 +1355,24 @@
           menuEl.classList.remove("open");
           return;
         }
-        const fp = `${menu.tabId}:${menu.x}:${menu.y}:${menu.isPinned ? 1 : 0}:${menu.canReopenClosed ? 1 : 0}:${menu.canCloseOthers ? 1 : 0}`;
+        const fp = `${menu.tabId}:${menu.x}:${menu.y}:${menu.isPinned ? 1 : 0}:${menu.canReopenClosed ? 1 : 0}:${menu.canCloseOthers ? 1 : 0}:${menu.canSplitWith ? 1 : 0}:${menu.inSplitPair ? 1 : 0}`;
         if (fp === lastMenuFp && menuEl.classList.contains("open")) {
           return;
         }
         lastMenuFp = fp;
         menuEl.replaceChildren();
         const x = Math.max(8, Math.min(window.innerWidth - 212, menu.x));
-        const y = Math.max(6, Math.min(window.innerHeight - 210, menu.y - 48));
+        const y = Math.max(6, Math.min(window.innerHeight - 250, menu.y - 48));
         menuEl.style.transform = `translate3d(${x}px, ${y}px, 0) scale(1)`;
 
         addMenuItem(menu.isPinned ? "Unpin Tab" : "Pin Tab", true, { type: "toggle_pin_tab", id: menu.tabId });
         addMenuItem("Duplicate Tab", true, { type: "duplicate_tab", id: menu.tabId });
+        if (menu.inSplitPair) {
+          addMenuItem("Swap Split Panes", true, { type: "swap_split_panes" });
+          addMenuItem("Close Split View", true, { type: "close_split_view" });
+        } else if (menu.canSplitWith) {
+          addMenuItem("Open in Split View", true, { type: "split_with_tab", id: menu.tabId });
+        }
         addMenuItem("Reopen Closed Tab", menu.canReopenClosed, { type: "reopen_closed_tab" });
 
         const sep = document.createElement("div");

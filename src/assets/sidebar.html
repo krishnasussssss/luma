@@ -344,6 +344,46 @@
       opacity: 0.85;
     }
 
+    .split-badge {
+      position: absolute;
+      right: 10px;
+      top: 4px;
+      min-width: 12px;
+      height: 12px;
+      padding: 0 2px;
+      border-radius: 3px;
+      background: var(--surface);
+      border: 1px solid var(--separator);
+      color: var(--muted);
+      font-size: 8px;
+      font-weight: 700;
+      line-height: 10px;
+      text-align: center;
+      display: none;
+      pointer-events: none;
+    }
+
+    .tab-row.split-left .split-badge,
+    .tab-row.split-right .split-badge {
+      display: inline-block;
+    }
+
+    .tab-row.split-visible .split-badge {
+      color: var(--accent);
+      border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    }
+
+    .tab-row.split-visible:not(.active) .tab-pill-collapsed,
+    .tab-row.split-visible:not(.active) .tab-pill-expanded {
+      background: color-mix(in srgb, var(--accent) 9%, transparent);
+      box-shadow: inset 2px 0 0 var(--accent);
+    }
+
+    .tab-row.split-visible.active .tab-pill-collapsed,
+    .tab-row.split-visible.active .tab-pill-expanded {
+      box-shadow: inset 2px 0 0 var(--accent), var(--shadow-active);
+    }
+
     /* Label + close button shown only when expanded */
     .tab-meta {
       position: relative;
@@ -771,6 +811,9 @@
         if (tab.isPinned) row.classList.add("pinned");
         if (tab.isPlayingAudio) row.classList.add("audio");
         if (tab.isSleeping) row.classList.add("sleeping");
+        if (tab.splitSide === "left") row.classList.add("split-left");
+        if (tab.splitSide === "right") row.classList.add("split-right");
+        if (tab.splitVisible) row.classList.add("split-visible");
 
         row.dataset.id = String(tab.id);
         row.dataset.index = String(index);
@@ -835,6 +878,11 @@
         const audioDot = document.createElement("span");
         audioDot.className = "audio-dot";
         iconSlot.appendChild(audioDot);
+
+        const splitBadge = document.createElement("span");
+        splitBadge.className = "split-badge";
+        splitBadge.textContent = tab.splitSide === "left" ? "L" : (tab.splitSide === "right" ? "R" : "");
+        iconSlot.appendChild(splitBadge);
 
         row.appendChild(iconSlot);
 
@@ -987,6 +1035,8 @@
           t.isNewTab ? 1 : 0,
           t.blockedCount || 0,
           t.shieldActive ? 1 : 0,
+          t.splitSide || "",
+          t.splitVisible ? 1 : 0,
           t.favicon ? t.favicon.length : 0
         ].join("|")).join(";");
       }
@@ -998,6 +1048,13 @@
         row.classList.toggle("pinned", Boolean(tab.isPinned));
         row.classList.toggle("audio", Boolean(tab.isPlayingAudio));
         row.classList.toggle("sleeping", Boolean(tab.isSleeping));
+        row.classList.toggle("split-left", tab.splitSide === "left");
+        row.classList.toggle("split-right", tab.splitSide === "right");
+        row.classList.toggle("split-visible", Boolean(tab.splitVisible));
+        const splitBadge = row.querySelector(".split-badge");
+        if (splitBadge) {
+          splitBadge.textContent = tab.splitSide === "left" ? "L" : (tab.splitSide === "right" ? "R" : "");
+        }
         row.setAttribute("aria-selected", tab.isActive ? "true" : "false");
         row.title = tab.title || tab.hostLabel || "Tab";
         const titleEl = row.querySelector(".tab-title");

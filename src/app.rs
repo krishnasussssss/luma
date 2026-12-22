@@ -203,6 +203,11 @@ enum AppEvent {
     RevealTab {
         tab_id: TabId,
     },
+    /// A WebView pane received focus (used to sync split view active pane).
+    PaneFocused {
+        profile_id: String,
+        tab_id: TabId,
+    },
     Extension(extensions::ExtensionEvent),
     ClearBrowsingData,
     SwitchProfile {
@@ -1489,9 +1494,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 AppEvent::HideBackgroundTab { profile_id, tab_id } => {
                     let profile_tabs = env.tabs_for_profile_mut(&profile_id, &mut tabs);
-                    // It may have been selected again in the meantime.
+                    // It may have been selected again or paired in split view in the meantime.
                     if let Some(profile_tabs) = profile_tabs
-                        && profile_tabs.active_id() != tab_id
+                        && !profile_tabs.is_tab_visible(tab_id)
                         && let Some(tab) = profile_tabs.tab(tab_id)
                         && let Some(wv) = tab.webview.as_ref()
                     {
@@ -1519,10 +1524,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         return;
                     }
                     ui_state.pending_reveal.set(None);
-                    if tabs.active_id() == tab_id
-                        && let Some(wv) = tabs.active_tab().webview.as_ref()
-                    {
-                        platform.bring_to_front(wv);
+                    if tabs.is_tab_visible(tab_id) {
+                        if let Some((left_id, right_id)) = tabs.visible_split_pair() {
+                            if let Some(wv) = tabs.tab(left_id).and_then(|t| t.webview.as_ref()) {
+                                platform.bring_to_front(wv);
+                            }
+                            if let Some(wv) = tabs.tab(right_id).and_then(|t| t.webview.as_ref()) {
+                                platform.bring_to_front(wv);
+                            }
+                        } else if let Some(wv) = tabs.active_tab().webview.as_ref() {
+                            platform.bring_to_front(wv);
+                        }
                         if !ui_state.is_fullscreen {
                             platform.bring_to_front(&sidebar_wv);
                         }
@@ -1530,8 +1542,35 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                             platform.bring_to_front(&overlay_wv);
                         }
                     }
-                    if let Some(cover_id) = cover_id {
+                    if let Some(cover_id) = cover_id
+                        && !tabs.is_tab_visible(cover_id)
+                    {
                         hide_later(&env, cover_id);
+                    }
+                }
+                AppEvent::PaneFocused { profile_id, tab_id } => {
+                    if profile_id == env.active_profile_id
+                        && tabs
+                            .visible_split_pair()
+                            .is_some_and(|(l, r)| tab_id == l || tab_id == r)
+                        && tabs.active_id() != tab_id
+                        && tabs.select_tab(tab_id).is_some()
+                    {
+                        update_window_title(
+                            &window,
+                            tabs.active_tab(),
+                            env.active_profile_display_name().as_deref(),
+                        );
+                        push_all_ui(
+                            &tabs,
+                            &ui_state,
+                            &env,
+                            &toolbar_wv,
+                            &sidebar_wv,
+                            &overlay_wv,
+                            current_theme,
+                            platform.as_ref(),
+                        );
                     }
                 }
                 AppEvent::BookmarksChanged => {
@@ -1838,7 +1877,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     nav_seq,
                     raw_json,
                 } => {
-                    if profile_id != env.active_profile_id || tab_id == tabs.active_id() {
+                    if profile_id != env.active_profile_id || tabs.is_tab_visible(tab_id) {
                         return;
                     }
                     let Ok(probe) = serde_json::from_str::<SleepProbe>(&raw_json) else {
@@ -2256,6 +2295,7 @@ fn handle_ui_command(
         }
         UiCommand::CloseOtherTabs { id } => {
             let prev_active = tabs.active_id();
+            let had_split = tabs.split_pair().is_some();
             // Kept until the next page has drawn, as when closing one tab.
             ui_state.closing_tabs.extend(tabs.close_other_tabs(id));
             send_later(&env.proxy, AppEvent::DropClosedTabs);
@@ -2271,6 +2311,17 @@ fn handle_ui_command(
                     sidebar_wv,
                     overlay_wv,
                     current_theme,
+                    platform,
+                );
+            } else if had_split && tabs.split_pair().is_none() {
+                sync_all_bounds(
+                    window,
+                    tabs,
+                    ui_state,
+                    &env.settings,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
                     platform,
                 );
             }
@@ -2350,6 +2401,8 @@ fn handle_ui_command(
                     is_pinned: tab.is_pinned,
                     can_close_others,
                     can_reopen_closed: tabs.can_reopen_closed(),
+                    can_split_with: id != tabs.active_id(),
+                    in_split_pair: tabs.split_side(id).is_some(),
                 });
                 sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
                 push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
@@ -2701,6 +2754,196 @@ fn handle_ui_command(
                     );
                 }
                 let _ = env.proxy.send_event(AppEvent::DeleteProfileRuntime { profile: removed });
+            }
+        }
+        UiCommand::ToggleSplitView => {
+            exit_fullscreen_and_reset_wheel(
+                window,
+                tabs,
+                ui_state,
+                toolbar_wv,
+                sidebar_wv,
+                platform,
+            );
+            let prev_id = tabs.active_id();
+            let prev_pair = tabs.visible_split_pair();
+            let (next_id, _partner, is_split_now) =
+                tabs.toggle_split_view(INTERNAL_NEWTAB_URL.to_string());
+            switch_active_webview(
+                window,
+                web_context,
+                tabs,
+                ui_state,
+                env,
+                Some(prev_id),
+                next_id,
+                sidebar_wv,
+                overlay_wv,
+                current_theme,
+                platform,
+            );
+            // Hide the previous partner pane when exiting split view.
+            if !is_split_now
+                && let Some((left_id, right_id)) = prev_pair
+            {
+                for id in [left_id, right_id] {
+                    if !tabs.is_tab_visible(id) {
+                        hide_later(env, id);
+                    }
+                }
+            }
+            persist_session(env, tabs);
+            update_window_title(
+                window,
+                tabs.active_tab(),
+                env.active_profile_display_name().as_deref(),
+            );
+            push_all_ui(
+                tabs,
+                ui_state,
+                env,
+                toolbar_wv,
+                sidebar_wv,
+                overlay_wv,
+                current_theme,
+                platform,
+            );
+        }
+        UiCommand::SplitWithTab { id } => {
+            exit_fullscreen_and_reset_wheel(
+                window,
+                tabs,
+                ui_state,
+                toolbar_wv,
+                sidebar_wv,
+                platform,
+            );
+            let prev_id = tabs.active_id();
+            let prev_pair = tabs.visible_split_pair();
+            if let Some((_left_id, right_id)) = tabs.split_with_tab(id) {
+                switch_active_webview(
+                    window,
+                    web_context,
+                    tabs,
+                    ui_state,
+                    env,
+                    Some(prev_id),
+                    right_id,
+                    sidebar_wv,
+                    overlay_wv,
+                    current_theme,
+                    platform,
+                );
+                if let Some((old_l, old_r)) = prev_pair {
+                    for old_id in [old_l, old_r] {
+                        if !tabs.is_tab_visible(old_id) {
+                            hide_later(env, old_id);
+                        }
+                    }
+                }
+                persist_session(env, tabs);
+                update_window_title(
+                    window,
+                    tabs.active_tab(),
+                    env.active_profile_display_name().as_deref(),
+                );
+                push_all_ui(
+                    tabs,
+                    ui_state,
+                    env,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
+                    current_theme,
+                    platform,
+                );
+            }
+        }
+        UiCommand::SwapSplitPanes => {
+            if tabs.swap_split_panes() {
+                sync_all_bounds(
+                    window,
+                    tabs,
+                    ui_state,
+                    &env.settings,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
+                    platform,
+                );
+                push_all_ui(
+                    tabs,
+                    ui_state,
+                    env,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
+                    current_theme,
+                    platform,
+                );
+            }
+        }
+        UiCommand::CloseSplitView => {
+            let prev_pair = tabs.visible_split_pair();
+            if tabs.close_split_view() {
+                sync_all_bounds(
+                    window,
+                    tabs,
+                    ui_state,
+                    &env.settings,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
+                    platform,
+                );
+                if let Some((left_id, right_id)) = prev_pair {
+                    for id in [left_id, right_id] {
+                        if !tabs.is_tab_visible(id) {
+                            hide_later(env, id);
+                        }
+                    }
+                }
+                push_all_ui(
+                    tabs,
+                    ui_state,
+                    env,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
+                    current_theme,
+                    platform,
+                );
+            }
+        }
+        UiCommand::FocusSplitPane { side } => {
+            if let Some((left_id, right_id)) = tabs.visible_split_pair() {
+                let target_id = if side == "left" {
+                    left_id
+                } else if side == "right" {
+                    right_id
+                } else {
+                    return;
+                };
+                if tabs.active_id() != target_id && tabs.select_tab(target_id).is_some() {
+                    if let Some(wv) = tabs.tab(target_id).and_then(|t| t.webview.as_ref()) {
+                        let _ = wv.focus();
+                    }
+                    update_window_title(
+                        window,
+                        tabs.active_tab(),
+                        env.active_profile_display_name().as_deref(),
+                    );
+                    push_all_ui(
+                        tabs,
+                        ui_state,
+                        env,
+                        toolbar_wv,
+                        sidebar_wv,
+                        overlay_wv,
+                        current_theme,
+                        platform,
+                    );
+                }
             }
         }
         UiCommand::DismissOverlay => {
@@ -3595,6 +3838,18 @@ fn close_tab_and_sync(
                     current_theme,
                     platform,
                 );
+            } else {
+                // Closing a non-active split partner expands the surviving tab to full width.
+                sync_all_bounds(
+                    window,
+                    tabs,
+                    ui_state,
+                    &env.settings,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
+                    platform,
+                );
             }
         }
     }
@@ -3661,69 +3916,122 @@ fn switch_active_webview(
     theme: Theme,
     platform: &dyn PlatformBackend,
 ) {
-    let pg_rect = page_rect(window, ui_state.is_fullscreen);
-    let needs_create = tabs.tab(next_id).is_some_and(|t| t.webview.is_none());
+    let split_pair = tabs.visible_split_pair();
+    let (left_rect, right_rect) = split_pane_rects(window, ui_state.is_fullscreen);
+    let full_rect = page_rect(window, ui_state.is_fullscreen);
 
-    if needs_create {
-        if let Some(tab) = tabs.tab_mut(next_id) {
-            let url = tab.url.clone();
-            match create_page_webview(
-                window,
-                web_context,
-                next_id,
-                &url,
-                pg_rect,
-                theme,
-                env,
-                platform,
-            ) {
-                Ok(wv) => {
-                    let _ = wv.set_visible(true);
-                    let _ = wv.focus();
-                    tab.is_sleeping = false;
-                    tab.webview = Some(wv);
-                }
-                Err(err) => {
-                    eprintln!("[Lumen] Failed to create tab WebView: {err}");
-                }
+    let rect_for = |id: TabId| -> Rect {
+        if let Some((left_id, right_id)) = split_pair {
+            if id == left_id {
+                return left_rect;
+            }
+            if id == right_id {
+                return right_rect;
             }
         }
-    } else if let Some(tab) = tabs.tab(next_id)
-        && let Some(wv) = tab.webview.as_ref() {
+        full_rect
+    };
+
+    let targets: Vec<TabId> = if let Some((left_id, right_id)) = split_pair {
+        vec![left_id, right_id]
+    } else {
+        vec![next_id]
+    };
+
+    let mut needs_create_active = false;
+    for target_id in &targets {
+        let target_rect = rect_for(*target_id);
+        let should_focus = *target_id == next_id;
+        let missing = tabs.tab(*target_id).is_some_and(|t| t.webview.is_none());
+        if missing {
+            if should_focus {
+                needs_create_active = true;
+            }
+            if let Some(tab) = tabs.tab_mut(*target_id) {
+                let url = tab.url.clone();
+                match create_page_webview(
+                    window,
+                    web_context,
+                    *target_id,
+                    &url,
+                    target_rect,
+                    theme,
+                    env,
+                    platform,
+                ) {
+                    Ok(wv) => {
+                        let _ = wv.set_visible(true);
+                        if should_focus {
+                            let _ = wv.focus();
+                        }
+                        tab.is_sleeping = false;
+                        tab.webview = Some(wv);
+                    }
+                    Err(err) => {
+                        eprintln!("[Lumen] Failed to create tab WebView: {err}");
+                    }
+                }
+            }
+        } else if let Some(tab) = tabs.tab(*target_id)
+            && let Some(wv) = tab.webview.as_ref()
+        {
             platform.set_suspended(wv, false);
             platform.set_low_memory_mode(wv, false);
-            let _ = wv.set_bounds(pg_rect);
+            let _ = wv.set_bounds(target_rect);
             let _ = wv.set_visible(true);
-            let _ = wv.focus();
+            if should_focus {
+                let _ = wv.focus();
+            }
         }
+    }
 
     // The window is transparent, so the page on screen is only hidden once the
-    // next one has drawn. If a page was still loading, the one covering it is
-    // what is on screen.
+    // next one has drawn. In split view we reveal both panes immediately so the
+    // user sees the side-by-side transition without delay.
     let waiting = ui_state.pending_reveal.take();
     let on_screen = waiting.and_then(|(_, cover)| cover).or(prev_id);
     let cover = on_screen
-        .filter(|&id| id != next_id)
+        .filter(|&id| !tabs.is_tab_visible(id))
         .and_then(|id| tabs.tab(id))
         .or_else(|| ui_state.closing_tabs.last())
         .and_then(|t| t.webview.as_ref());
 
-    let mut hide = [prev_id, waiting.and_then(|(_, cover)| cover)];
-    if needs_create && let Some(cover) = cover {
+    let mut hide: Vec<TabId> = [prev_id, waiting.and_then(|(_, cover)| cover)]
+        .into_iter()
+        .flatten()
+        .collect();
+    if split_pair.is_none()
+        && let Some((pair_l, pair_r)) = tabs.split_pair()
+    {
+        hide.push(pair_l);
+        hide.push(pair_r);
+    }
+    if split_pair.is_none() && needs_create_active && let Some(cover) = cover {
         // Stay on top until the new page has loaded.
         platform.bring_to_front(cover);
         let cover_id = on_screen.filter(|&id| id != next_id);
         ui_state.pending_reveal.set(Some((next_id, cover_id)));
-        hide.iter_mut().for_each(|id| *id = id.filter(|&id| Some(id) != cover_id));
+        hide.retain(|&id| Some(id) != cover_id);
         send_after(
             &env.proxy,
             REVEAL_TIMEOUT,
             AppEvent::RevealTab { tab_id: next_id },
         );
-    } else if let Some(wv) = tabs.tab(next_id).and_then(|t| t.webview.as_ref()) {
-        platform.bring_to_front(wv);
+    } else {
+        for target_id in &targets {
+            if *target_id != next_id
+                && let Some(wv) = tabs.tab(*target_id).and_then(|t| t.webview.as_ref())
+            {
+                platform.bring_to_front(wv);
+            }
+        }
+        if let Some(wv) = tabs.tab(next_id).and_then(|t| t.webview.as_ref()) {
+            platform.bring_to_front(wv);
+        }
     }
-    for tab_id in hide.into_iter().flatten().filter(|&id| id != next_id) {
+    hide.sort_unstable();
+    hide.dedup();
+    for tab_id in hide.into_iter().filter(|&id| !tabs.is_tab_visible(id)) {
         hide_later(env, tab_id);
     }
 
@@ -4054,6 +4362,12 @@ fn create_page_webview(
                             playing,
                         });
                     }
+                    MacosPageIpc::Focus => {
+                        let _ = ipc_proxy.send_event(AppEvent::PaneFocused {
+                            profile_id: ipc_pid.clone(),
+                            tab_id,
+                        });
+                    }
                 }
             });
     }
@@ -4115,6 +4429,8 @@ fn create_page_webview(
     let pid_newtab = env.active_profile_id.clone();
     let pid_store = env.active_profile_id.clone();
     let store_proxy = env.proxy.clone();
+    let pid_focus = env.active_profile_id.clone();
+    let focus_proxy = env.proxy.clone();
     let pid_dl = env.active_profile_id.clone();
     let pid_perm = env.active_profile_id.clone();
     let callbacks = PageLifecycleCallbacks {
@@ -4183,6 +4499,12 @@ fn create_page_webview(
                     url,
                 },
             ));
+        }),
+        on_pane_focused: Box::new(move || {
+            let _ = focus_proxy.send_event(AppEvent::PaneFocused {
+                profile_id: pid_focus.clone(),
+                tab_id,
+            });
         }),
         on_permission_request: Box::new(move |req| {
             let _ = perm_proxy.send_event(AppEvent::PermissionRequest {
@@ -5009,6 +5331,34 @@ fn page_rect(window: &Window, is_fullscreen: bool) -> Rect {
     }
 }
 
+fn split_pane_rects(window: &Window, is_fullscreen: bool) -> (Rect, Rect) {
+    let size = window.inner_size();
+    let scale = window.scale_factor();
+    let (base_x, base_y, total_w, total_h) = if is_fullscreen {
+        (0u32, 0u32, size.width, size.height)
+    } else {
+        let toolbar_h = ((TOOLBAR_HEIGHT_LOGICAL * scale).round() as u32).min(size.height);
+        let rail_w = ((SIDEBAR_COLLAPSED_LOGICAL * scale).round() as u32).min(size.width);
+        (
+            rail_w,
+            toolbar_h,
+            size.width.saturating_sub(rail_w),
+            size.height.saturating_sub(toolbar_h),
+        )
+    };
+    let left_w = total_w / 2;
+    let right_w = total_w.saturating_sub(left_w);
+    let left = Rect {
+        position: PhysicalPosition::new(base_x as i32, base_y as i32).into(),
+        size: PhysicalSize::new(left_w, total_h).into(),
+    };
+    let right = Rect {
+        position: PhysicalPosition::new((base_x + left_w) as i32, base_y as i32).into(),
+        size: PhysicalSize::new(right_w, total_h).into(),
+    };
+    (left, right)
+}
+
 fn overlay_modal_rect(window: &Window) -> Rect {
     let size = window.inner_size();
     let scale = window.scale_factor();
@@ -5133,9 +5483,21 @@ fn sync_all_bounds(
             ui_state.is_sidebar_expanded(tabs),
         ));
     }
-    let pg = page_rect(window, ui_state.is_fullscreen);
-    if let Some(wv) = tabs.active_tab().webview.as_ref() {
-        let _ = wv.set_bounds(pg);
+    if let Some((left_id, right_id)) = tabs.visible_split_pair() {
+        let (left_rect, right_rect) = split_pane_rects(window, ui_state.is_fullscreen);
+        if let Some(wv) = tabs.tab(left_id).and_then(|t| t.webview.as_ref()) {
+            let _ = wv.set_bounds(left_rect);
+            let _ = wv.set_visible(true);
+        }
+        if let Some(wv) = tabs.tab(right_id).and_then(|t| t.webview.as_ref()) {
+            let _ = wv.set_bounds(right_rect);
+            let _ = wv.set_visible(true);
+        }
+    } else {
+        let pg = page_rect(window, ui_state.is_fullscreen);
+        if let Some(wv) = tabs.active_tab().webview.as_ref() {
+            let _ = wv.set_bounds(pg);
+        }
     }
     if !ui_state.is_fullscreen {
         platform.bring_to_front(sidebar_wv);
@@ -5197,6 +5559,10 @@ fn push_toolbar_state(
         reduce_motion: acc.reduce_motion,
         reduce_transparency: acc.reduce_transparency,
         suggestions_open: ui_state.suggestions.as_ref().is_some_and(|v| !v.is_empty()),
+        split_active: tabs.visible_split_pair().is_some(),
+        split_side: tabs
+            .visible_split_pair()
+            .and_then(|_| tabs.split_side(tab.id)),
     };
 
     if let Ok(json) = serde_json::to_string(&state) {
@@ -5220,10 +5586,22 @@ fn push_sidebar_state(
 ) {
     let acc = resolve_accessibility(platform, &env.settings);
     let active_id = tabs.active_id();
+    let split_visible_pair = tabs.visible_split_pair();
     let snapshots = tabs
         .tabs()
         .iter()
-        .map(|tab| tab_snapshot(tab, tab.id == active_id, &env.adblock))
+        .map(|tab| {
+            let split_side = tabs.split_side(tab.id);
+            let split_visible =
+                split_visible_pair.is_some_and(|(l, r)| tab.id == l || tab.id == r);
+            tab_snapshot(
+                tab,
+                tab.id == active_id,
+                split_side,
+                split_visible,
+                &env.adblock,
+            )
+        })
         .collect();
 
     let state = SidebarState {
@@ -5648,7 +6026,13 @@ fn fetch_online_suggestions(query: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn tab_snapshot(tab: &Tab, is_active: bool, adblock: &AdblockService) -> TabSnapshot {
+fn tab_snapshot(
+    tab: &Tab,
+    is_active: bool,
+    split_side: Option<&'static str>,
+    split_visible: bool,
+    adblock: &AdblockService,
+) -> TabSnapshot {
     let (clean_url, is_new_tab) = tab.display_url();
     let host = Url::parse(&clean_url)
         .ok()
@@ -5675,6 +6059,8 @@ fn tab_snapshot(tab: &Tab, is_active: bool, adblock: &AdblockService) -> TabSnap
         is_new_tab,
         blocked_count: tab.blocked_count,
         shield_active: is_new_tab || adblock.is_enabled_for_host(&host),
+        split_side,
+        split_visible,
     }
 }
 

@@ -72,6 +72,11 @@ pub enum UiCommand {
     RestartToUpdate,
     DismissUpdateBanner,
     DismissDownloadToast,
+    ToggleSplitView,
+    SplitWithTab { id: TabId },
+    SwapSplitPanes,
+    CloseSplitView,
+    FocusSplitPane { side: String },
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -98,6 +103,8 @@ pub struct TabSnapshot {
     pub is_new_tab: bool,
     pub blocked_count: u64,
     pub shield_active: bool,
+    pub split_side: Option<&'static str>,
+    pub split_visible: bool,
 }
 
 /// Complete toolbar UI snapshot sent from Rust to the top toolbar WebView.
@@ -124,6 +131,8 @@ pub struct ToolbarState {
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
     pub suggestions_open: bool,
+    pub split_active: bool,
+    pub split_side: Option<&'static str>,
 }
 
 /// Sidebar tab list & expansion state sent from Rust to the sidebar WebView.
@@ -157,6 +166,8 @@ pub struct ContextMenuPayload {
     pub is_pinned: bool,
     pub can_close_others: bool,
     pub can_reopen_closed: bool,
+    pub can_split_with: bool,
+    pub in_split_pair: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -366,6 +377,49 @@ mod tests {
         )
         .expect("valid dismiss download toast");
         assert_eq!(dl_dismiss, UiCommand::DismissDownloadToast);
+
+        assert_eq!(
+            parse_ui_command(
+                "lumen://localhost/__ui/toolbar",
+                r#"{"type":"toggle_split_view"}"#,
+            )
+            .expect("toggle split"),
+            UiCommand::ToggleSplitView
+        );
+        assert_eq!(
+            parse_ui_command(
+                "lumen://localhost/__ui/overlay",
+                r#"{"type":"split_with_tab","id":3}"#,
+            )
+            .expect("split with tab"),
+            UiCommand::SplitWithTab { id: 3 }
+        );
+        assert_eq!(
+            parse_ui_command(
+                "lumen://localhost/__ui/toolbar",
+                r#"{"type":"swap_split_panes"}"#,
+            )
+            .expect("swap split"),
+            UiCommand::SwapSplitPanes
+        );
+        assert_eq!(
+            parse_ui_command(
+                "lumen://localhost/__ui/toolbar",
+                r#"{"type":"focus_split_pane","side":"right"}"#,
+            )
+            .expect("focus split"),
+            UiCommand::FocusSplitPane {
+                side: "right".to_string()
+            }
+        );
+        assert_eq!(
+            parse_ui_command(
+                "lumen://localhost/__ui/overlay",
+                r#"{"type":"close_split_view"}"#,
+            )
+            .expect("close split"),
+            UiCommand::CloseSplitView
+        );
     }
 
     #[test]

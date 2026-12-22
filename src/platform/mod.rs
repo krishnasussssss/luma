@@ -96,6 +96,9 @@ pub struct PageLifecycleCallbacks {
     /// A store page asked to install the extension at the given URL.
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub on_store_install: Box<dyn Fn(String) + Send + Sync>,
+    /// The native WebView pane received input focus (used to sync split view UI).
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub on_pane_focused: Box<dyn Fn() + Send + Sync>,
 }
 
 /// Platform abstraction for window backdrop, theme, accessibility, and native web engine hooks.

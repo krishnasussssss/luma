@@ -46,7 +46,8 @@ use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     BytesReceivedChangedEventHandler, ContainsFullScreenElementChangedEventHandler,
     ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler,
-    DownloadStartingEventHandler, FaviconChangedEventHandler, GetFaviconCompletedHandler,
+    DownloadStartingEventHandler, FaviconChangedEventHandler, FocusChangedEventHandler,
+    GetFaviconCompletedHandler,
     HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
@@ -543,6 +544,18 @@ impl PlatformBackend for WindowsBackend {
         let env = webview.environment();
 
         extensions::listen_for_store_installs(&core, callbacks.on_store_install)?;
+
+        // Notify the app when this pane receives focus so split view syncs seamlessly.
+        {
+            let controller = webview.controller();
+            let focus_cb = Arc::new(callbacks.on_pane_focused);
+            let focus_handler = FocusChangedEventHandler::create(Box::new(move |_sender, _args| {
+                focus_cb();
+                Ok(())
+            }));
+            let mut token = 0i64;
+            let _ = unsafe { controller.add_GotFocus(&focus_handler, &mut token) };
+        }
 
         // 1. Audio state observer
         if let Ok(wv8) = core.cast::<ICoreWebView2_8>() {
