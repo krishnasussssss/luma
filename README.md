@@ -1,47 +1,69 @@
 # Lumen Browser
 
-A minimal, fast, macOS-inspired desktop web browser built in **Rust** with `tao`, `wry`, and **WebView2** (Windows).
+**A fast, minimal, privacy-first desktop browser built in Rust.**
 
-## Features
+Lumen combines native OS performance (`tao`, `wry`, WebView2 on Windows, WKWebView on macOS) with a refined macOS-inspired interface, built-in ad & tracker blocking, tab groups, split view, and Edge/Chrome extension support — all in a ~5 MB binary.
 
-- **Minimal Frosted UI & 60fps Motion**:
-  - Auto-minimizing left tab sidebar with pinned tabs, drag-reorder, tab sleeping, and private windows (`#1A1D46` / `#3B3B5E` exclusive private theme).
-  - Optical **Cursor Motion Blur** across browser chrome and web pages, with a live on/off toggle in `lumen://settings` (respecting system `prefers-reduced-motion`).
-- **Built-in Ad & Tracker Blocking**:
-  - Powered by `adblock-rust` with `WebResourceRequested` network blocking, cosmetic/scriptlet injection, per-site Shield controls, and 4-layer YouTube ad-blocking.
-- **Interactive Downloads Vault (`lumen://downloads`)**:
-  - Dedicated folder button in the top toolbar opening a 60fps Bento/grid Downloads Vault with directional motion blur, media/cover previews, inline video/audio playback, and file management.
-- **Multi-Profile Support**:
-  - Isolated profiles (cookies, history, downloads, and settings) with a 3D G-hold profile switcher wheel.
-- **Import Browser Data**:
-  - One-click import of browsing history and bookmarks/New Tab favorites from **Google Chrome**, **Microsoft Edge**, **Brave**, **Opera**, **Opera GX**, **Vivaldi**, **Arc**, **Mozilla Firefox**, **LibreWolf**, and **Zen Browser** (works even while the source browser is open).
-- **Custom Windows Installer (`LumenSetup.exe`)**:
-  - Editorial 3D book-spine installer with options for default search engine, custom install directory, and setting Lumen as the default browser.
+---
 
-## Internal Pages
+## Why Switch to Lumen?
 
-- `lumen://newtab` — Minimal New Tab page with quick favorites
-- `lumen://settings` — Search engine, appearance, cursor motion blur, profiles, import browser data, and history controls
-- `lumen://downloads` — Interactive Downloads Vault
-- `lumen://history` — Full searchable browsing history
+- **Lightweight & Instant, Not Bloated:** Built in Rust around the system's native web engine instead of bundling another 200 MB copy of Chromium. Low idle RAM, automatic background tab sleeping, and hardware-accelerated rendering.
+- **Two Native Tab Layouts:** Keep the default **Vertical Sidebar** (auto-expanding rail with pinned tabs and circular group headers) or switch to **Horizontal Top Tabs** (tabs beside traffic lights, URL bar & utilities cleanly underneath) anytime in `lumen://settings`.
+- **Built-in Ad & Tracker Shield:** Powered by `adblock-rust` with network-level blocking, cosmetic/scriptlet injection, per-site Shield controls, custom filter rules, and multi-layer YouTube ad-blocking — no extra setup required.
+- **Side-by-Side Split View:** Compare pages, watch while reading, or code alongside docs with Chrome-style Split View and seamless URL/toolbar sync when clicking between panes.
+- **Color-Coded Tab Groups:** Organize tabs into collapsible, color-coded groups with live rename and 8-color customization.
+- **Extensions Ready:** Install extensions directly from **Microsoft Edge Add-ons** and the **Chrome Web Store**, or load unpacked extensions in `lumen://extensions`.
+- **Privacy & Profiles Built In:** Isolated profiles with a 3D Profile Switcher wheel, dedicated Private Windows, local-first search suggestions (online suggestions off by default), and zero telemetry.
+- **Smart Window Snapping:** Right-click the green **Maximize** button for instant Half, Third, Full, or preset-size (`960×640`, `1280×800`, `1440×900`) window layouts.
+- **Easy Migration:** Import history and bookmarks from Chrome, Edge, Brave, Opera, Opera GX, Vivaldi, Arc, Firefox, LibreWolf, and Zen Browser in one click — even while those browsers are open.
 
-## Building from Source (Windows)
+---
 
-### Prerequisites
-- Rust toolchain (edition 2024, `rustc` >= 1.92)
-- Visual Studio Build Tools (MSVC) + Windows 10/11 SDK (`rc.exe` is required by `build.rs`)
+## Key Features & Internal Pages
+
+| Page | Purpose |
+| :--- | :--- |
+| `lumen://newtab` | Minimal New Tab with live history, bookmark & search suggestions |
+| `lumen://settings` | Tab Layout (Vertical/Horizontal), Search Engine, Theme, Profiles, Data Import & Version |
+| `lumen://bookmarks` | Interactive WebGL2 `CircularGallery` visual bookmarks |
+| `lumen://downloads` | Downloads Vault with media previews and inline audio/video playback |
+| `lumen://extensions` | Manage Edge/Chrome store and unpacked extensions |
+| `lumen://history` | Full searchable browsing history |
+
+See [whats-new.md](whats-new.md) for the complete story of how Lumen evolved from `v0.1.0` to `v0.3.11`.
+
+---
+
+## Download & Install
+
+Grab the latest release from the [GitHub Releases](https://github.com/krishnasussssss/luma/releases) page:
+- **Windows Installer:** `LumenSetup.exe` (custom 3D book-spine installer with search engine & default-browser options)
+- **Windows Portable:** `lumen.exe`
+- **macOS:** `Lumen-macOS-universal.dmg`
+
+---
+
+## Building from Source
+
+### Prerequisites (Windows)
+- Rust toolchain (Edition 2024, `rustc` >= 1.92)
+- Visual Studio Build Tools (MSVC) + Windows 10/11 SDK (`rc.exe` required for the installer)
 - Microsoft Edge WebView2 Runtime (pre-installed on Windows 10/11)
 
-### Run & Test
+### Test & Lint
 ```powershell
 cargo test
-cargo build --release
+cargo clippy --all-targets -- -D warnings
 ```
 
-### Build Installer
+### Build Browser & Windows Installer
+Run `build.bat` or build manually:
 ```powershell
+cargo build --release
 cd installer
 cargo build --release
 ```
-
-The compiled browser binary is output to `target/release/lumen.exe` and the setup executable to `installer/target/release/lumen-setup.exe` (distributed in releases as `LumenSetup.exe`).
+Outputs:
+- Browser binary: `target/release/lumen.exe`
+- Installer binary: `installer/target/release/lumen-setup.exe` (distributed as `LumenSetup.exe`)

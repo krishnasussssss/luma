@@ -555,6 +555,500 @@
       transition-duration: 0.01ms !important;
       animation-duration: 0.01ms !important;
     }
+
+    /* Unified macOS-style Horizontal Tab Bar (only active in horizontal layout) */
+    #chrome-shell {
+      position: relative;
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+    }
+
+    #htab-bar {
+      display: none;
+      align-items: center;
+      height: 42px;
+      padding: 4px 10px 0 82px;
+      gap: 6px;
+      order: 1;
+    }
+
+    html[data-layout="horizontal"] #toolbar {
+      order: 2;
+      height: 44px;
+      border-bottom: 1px solid var(--separator);
+      padding: 0 12px;
+    }
+
+    html[data-layout="horizontal"] .traffic-lights {
+      position: fixed;
+      top: 15px;
+      left: 14px;
+      z-index: 40;
+      padding: 0;
+    }
+
+    html[data-layout="horizontal"] .address-wrap {
+      height: 30px;
+      border-radius: 9px;
+      background: color-mix(in srgb, var(--surface) 88%, transparent);
+      box-shadow: var(--shadow-field), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    }
+
+    html[data-layout="horizontal"] .address-wrap.focused {
+      background: var(--surface);
+      box-shadow: var(--shadow-focus);
+    }
+
+    html[data-layout="horizontal"] #loading-bar {
+      bottom: 0;
+    }
+
+    html[data-layout="horizontal"] #htab-bar {
+      display: flex;
+    }
+
+    #htab-strip {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      height: 36px;
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: none;
+      padding: 2px 0;
+    }
+
+    #htab-strip::-webkit-scrollbar {
+      display: none;
+    }
+
+    .htab {
+      position: relative;
+      flex: 1 1 184px;
+      min-width: 92px;
+      max-width: 232px;
+      height: 31px;
+      padding: 0 7px 0 9px;
+      border-radius: 9px;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background-color 140ms ease, color 140ms ease, box-shadow 160ms var(--spring), transform 140ms var(--spring), opacity 140ms ease;
+    }
+
+    .htab:not(.active):not(:hover) + .htab:not(.active):not(:hover)::before {
+      content: "";
+      position: absolute;
+      left: -2px;
+      top: 7px;
+      bottom: 7px;
+      width: 1px;
+      background: var(--separator);
+      pointer-events: none;
+    }
+
+    .htab:hover {
+      background: var(--surface-subtle);
+      color: var(--text);
+    }
+
+    .htab:active {
+      transform: scale(0.985);
+    }
+
+    .htab.active {
+      background: var(--surface);
+      color: var(--text);
+      font-weight: 600;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.10), 0 0 0 0.5px var(--separator), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    }
+
+    html[data-theme="dark"] .htab.active,
+    html[data-private="true"] .htab.active {
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.34), 0 0 0 0.5px var(--separator), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    }
+
+    .htab.sleeping {
+      opacity: 0.58;
+    }
+
+    .htab.dragging {
+      opacity: 0.85;
+      z-index: 10;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22), 0 0 0 1px var(--accent);
+      transition: none;
+    }
+
+    .htab.pinned {
+      flex: 0 0 36px;
+      min-width: 36px;
+      max-width: 36px;
+      padding: 0;
+      justify-content: center;
+      gap: 0;
+    }
+
+    .htab.pinned .htab-title,
+    .htab.pinned .htab-close,
+    .htab.pinned .htab-shield {
+      display: none !important;
+    }
+
+    .htab-sep {
+      width: 1px;
+      height: 18px;
+      margin: 0 3px;
+      background: var(--separator);
+      flex-shrink: 0;
+    }
+
+    .htab-group-pill {
+      position: relative;
+      height: 24px;
+      max-width: 140px;
+      padding: 0 8px 0 7px;
+      margin: 0 2px 0 4px;
+      border-radius: 7px;
+      border: 1px solid color-mix(in srgb, var(--grp-color, #3B82F6) 55%, transparent);
+      background: color-mix(in srgb, var(--grp-color, #3B82F6) 18%, transparent);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: transform 130ms var(--spring), background-color 120ms ease, border-color 120ms ease;
+    }
+
+    .htab-group-pill:hover {
+      background: color-mix(in srgb, var(--grp-color, #3B82F6) 28%, transparent);
+    }
+
+    .htab-group-pill:active {
+      transform: scale(0.95);
+    }
+
+    .htab-group-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--grp-color, #3B82F6);
+      flex-shrink: 0;
+    }
+
+    .htab-group-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .htab-group-count {
+      font-size: 9.5px;
+      font-weight: 700;
+      opacity: 0.78;
+    }
+
+    .htab.in-group {
+      box-shadow: none;
+    }
+
+    .htab.in-group::after {
+      content: "";
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: 2px;
+      height: 2px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--grp-color, #3B82F6) 80%, transparent);
+      pointer-events: none;
+    }
+
+    .htab.in-group.active {
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.10), 0 0 0 0.5px var(--separator);
+    }
+
+    .htab.in-group.active::after {
+      background: var(--grp-color, #3B82F6);
+    }
+
+    .htab.split-visible:not(.active) {
+      background: color-mix(in srgb, var(--accent) 10%, transparent);
+      color: var(--text);
+      box-shadow: inset 0 2px 0 var(--accent);
+    }
+
+    .htab.split-visible.active {
+      box-shadow: inset 0 2px 0 var(--accent), 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 0.5px var(--separator);
+    }
+
+    .htab-icon {
+      position: relative;
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .htab-icon img {
+      width: 15px;
+      height: 15px;
+      border-radius: 3.5px;
+      object-fit: contain;
+      display: block;
+    }
+
+    .htab-mono {
+      width: 16px;
+      height: 16px;
+      border-radius: 4px;
+      background: color-mix(in srgb, var(--text) 10%, transparent);
+      color: var(--text);
+      font-size: 9.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .htab-lumen-svg {
+      width: 14px;
+      height: 14px;
+      stroke: var(--accent);
+      stroke-width: 1.8;
+      fill: none;
+    }
+
+    .htab-ring {
+      position: absolute;
+      inset: -2.5px;
+      border-radius: 50%;
+      border: 1.5px solid transparent;
+      border-top-color: var(--accent);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .htab.loading .htab-ring {
+      opacity: 1;
+      animation: hspin 0.72s linear infinite;
+    }
+
+    @keyframes hspin {
+      to { transform: rotate(360deg); }
+    }
+
+    .htab-audio {
+      position: absolute;
+      right: -2px;
+      bottom: -2px;
+      width: 6.5px;
+      height: 6.5px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 1.5px var(--surface);
+      opacity: 0;
+      transform: scale(0.5);
+      transition: opacity 140ms var(--spring), transform 140ms var(--spring);
+      pointer-events: none;
+    }
+
+    .htab.audio .htab-audio {
+      opacity: 1;
+      transform: scale(1);
+    }
+
+    .htab-pin-dot {
+      position: absolute;
+      left: -2px;
+      top: -2px;
+      width: 4.5px;
+      height: 4.5px;
+      border-radius: 50%;
+      background: var(--muted);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .htab.pinned .htab-pin-dot {
+      opacity: 0.9;
+    }
+
+    .htab-split-tag {
+      display: none;
+      flex-shrink: 0;
+      min-width: 13px;
+      height: 13px;
+      padding: 0 3px;
+      border-radius: 3.5px;
+      border: 1px solid var(--separator);
+      background: var(--bg-chrome);
+      color: var(--muted);
+      font-size: 8.5px;
+      font-weight: 700;
+      line-height: 11px;
+      text-align: center;
+    }
+
+    .htab.split-left .htab-split-tag,
+    .htab.split-right .htab-split-tag {
+      display: inline-block;
+    }
+
+    .htab.split-visible .htab-split-tag {
+      color: var(--accent);
+      border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    }
+
+    .htab-title {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      line-height: 16px;
+    }
+
+    .htab-shield {
+      display: none;
+      align-items: center;
+      gap: 2px;
+      height: 18px;
+      padding: 0 4px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 9.5px;
+      font-weight: 700;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .htab-shield.has-blocks,
+    .htab:hover .htab-shield {
+      display: inline-flex;
+    }
+
+    .htab-shield.active {
+      color: var(--accent);
+    }
+
+    .htab-shield:hover {
+      background: color-mix(in srgb, var(--text) 10%, transparent);
+    }
+
+    .htab-shield svg {
+      width: 11px;
+      height: 11px;
+      stroke: currentColor;
+      stroke-width: 1.7;
+      fill: none;
+    }
+
+    .htab-close {
+      width: 18px;
+      height: 18px;
+      padding: 0;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      opacity: 0;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease, transform 120ms var(--spring);
+    }
+
+    .htab.active .htab-close,
+    .htab:hover .htab-close,
+    .htab:focus-visible .htab-close {
+      opacity: 0.78;
+    }
+
+    .htab-close:hover {
+      opacity: 1 !important;
+      color: var(--text);
+      background: color-mix(in srgb, var(--text) 12%, transparent);
+    }
+
+    .htab-close:active {
+      transform: scale(0.86);
+    }
+
+    .htab-close svg {
+      width: 10px;
+      height: 10px;
+      stroke: currentColor;
+      stroke-width: 1.7;
+      stroke-linecap: round;
+    }
+
+    .htab-action-btn {
+      width: 28px;
+      height: 28px;
+      border: none;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      flex-shrink: 0;
+      transition: background-color 120ms ease, color 120ms ease, transform 140ms var(--spring);
+    }
+
+    .htab-action-btn:hover {
+      background: var(--surface-subtle);
+      color: var(--text);
+    }
+
+    .htab-action-btn:active {
+      transform: scale(0.90);
+    }
+
+    .htab-action-btn svg {
+      width: 14px;
+      height: 14px;
+      stroke: currentColor;
+      stroke-width: 1.75;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      fill: none;
+    }
+
+    #htab-utils {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding-left: 6px;
+      margin-left: 2px;
+      border-left: 1px solid var(--separator);
+      flex-shrink: 0;
+    }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
         transition-duration: 0.01ms !important;
@@ -564,6 +1058,7 @@
   </style>
 </head>
 <body>
+  <div id="chrome-shell">
   <header id="toolbar" data-drag="true">
     <div class="left-cluster" data-drag="true">
       <div class="traffic-lights" role="group" aria-label="Window controls">
@@ -661,6 +1156,25 @@
     <div id="loading-bar" aria-hidden="true"></div>
   </header>
 
+  <nav id="htab-bar" aria-label="Open tabs" data-drag="true">
+    <div id="htab-strip" role="tablist" aria-orientation="horizontal"></div>
+    <button class="htab-action-btn" id="btn-htab-new" title="New Tab (Ctrl+T)" aria-label="New Tab">
+      <svg viewBox="0 0 16 16"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+    </button>
+    <div id="htab-utils">
+      <button class="htab-action-btn" id="btn-htab-private" title="New Private Window" aria-label="New Private Window">
+        <svg viewBox="0 0 16 16"><path d="M2.5 8.5c1.6-2.8 3.5-4.1 5.5-4.1s3.9 1.3 5.5 4.1c-1.6 2.8-3.5 4.1-5.5 4.1S4.1 11.3 2.5 8.5z"/><circle cx="8" cy="8.5" r="1.7"/></svg>
+      </button>
+      <button class="htab-action-btn" id="btn-htab-history" title="History (Ctrl+H)" aria-label="History">
+        <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2.2 1.3"/></svg>
+      </button>
+      <button class="htab-action-btn" id="btn-htab-settings" title="Settings (Ctrl+,)" aria-label="Settings">
+        <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.1"/><path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9L11 5M5 11l-1.1 1.1"/></svg>
+      </button>
+    </div>
+  </nav>
+  </div>
+
   <script>
     (function () {
       const isMac = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
@@ -704,6 +1218,15 @@
       const svgInsecure = document.getElementById("svg-insecure");
       const svgSearch = document.getElementById("svg-search");
       const loadingBar = document.getElementById("loading-bar");
+      const htabStrip = document.getElementById("htab-strip");
+      const btnHtabNew = document.getElementById("btn-htab-new");
+      const btnHtabPrivate = document.getElementById("btn-htab-private");
+      const btnHtabHistory = document.getElementById("btn-htab-history");
+      const btnHtabSettings = document.getElementById("btn-htab-settings");
+
+      let lastHtabFp = "";
+      let lastHtabOrderKey = "";
+      let lastLayout = "vertical";
 
       let currentCommittedUrl = "";
       let lastTabId = 0;
@@ -756,6 +1279,16 @@
       document.getElementById("btn-max").addEventListener("click", () => {
         send({ type: "window_control", action: "maximize_toggle" });
       });
+      document.getElementById("btn-max").addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const r = e.currentTarget.getBoundingClientRect();
+        send({
+          type: "show_window_snap_menu",
+          x: Math.round(r.left),
+          y: Math.round(r.bottom + 8)
+        });
+      });
 
       btnBack.addEventListener("click", () => send({ type: "back" }));
       btnForward.addEventListener("click", () => send({ type: "forward" }));
@@ -770,6 +1303,354 @@
       btnBookmark.addEventListener("click", () => send({ type: "toggle_bookmark" }));
       btnBookmarks.addEventListener("click", () => send({ type: "open_bookmarks" }));
       btnExtensions.addEventListener("click", () => send({ type: "open_extensions_menu" }));
+      btnHtabNew.addEventListener("click", () => send({ type: "new_tab", url: null }));
+      btnHtabPrivate.addEventListener("click", () => send({ type: "open_private_window" }));
+      btnHtabHistory.addEventListener("click", () => send({ type: "open_history" }));
+      btnHtabSettings.addEventListener("click", () => send({ type: "open_settings" }));
+
+      document.getElementById("htab-bar").addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        if (e.target && (e.target.id === "htab-bar" || e.target.id === "htab-strip")) {
+          send({ type: "drag_window" });
+        }
+      });
+      document.getElementById("htab-bar").addEventListener("dblclick", (e) => {
+        if (e.target && (e.target.id === "htab-bar" || e.target.id === "htab-strip")) {
+          send({ type: "window_control", action: "maximize_toggle" });
+        }
+      });
+      htabStrip.addEventListener("wheel", (e) => {
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+          htabStrip.scrollLeft += e.deltaY;
+          e.preventDefault();
+        }
+      }, { passive: false });
+
+      function htabFingerprint(tabs, groups) {
+        const gFp = (groups || []).map((g) => `${g.id}|${g.name}|${g.color}|${g.collapsed ? 1 : 0}|${g.tabCount}`).join(";");
+        const tFp = tabs.map((t) => [
+          t.id,
+          t.title,
+          t.isActive ? 1 : 0,
+          t.isLoading ? 1 : 0,
+          t.isPinned ? 1 : 0,
+          t.isPlayingAudio ? 1 : 0,
+          t.isSleeping ? 1 : 0,
+          t.isNewTab ? 1 : 0,
+          t.blockedCount || 0,
+          t.shieldActive ? 1 : 0,
+          t.splitSide || "",
+          t.splitVisible ? 1 : 0,
+          t.groupId || 0,
+          t.groupColor || "",
+          t.groupCollapsed ? 1 : 0,
+          t.favicon ? t.favicon.length : 0
+        ].join("|")).join(";");
+        return `${gFp}##${tFp}`;
+      }
+
+      function createHtabElement(tab, index) {
+        const el = document.createElement("div");
+        el.className = "htab";
+        if (tab.isActive) el.classList.add("active");
+        if (tab.isLoading) el.classList.add("loading");
+        if (tab.isPinned) el.classList.add("pinned");
+        if (tab.isPlayingAudio) el.classList.add("audio");
+        if (tab.isSleeping) el.classList.add("sleeping");
+        if (tab.splitSide === "left") el.classList.add("split-left");
+        if (tab.splitSide === "right") el.classList.add("split-right");
+        if (tab.splitVisible) el.classList.add("split-visible");
+        if (tab.groupId && tab.groupColor) {
+          el.classList.add("in-group");
+          el.style.setProperty("--grp-color", tab.groupColor);
+        }
+        el.dataset.id = String(tab.id);
+        el.dataset.index = String(index);
+        el.tabIndex = 0;
+        el.setAttribute("role", "tab");
+        el.setAttribute("aria-selected", tab.isActive ? "true" : "false");
+        el.title = tab.title || tab.hostLabel || "Tab";
+
+        const iconWrap = document.createElement("span");
+        iconWrap.className = "htab-icon";
+        const ring = document.createElement("span");
+        ring.className = "htab-ring";
+        iconWrap.appendChild(ring);
+        const pinDot = document.createElement("span");
+        pinDot.className = "htab-pin-dot";
+        iconWrap.appendChild(pinDot);
+
+        const svgNS = "http://www.w3.org/2000/svg";
+        if (tab.isNewTab) {
+          const lSvg = document.createElementNS(svgNS, "svg");
+          lSvg.setAttribute("viewBox", "0 0 16 16");
+          lSvg.setAttribute("class", "htab-lumen-svg");
+          const c = document.createElementNS(svgNS, "circle");
+          c.setAttribute("cx", "8");
+          c.setAttribute("cy", "8");
+          c.setAttribute("r", "5.2");
+          lSvg.appendChild(c);
+          iconWrap.appendChild(lSvg);
+        } else if (tab.favicon) {
+          const img = document.createElement("img");
+          img.src = tab.favicon;
+          img.alt = "";
+          img.addEventListener("error", () => {
+            const mono = document.createElement("span");
+            mono.className = "htab-mono";
+            mono.textContent = tab.monogram || "L";
+            img.replaceWith(mono);
+          }, { once: true });
+          iconWrap.appendChild(img);
+        } else {
+          const mono = document.createElement("span");
+          mono.className = "htab-mono";
+          mono.textContent = tab.monogram || "L";
+          iconWrap.appendChild(mono);
+        }
+
+        const audio = document.createElement("span");
+        audio.className = "htab-audio";
+        iconWrap.appendChild(audio);
+        el.appendChild(iconWrap);
+
+        const splitTag = document.createElement("span");
+        splitTag.className = "htab-split-tag";
+        splitTag.textContent = tab.splitSide === "left" ? "L" : (tab.splitSide === "right" ? "R" : "");
+        el.appendChild(splitTag);
+
+        const titleEl = document.createElement("span");
+        titleEl.className = "htab-title";
+        titleEl.textContent = tab.title || tab.hostLabel || "New Tab";
+        el.appendChild(titleEl);
+
+        const shieldBtn = document.createElement("button");
+        shieldBtn.className = "htab-shield";
+        if (tab.shieldActive) shieldBtn.classList.add("active");
+        if (tab.blockedCount > 0) shieldBtn.classList.add("has-blocks");
+        shieldBtn.title = tab.blockedCount > 0 ? `Ad Blocker: ${tab.blockedCount} blocked` : "Ad Blocker";
+        shieldBtn.setAttribute("aria-label", "Ad Blocker");
+        const sSvg = document.createElementNS(svgNS, "svg");
+        sSvg.setAttribute("viewBox", "0 0 16 16");
+        const sPath = document.createElementNS(svgNS, "path");
+        sPath.setAttribute("d", "M8 2.2L13 4.2v3.7c0 3-2.1 5.1-5 6-2.9-.9-5-3-5-6V4.2L8 2.2z");
+        sSvg.appendChild(sPath);
+        shieldBtn.appendChild(sSvg);
+        if (tab.blockedCount > 0) {
+          const sc = document.createElement("span");
+          sc.textContent = String(tab.blockedCount);
+          shieldBtn.appendChild(sc);
+        }
+        shieldBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          send({ type: "open_tab_shield", id: tab.id });
+        });
+        el.appendChild(shieldBtn);
+
+        const closeBtn = document.createElement("button");
+        closeBtn.className = "htab-close";
+        closeBtn.title = isMac ? "Close Tab (⌘W)" : "Close Tab (Ctrl+W)";
+        closeBtn.setAttribute("aria-label", "Close Tab");
+        const xSvg = document.createElementNS(svgNS, "svg");
+        xSvg.setAttribute("viewBox", "0 0 12 12");
+        const xp = document.createElementNS(svgNS, "path");
+        xp.setAttribute("d", "M3 3L9 9M9 3L3 9");
+        xSvg.appendChild(xp);
+        closeBtn.appendChild(xSvg);
+        closeBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          send({ type: "close_tab", id: tab.id });
+        });
+        el.appendChild(closeBtn);
+
+        el.addEventListener("keydown", (e) => {
+          if (e.target !== el) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            send({ type: "select_tab", id: tab.id });
+          } else if (e.key === "Delete") {
+            e.preventDefault();
+            send({ type: "close_tab", id: tab.id });
+          }
+        });
+
+        el.addEventListener("auxclick", (e) => {
+          if (e.button === 1) {
+            e.preventDefault();
+            send({ type: "close_tab", id: tab.id });
+          }
+        });
+
+        el.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          const r = el.getBoundingClientRect();
+          send({
+            type: "show_tab_context_menu",
+            id: tab.id,
+            x: Math.round(e.clientX),
+            y: Math.round(r.bottom + 8)
+          });
+        });
+
+        el.addEventListener("pointerdown", (e) => {
+          if (e.button !== 0 || e.target.closest(".htab-close, .htab-shield")) return;
+          const pointerId = e.pointerId;
+          const startX = e.clientX;
+          let startedDrag = false;
+          let targetIdx = index;
+
+          function onMove(ev) {
+            if (ev.pointerId !== pointerId) return;
+            const dx = ev.clientX - startX;
+            if (!startedDrag && Math.abs(dx) > 6) {
+              startedDrag = true;
+              el.classList.add("dragging");
+              try { el.setPointerCapture(pointerId); } catch (_) {}
+            }
+            if (!startedDrag) return;
+            el.style.transform = `translate3d(${dx}px, 0, 0)`;
+            const siblings = Array.from(htabStrip.querySelectorAll(".htab"));
+            const mid = ev.clientX;
+            let best = index;
+            for (let i = 0; i < siblings.length; i++) {
+              const s = siblings[i];
+              if (s === el) continue;
+              const sr = s.getBoundingClientRect();
+              if (mid > sr.left && mid < sr.right) {
+                best = i;
+                break;
+              }
+            }
+            targetIdx = best;
+          }
+
+          function finish(cancel) {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            window.removeEventListener("pointercancel", onCancel);
+            if (!startedDrag) {
+              if (!cancel) send({ type: "select_tab", id: tab.id });
+              return;
+            }
+            el.classList.remove("dragging");
+            el.style.transform = "";
+            if (!cancel && targetIdx !== index) {
+              send({ type: "reorder_tab", id: tab.id, to_index: targetIdx });
+            }
+          }
+          function onUp() { finish(false); }
+          function onCancel() { finish(true); }
+
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", onUp);
+          window.addEventListener("pointercancel", onCancel);
+        });
+
+        return el;
+      }
+
+      function renderHorizontalTabs(tabs, groups) {
+        if (!Array.isArray(tabs)) return;
+        const groupList = Array.isArray(groups) ? groups : [];
+        const groupById = new Map(groupList.map((g) => [g.id, g]));
+        const fp = htabFingerprint(tabs, groupList);
+        if (fp === lastHtabFp) return;
+        lastHtabFp = fp;
+
+        const orderKey = `${groupList.map((g) => `${g.id}:${g.name}:${g.color}:${g.collapsed ? 1 : 0}`).join(",")}|${tabs.map((t) => `${t.id}:${t.isPinned ? 1 : 0}:${t.isNewTab ? 1 : 0}:${t.groupId || 0}:${t.favicon ? t.favicon.length : 0}:${t.blockedCount || 0}:${t.shieldActive ? 1 : 0}`).join(",")}`;
+        if (orderKey === lastHtabOrderKey) {
+          const nodes = htabStrip.querySelectorAll(".htab");
+          const visibleTabs = tabs.filter((t) => !(t.groupId && t.groupCollapsed && !t.isActive));
+          if (nodes.length === visibleTabs.length) {
+            visibleTabs.forEach((tab, idx) => {
+              const el = nodes[idx];
+              el.dataset.index = String(idx);
+              el.classList.toggle("active", Boolean(tab.isActive));
+              el.classList.toggle("loading", Boolean(tab.isLoading));
+              el.classList.toggle("pinned", Boolean(tab.isPinned));
+              el.classList.toggle("audio", Boolean(tab.isPlayingAudio));
+              el.classList.toggle("sleeping", Boolean(tab.isSleeping));
+              el.classList.toggle("split-left", tab.splitSide === "left");
+              el.classList.toggle("split-right", tab.splitSide === "right");
+              el.classList.toggle("split-visible", Boolean(tab.splitVisible));
+              el.setAttribute("aria-selected", tab.isActive ? "true" : "false");
+              el.title = tab.title || tab.hostLabel || "Tab";
+              const titleEl = el.querySelector(".htab-title");
+              if (titleEl) titleEl.textContent = tab.title || tab.hostLabel || "New Tab";
+              const splitTag = el.querySelector(".htab-split-tag");
+              if (splitTag) splitTag.textContent = tab.splitSide === "left" ? "L" : (tab.splitSide === "right" ? "R" : "");
+            });
+            return;
+          }
+        }
+        lastHtabOrderKey = orderKey;
+
+        const frag = document.createDocumentFragment();
+        const pinnedCount = tabs.filter((t) => t.isPinned).length;
+        const renderedGroups = new Set();
+
+        function makeGroupPill(g) {
+          const pill = document.createElement("button");
+          pill.type = "button";
+          pill.className = "htab-group-pill";
+          pill.style.setProperty("--grp-color", g.color || "#3B82F6");
+          pill.title = `${g.name} (Click to ${g.collapsed ? "expand" : "collapse"}, right-click to edit)`;
+          const dot = document.createElement("span");
+          dot.className = "htab-group-dot";
+          const name = document.createElement("span");
+          name.className = "htab-group-name";
+          name.textContent = g.name || "Group";
+          pill.appendChild(dot);
+          pill.appendChild(name);
+          if (g.collapsed) {
+            const cnt = document.createElement("span");
+            cnt.className = "htab-group-count";
+            cnt.textContent = String(g.tabCount || 0);
+            pill.appendChild(cnt);
+          }
+          pill.addEventListener("click", (e) => {
+            e.stopPropagation();
+            send({ type: "toggle_tab_group_collapsed", group_id: g.id });
+          });
+          pill.addEventListener("contextmenu", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const r = pill.getBoundingClientRect();
+            send({
+              type: "show_group_editor",
+              group_id: g.id,
+              x: Math.round(r.left),
+              y: 8,
+              top_offset: 0
+            });
+          });
+          return pill;
+        }
+
+        tabs.forEach((tab, idx) => {
+          if (pinnedCount > 0 && idx === pinnedCount) {
+            const sep = document.createElement("div");
+            sep.className = "htab-sep";
+            frag.appendChild(sep);
+          }
+          if (tab.groupId && groupById.has(tab.groupId)) {
+            const g = groupById.get(tab.groupId);
+            if (!renderedGroups.has(tab.groupId)) {
+              renderedGroups.add(tab.groupId);
+              frag.appendChild(makeGroupPill(g));
+            }
+            if (g.collapsed && !tab.isActive) {
+              return;
+            }
+          }
+          frag.appendChild(createHtabElement(tab, idx));
+        });
+        htabStrip.replaceChildren(frag);
+        const activeEl = htabStrip.querySelector(".htab.active");
+        if (activeEl && typeof activeEl.scrollIntoView === "function") {
+          activeEl.scrollIntoView({ block: "nearest", inline: "nearest" });
+        }
+      }
 
       addressInput.addEventListener("mousedown", () => {
         if (!isInputFocused) {
@@ -880,6 +1761,13 @@
       };
 
       window.__lumenApplyToolbar = function (state) {
+        const layout = state.tabLayout === "horizontal" ? "horizontal" : "vertical";
+        document.documentElement.setAttribute("data-layout", layout);
+        if (layout !== lastLayout) {
+          lastLayout = layout;
+          lastHtabFp = "";
+          lastHtabOrderKey = "";
+        }
         document.documentElement.setAttribute("data-theme", state.theme || "system");
         document.documentElement.setAttribute("data-private", state.isPrivate ? "true" : "false");
         document.documentElement.classList.toggle("reduce-motion", Boolean(state.reduceMotion));
@@ -987,6 +1875,10 @@
           lastProfileKey = pKey;
           brandIdle.textContent = state.profileId === "default" ? "LUMEN" : `LUMEN · ${pName.toUpperCase()}`;
           measureTransition(240);
+        }
+
+        if (layout === "horizontal") {
+          renderHorizontalTabs(state.tabs || [], state.groups || []);
         }
       };
 

@@ -677,46 +677,42 @@ impl PlatformBackend for WindowsBackend {
             let _ = unsafe { wv11.add_ContextMenuRequested(&handler, &mut token) };
         }
 
-        // 5. NewWindowRequested: popup blocking & opening clicked links as new tabs
+        // 5. NewWindowRequested: secondary safety guard working in harmony with wry's
+        //    `with_new_window_req_handler` (which owns `SetHandled` for tabs vs native popups).
+        //    Never swallow legitimate user-initiated or auth popups here.
         {
-            let new_tab_win = Arc::clone(&new_tab_cb);
+            let _ = (&new_tab_cb, &block_popups);
+            let adblock_nw = Arc::clone(&adblock);
             let handler = NewWindowRequestedEventHandler::create(Box::new(move |_sender, args| {
                 let Some(args) = args else {
                     return Ok(());
                 };
                 unsafe {
-                let mut uri_pwstr = PWSTR::null();
+                    let mut uri_pwstr = PWSTR::null();
                     args.Uri(&mut uri_pwstr)?;
                     let uri = take_pwstr(uri_pwstr);
-                    let mut is_user = BOOL::from(false);
-                    args.IsUserInitiated(&mut is_user)?;
-                    if !is_user.as_bool() && block_popups.load(Ordering::Relaxed) {
-                        let lower_uri = uri.to_ascii_lowercase();
-                        let allow_auth_popup = lower_uri.starts_with("https://accounts.google.com/")
-                            || lower_uri.starts_with("https://mail.google.com/");
-                        if !allow_auth_popup {
-                            args.SetHandled(true)?;
-                            return Ok(());
-                        }
-                    }
-                    let is_sized_popup = args.WindowFeatures().ok().is_some_and(|wf| {
-                        let mut hp = BOOL::from(false);
-                        let mut hs = BOOL::from(false);
-                        let _ = wf.HasPosition(&mut hp);
-                        let _ = wf.HasSize(&mut hs);
-                        hp.as_bool() || hs.as_bool()
-                    });
-                    if is_sized_popup {
-                        if !uri.is_empty() && is_allowed_link_scheme(&uri) {
-                            // Let user-triggered sized popups (OAuth/payments) open natively with window.opener intact.
-                            return Ok(());
-                        }
+                    let lower_uri = uri.to_ascii_lowercase();
+                    let is_blank_popup = uri.is_empty() || lower_uri == "about:blank";
+                    if !is_blank_popup && !is_allowed_link_scheme(&uri) {
                         args.SetHandled(true)?;
                         return Ok(());
                     }
-                    args.SetHandled(true)?;
-                    if !uri.is_empty() && is_allowed_link_scheme(&uri) {
-                        new_tab_win(uri);
+                    if !is_blank_popup {
+                        let dest_host = host_from_url(&uri);
+                        if adblock_nw.is_enabled_for_host(&dest_host)
+                            && matches!(
+                                adblock_nw.check_network(
+                                    &uri,
+                                    &uri,
+                                    "sub_frame",
+                                    "GET",
+                                    &dest_host,
+                                ),
+                                NetworkDecision::Block
+                            )
+                        {
+                            args.SetHandled(true)?;
+                        }
                     }
                 }
                 Ok(())

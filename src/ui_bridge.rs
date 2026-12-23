@@ -1,5 +1,5 @@
 use crate::downloads::DownloadId;
-use crate::tabs::TabId;
+use crate::tabs::{TabGroupId, TabId};
 use serde::{Deserialize, Serialize};
 
 /// Typed commands accepted exclusively from trusted Lumen UI WebViews.
@@ -77,6 +77,64 @@ pub enum UiCommand {
     SwapSplitPanes,
     CloseSplitView,
     FocusSplitPane { side: String },
+    CreateTabGroup {
+        tab_id: TabId,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        color: Option<String>,
+    },
+    AddTabToGroup {
+        tab_id: TabId,
+        group_id: TabGroupId,
+    },
+    RemoveTabFromGroup {
+        tab_id: TabId,
+    },
+    RenameTabGroup {
+        group_id: TabGroupId,
+        name: String,
+    },
+    SetTabGroupColor {
+        group_id: TabGroupId,
+        color: String,
+    },
+    ToggleTabGroupCollapsed {
+        group_id: TabGroupId,
+    },
+    UngroupTabGroup {
+        group_id: TabGroupId,
+    },
+    ShowGroupEditor {
+        group_id: TabGroupId,
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        top_offset: Option<f64>,
+    },
+    ShowWindowSnapMenu {
+        x: f64,
+        y: f64,
+    },
+    ApplyWindowSnap {
+        preset: WindowSnapPreset,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowSnapPreset {
+    Maximize,
+    LeftHalf,
+    RightHalf,
+    TopHalf,
+    BottomHalf,
+    LeftThird,
+    CenterThird,
+    RightThird,
+    Compact,
+    Standard,
+    Widescreen,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -105,6 +163,38 @@ pub struct TabSnapshot {
     pub shield_active: bool,
     pub split_side: Option<&'static str>,
     pub split_visible: bool,
+    pub group_id: Option<TabGroupId>,
+    pub group_color: Option<String>,
+    pub group_collapsed: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabGroupSnapshot {
+    pub id: TabGroupId,
+    pub name: String,
+    pub color: String,
+    pub collapsed: bool,
+    pub tab_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupEditorPayload {
+    pub group_id: TabGroupId,
+    pub name: String,
+    pub color: String,
+    pub collapsed: bool,
+    pub x: f64,
+    pub y: f64,
+    pub top_offset: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowSnapMenuPayload {
+    pub x: f64,
+    pub y: f64,
 }
 
 /// Complete toolbar UI snapshot sent from Rust to the top toolbar WebView.
@@ -133,6 +223,9 @@ pub struct ToolbarState {
     pub suggestions_open: bool,
     pub split_active: bool,
     pub split_side: Option<&'static str>,
+    pub tab_layout: &'static str,
+    pub tabs: Vec<TabSnapshot>,
+    pub groups: Vec<TabGroupSnapshot>,
 }
 
 /// Sidebar tab list & expansion state sent from Rust to the sidebar WebView.
@@ -140,6 +233,7 @@ pub struct ToolbarState {
 #[serde(rename_all = "camelCase")]
 pub struct SidebarState {
     pub tabs: Vec<TabSnapshot>,
+    pub groups: Vec<TabGroupSnapshot>,
     pub expanded: bool,
     pub is_private: bool,
     pub theme: &'static str,
@@ -168,6 +262,9 @@ pub struct ContextMenuPayload {
     pub can_reopen_closed: bool,
     pub can_split_with: bool,
     pub in_split_pair: bool,
+    pub toolbar_offset: f64,
+    pub group_id: Option<TabGroupId>,
+    pub groups: Vec<TabGroupSnapshot>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -232,6 +329,8 @@ pub struct OverlayState {
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
     pub context_menu: Option<ContextMenuPayload>,
+    pub group_editor: Option<GroupEditorPayload>,
+    pub snap_menu: Option<WindowSnapMenuPayload>,
     pub suggestions: Option<Vec<SuggestionItem>>,
     pub shield_panel: Option<ShieldPanelPayload>,
     pub find_bar: Option<FindBarPayload>,
@@ -419,6 +518,28 @@ mod tests {
             )
             .expect("close split"),
             UiCommand::CloseSplitView
+        );
+        assert_eq!(
+            parse_ui_command(
+                "lumen://localhost/__ui/overlay",
+                r##"{"type":"create_tab_group","tab_id":2,"name":"Work","color":"#3B82F6"}"##,
+            )
+            .expect("create group"),
+            UiCommand::CreateTabGroup {
+                tab_id: 2,
+                name: Some("Work".to_string()),
+                color: Some("#3B82F6".to_string()),
+            }
+        );
+        assert_eq!(
+            parse_ui_command(
+                "lumen://localhost/__ui/toolbar",
+                r#"{"type":"apply_window_snap","preset":"left_half"}"#,
+            )
+            .expect("snap preset"),
+            UiCommand::ApplyWindowSnap {
+                preset: WindowSnapPreset::LeftHalf
+            }
         );
     }
 

@@ -384,6 +384,99 @@
       box-shadow: inset 2px 0 0 var(--accent), var(--shadow-active);
     }
 
+    .group-header {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0;
+      width: 28px;
+      height: 28px;
+      margin: 5px 14px 3px;
+      padding: 0;
+      border-radius: 50%;
+      border: 1.5px solid color-mix(in srgb, var(--grp-color, #3B82F6) 62%, transparent);
+      background: color-mix(in srgb, var(--grp-color, #3B82F6) 20%, transparent);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      overflow: hidden;
+      flex-shrink: 0;
+      transition: width 220ms var(--spring), border-radius 220ms var(--spring), padding 220ms var(--spring), margin 220ms var(--spring), background-color 120ms ease, transform 130ms var(--spring);
+    }
+
+    #sidebar.expanded .group-header {
+      width: 208px;
+      height: 26px;
+      margin: 5px 8px 3px;
+      padding: 0 9px;
+      border-radius: 8px;
+      justify-content: flex-start;
+      gap: 7px;
+    }
+
+    .group-header:hover {
+      background: color-mix(in srgb, var(--grp-color, #3B82F6) 30%, transparent);
+    }
+
+    .group-header:active {
+      transform: scale(0.95);
+    }
+
+    .group-header-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--grp-color, #3B82F6);
+      flex-shrink: 0;
+    }
+
+    #sidebar:not(.expanded) .group-header-dot {
+      width: 10px;
+      height: 10px;
+    }
+
+    .group-header-name {
+      display: none;
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    #sidebar.expanded .group-header-name {
+      display: block;
+    }
+
+    .group-header-count {
+      display: none;
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+
+    #sidebar.expanded .group-header-count {
+      display: inline-block;
+    }
+
+    /* Clean vertical group accent bar (no curved inset shadow crescents) */
+    .tab-row.in-group::before {
+      content: "";
+      position: absolute;
+      left: 3px;
+      top: 9px;
+      bottom: 9px;
+      width: 2.5px;
+      border-radius: 999px;
+      background: var(--grp-color, #3B82F6);
+      pointer-events: none;
+      z-index: 4;
+    }
+
     /* Label + close button shown only when expanded */
     .tab-meta {
       position: relative;
@@ -814,6 +907,10 @@
         if (tab.splitSide === "left") row.classList.add("split-left");
         if (tab.splitSide === "right") row.classList.add("split-right");
         if (tab.splitVisible) row.classList.add("split-visible");
+        if (tab.groupId && tab.groupColor) {
+          row.classList.add("in-group");
+          row.style.setProperty("--grp-color", tab.groupColor);
+        }
 
         row.dataset.id = String(tab.id);
         row.dataset.index = String(index);
@@ -1023,8 +1120,9 @@
         return row;
       }
 
-      function tabsFingerprint(tabs) {
-        return tabs.map((t) => [
+      function tabsFingerprint(tabs, groups) {
+        const gFp = (groups || []).map((g) => `${g.id}|${g.name}|${g.color}|${g.collapsed ? 1 : 0}|${g.tabCount}`).join(";");
+        const tFp = tabs.map((t) => [
           t.id,
           t.title,
           t.isActive ? 1 : 0,
@@ -1037,8 +1135,12 @@
           t.shieldActive ? 1 : 0,
           t.splitSide || "",
           t.splitVisible ? 1 : 0,
+          t.groupId || 0,
+          t.groupColor || "",
+          t.groupCollapsed ? 1 : 0,
           t.favicon ? t.favicon.length : 0
         ].join("|")).join(";");
+        return `${gFp}##${tFp}`;
       }
 
       function syncRowInPlace(row, tab, index) {
@@ -1071,18 +1173,21 @@
         }
       }
 
-      function renderTabsWithFlip(tabs) {
-        const fp = tabsFingerprint(tabs);
+      function renderTabsWithFlip(tabs, groups) {
+        const groupList = Array.isArray(groups) ? groups : [];
+        const groupById = new Map(groupList.map((g) => [g.id, g]));
+        const fp = tabsFingerprint(tabs, groupList);
         if (fp === lastTabsFingerprint) {
           return;
         }
         lastTabsFingerprint = fp;
 
-        const orderKey = tabs.map((t) => `${t.id}:${t.isPinned ? 1 : 0}:${t.isNewTab ? 1 : 0}:${t.favicon ? t.favicon.length : 0}`).join(",");
+        const orderKey = `${groupList.map((g) => `${g.id}:${g.name}:${g.color}:${g.collapsed ? 1 : 0}`).join(",")}|${tabs.map((t) => `${t.id}:${t.isPinned ? 1 : 0}:${t.isNewTab ? 1 : 0}:${t.groupId || 0}:${t.favicon ? t.favicon.length : 0}`).join(",")}`;
+        const visibleTabs = tabs.filter((t) => !(t.groupId && t.groupCollapsed && !t.isActive));
         if (orderKey === lastOrderKey) {
           const rows = tabList.querySelectorAll(".tab-row");
-          if (rows.length === tabs.length) {
-            tabs.forEach((tab, idx) => syncRowInPlace(rows[idx], tab, idx));
+          if (rows.length === visibleTabs.length) {
+            visibleTabs.forEach((tab, idx) => syncRowInPlace(rows[idx], tab, idx));
             return;
           }
         }
@@ -1097,12 +1202,54 @@
         const nextIds = new Set(tabs.map((t) => t.id));
         const frag = document.createDocumentFragment();
         const pinnedCount = tabs.filter((t) => t.isPinned).length;
+        const renderedGroups = new Set();
 
         tabs.forEach((tab, idx) => {
           if (pinnedCount > 0 && idx === pinnedCount) {
             const div = document.createElement("div");
             div.className = "pinned-divider";
             frag.appendChild(div);
+          }
+          if (tab.groupId && groupById.has(tab.groupId)) {
+            const g = groupById.get(tab.groupId);
+            if (!renderedGroups.has(tab.groupId)) {
+              renderedGroups.add(tab.groupId);
+              const hdr = document.createElement("div");
+              hdr.className = "group-header";
+              hdr.style.setProperty("--grp-color", g.color || "#3B82F6");
+              hdr.title = `${g.name} (${g.collapsed ? "Click to expand" : "Click to collapse"} · Right-click to edit)`;
+              const dot = document.createElement("span");
+              dot.className = "group-header-dot";
+              const name = document.createElement("span");
+              name.className = "group-header-name";
+              name.textContent = g.name || "Group";
+              const count = document.createElement("span");
+              count.className = "group-header-count";
+              count.textContent = g.collapsed ? `${g.tabCount}` : "▾";
+              hdr.appendChild(dot);
+              hdr.appendChild(name);
+              hdr.appendChild(count);
+              hdr.addEventListener("click", (e) => {
+                e.stopPropagation();
+                send({ type: "toggle_tab_group_collapsed", group_id: g.id });
+              });
+              hdr.addEventListener("contextmenu", (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const hr = hdr.getBoundingClientRect();
+                send({
+                  type: "show_group_editor",
+                  group_id: g.id,
+                  x: 252,
+                  y: Math.round(hr.top + 48),
+                  top_offset: 48
+                });
+              });
+              frag.appendChild(hdr);
+            }
+            if (g.collapsed && !tab.isActive) {
+              return;
+            }
           }
           const isNew = prevTabIds.size > 0 && !prevTabIds.has(tab.id);
           frag.appendChild(createTabElement(tab, idx, isNew));
@@ -1151,7 +1298,7 @@
         document.documentElement.classList.toggle("reduce-motion", Boolean(state.reduceMotion));
         document.documentElement.classList.toggle("reduce-transparency", Boolean(state.reduceTransparency));
 
-        renderTabsWithFlip(state.tabs || []);
+        renderTabsWithFlip(state.tabs || [], state.groups || []);
 
         const activeTab = (state.tabs || []).find((t) => t.isActive);
         const adBtn = document.getElementById("btn-adblock");

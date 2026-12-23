@@ -158,6 +158,130 @@
       background: var(--separator);
     }
 
+    /* Group Editor popover */
+    #group-editor,
+    #snap-menu {
+      position: fixed;
+      top: 0;
+      left: 0;
+      padding: 10px;
+      border-radius: 13px;
+      background: var(--panel);
+      box-shadow: var(--shadow-panel);
+      backdrop-filter: blur(22px) saturate(1.25);
+      -webkit-backdrop-filter: blur(22px) saturate(1.25);
+      opacity: 0;
+      pointer-events: none;
+      transform-origin: top left;
+      transition: transform 160ms var(--spring), opacity 140ms var(--spring);
+      z-index: 40;
+    }
+    #group-editor { width: 236px; }
+    #snap-menu { width: 276px; }
+    #group-editor.open,
+    #snap-menu.open { opacity: 1; pointer-events: auto; }
+    .ge-input {
+      width: 100%;
+      height: 30px;
+      padding: 0 9px;
+      border-radius: 8px;
+      border: 1px solid var(--separator);
+      background: var(--surface-subtle);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12.5px;
+      outline: none;
+      margin-bottom: 8px;
+    }
+    .ge-input:focus { border-color: var(--accent); }
+    .ge-colors {
+      display: grid;
+      grid-template-columns: repeat(8, 1fr);
+      gap: 6px;
+      margin-bottom: 9px;
+    }
+    .ge-swatch {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      border: 2px solid transparent;
+      cursor: pointer;
+      padding: 0;
+      transition: transform 120ms var(--spring);
+    }
+    .ge-swatch:hover { transform: scale(1.16); }
+    .ge-swatch.active {
+      border-color: var(--text);
+      box-shadow: 0 0 0 1px var(--panel) inset;
+    }
+    .ge-actions {
+      display: flex;
+      gap: 6px;
+    }
+    .snap-title {
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin: 2px 2px 7px;
+    }
+    .snap-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+    .snap-card {
+      border: 1px solid var(--separator);
+      border-radius: 9px;
+      background: var(--surface-subtle);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 10px;
+      font-weight: 600;
+      padding: 6px 4px 5px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      transition: border-color 120ms ease, background-color 120ms ease, transform 120ms var(--spring);
+    }
+    .snap-card:hover {
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 14%, transparent);
+      transform: translateY(-1px);
+    }
+    .snap-card:active { transform: scale(0.95); }
+    .snap-card svg {
+      width: 48px;
+      height: 30px;
+      display: block;
+    }
+    .snap-sizes {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 5px;
+      margin-top: 7px;
+      padding-top: 7px;
+      border-top: 1px solid var(--separator);
+    }
+    .snap-size-btn {
+      height: 26px;
+      border-radius: 7px;
+      border: 1px solid var(--separator);
+      background: transparent;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 10px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .snap-size-btn:hover {
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 14%, transparent);
+    }
+
     /* Address suggestions dropdown */
     #suggestions {
       position: fixed;
@@ -1133,6 +1257,22 @@
     </div>
   </aside>
 
+  <div id="group-editor" role="dialog" aria-label="Edit tab group">
+    <input class="ge-input" id="ge-name" type="text" maxlength="28" placeholder="Group name…" spellcheck="false" />
+    <div class="ge-colors" id="ge-colors"></div>
+    <div class="ge-actions">
+      <button class="sp-btn" id="ge-toggle" type="button">Collapse</button>
+      <button class="sp-btn" id="ge-ungroup" type="button">Ungroup</button>
+      <button class="sp-btn primary" id="ge-done" type="button">Done</button>
+    </div>
+  </div>
+
+  <div id="snap-menu" role="menu" aria-label="Window layout presets">
+    <div class="snap-title">Window Layouts</div>
+    <div class="snap-grid" id="snap-grid"></div>
+    <div class="snap-sizes" id="snap-sizes"></div>
+  </div>
+
   <aside id="download-toast" role="status" aria-live="polite">
     <div class="upd-head">
       <span class="upd-title" id="dl-toast-title">Download Started</span>
@@ -1153,6 +1293,112 @@
       }
       const backdrop = document.getElementById("backdrop");
       const menuEl = document.getElementById("ctx-menu");
+      const groupEditorEl = document.getElementById("group-editor");
+      const geName = document.getElementById("ge-name");
+      const geColors = document.getElementById("ge-colors");
+      const geToggle = document.getElementById("ge-toggle");
+      const geUngroup = document.getElementById("ge-ungroup");
+      const geDone = document.getElementById("ge-done");
+      const snapMenuEl = document.getElementById("snap-menu");
+      const snapGrid = document.getElementById("snap-grid");
+      const snapSizes = document.getElementById("snap-sizes");
+      const GROUP_COLORS = ["#3B82F6", "#8B5CF6", "#EC4899", "#EF4444", "#F59E0B", "#10B981", "#06B6D4", "#64748B"];
+      let activeGroupEditorId = null;
+      let lastGroupEditorFp = "";
+      let lastSnapFp = "";
+
+      GROUP_COLORS.forEach((hex) => {
+        const sw = document.createElement("button");
+        sw.type = "button";
+        sw.className = "ge-swatch";
+        sw.style.background = hex;
+        sw.dataset.color = hex;
+        sw.title = hex;
+        sw.addEventListener("click", () => {
+          if (activeGroupEditorId == null) return;
+          send({ type: "set_tab_group_color", group_id: activeGroupEditorId, color: hex });
+        });
+        geColors.appendChild(sw);
+      });
+      geName.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && activeGroupEditorId != null) {
+          send({ type: "rename_tab_group", group_id: activeGroupEditorId, name: geName.value });
+          send({ type: "dismiss_overlay" });
+        } else if (e.key === "Escape") {
+          send({ type: "dismiss_overlay" });
+        }
+      });
+      geName.addEventListener("input", () => {
+        if (activeGroupEditorId != null) {
+          send({ type: "rename_tab_group", group_id: activeGroupEditorId, name: geName.value });
+        }
+      });
+      geToggle.addEventListener("click", () => {
+        if (activeGroupEditorId != null) {
+          send({ type: "toggle_tab_group_collapsed", group_id: activeGroupEditorId });
+        }
+      });
+      geUngroup.addEventListener("click", () => {
+        if (activeGroupEditorId != null) {
+          send({ type: "ungroup_tab_group", group_id: activeGroupEditorId });
+        }
+      });
+      geDone.addEventListener("click", () => {
+        if (activeGroupEditorId != null) {
+          send({ type: "rename_tab_group", group_id: activeGroupEditorId, name: geName.value });
+        }
+        send({ type: "dismiss_overlay" });
+      });
+
+      const SNAP_PRESETS = [
+        { id: "left_half", label: "Left Half", rect: [1, 1, 22, 28] },
+        { id: "maximize", label: "Full", rect: [1, 1, 46, 28] },
+        { id: "right_half", label: "Right Half", rect: [25, 1, 22, 28] },
+        { id: "top_half", label: "Top Half", rect: [1, 1, 46, 13] },
+        { id: "bottom_half", label: "Bottom", rect: [1, 16, 46, 13] },
+        { id: "center_third", label: "Center ⅓", rect: [16, 1, 16, 28] },
+        { id: "left_third", label: "Left ⅓", rect: [1, 1, 15, 28] },
+        { id: "right_third", label: "Right ⅓", rect: [32, 1, 15, 28] },
+      ];
+      SNAP_PRESETS.forEach((p) => {
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "snap-card";
+        const svgNS = "http://www.w3.org/2000/svg";
+        const svg = document.createElementNS(svgNS, "svg");
+        svg.setAttribute("viewBox", "0 0 48 30");
+        const bg = document.createElementNS(svgNS, "rect");
+        bg.setAttribute("x", "0.5"); bg.setAttribute("y", "0.5");
+        bg.setAttribute("width", "47"); bg.setAttribute("height", "29");
+        bg.setAttribute("rx", "4"); bg.setAttribute("fill", "none");
+        bg.setAttribute("stroke", "currentColor"); bg.setAttribute("stroke-opacity", "0.28");
+        const fg = document.createElementNS(svgNS, "rect");
+        fg.setAttribute("x", String(p.rect[0])); fg.setAttribute("y", String(p.rect[1]));
+        fg.setAttribute("width", String(p.rect[2])); fg.setAttribute("height", String(p.rect[3]));
+        fg.setAttribute("rx", "2.5"); fg.setAttribute("fill", "var(--accent)"); fg.setAttribute("fill-opacity", "0.75");
+        svg.appendChild(bg); svg.appendChild(fg);
+        const lbl = document.createElement("span");
+        lbl.textContent = p.label;
+        card.appendChild(svg); card.appendChild(lbl);
+        card.addEventListener("click", () => {
+          send({ type: "apply_window_snap", preset: p.id });
+        });
+        snapGrid.appendChild(card);
+      });
+      [
+        { id: "compact", label: "960×640" },
+        { id: "standard", label: "1280×800" },
+        { id: "widescreen", label: "1440×900" },
+      ].forEach((s) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "snap-size-btn";
+        b.textContent = s.label;
+        b.addEventListener("click", () => {
+          send({ type: "apply_window_snap", preset: s.id });
+        });
+        snapSizes.appendChild(b);
+      });
       const suggestions = document.getElementById("suggestions");
       const shieldPanel = document.getElementById("shield-panel");
       const spBlocked = document.getElementById("sp-blocked");
@@ -1355,14 +1601,16 @@
           menuEl.classList.remove("open");
           return;
         }
-        const fp = `${menu.tabId}:${menu.x}:${menu.y}:${menu.isPinned ? 1 : 0}:${menu.canReopenClosed ? 1 : 0}:${menu.canCloseOthers ? 1 : 0}:${menu.canSplitWith ? 1 : 0}:${menu.inSplitPair ? 1 : 0}`;
+        const topOffset = typeof menu.toolbarOffset === "number" ? menu.toolbarOffset : 48;
+        const gList = Array.isArray(menu.groups) ? menu.groups : [];
+        const fp = `${menu.tabId}:${menu.x}:${menu.y}:${topOffset}:${menu.isPinned ? 1 : 0}:${menu.canReopenClosed ? 1 : 0}:${menu.canCloseOthers ? 1 : 0}:${menu.canSplitWith ? 1 : 0}:${menu.inSplitPair ? 1 : 0}:${menu.groupId || 0}:${gList.map((g) => g.id + g.name).join(",")}`;
         if (fp === lastMenuFp && menuEl.classList.contains("open")) {
           return;
         }
         lastMenuFp = fp;
         menuEl.replaceChildren();
         const x = Math.max(8, Math.min(window.innerWidth - 212, menu.x));
-        const y = Math.max(6, Math.min(window.innerHeight - 250, menu.y - 48));
+        const y = Math.max(6, Math.min(window.innerHeight - 320, menu.y - topOffset));
         menuEl.style.transform = `translate3d(${x}px, ${y}px, 0) scale(1)`;
 
         addMenuItem(menu.isPinned ? "Unpin Tab" : "Pin Tab", true, { type: "toggle_pin_tab", id: menu.tabId });
@@ -1372,6 +1620,18 @@
           addMenuItem("Close Split View", true, { type: "close_split_view" });
         } else if (menu.canSplitWith) {
           addMenuItem("Open in Split View", true, { type: "split_with_tab", id: menu.tabId });
+        }
+        const gSep = document.createElement("div");
+        gSep.className = "menu-sep";
+        menuEl.appendChild(gSep);
+        addMenuItem("Add Tab to New Group…", true, { type: "create_tab_group", tab_id: menu.tabId });
+        gList.slice(0, 4).forEach((g) => {
+          if (g.id !== menu.groupId) {
+            addMenuItem(`Move to “${g.name}”`, true, { type: "add_tab_to_group", tab_id: menu.tabId, group_id: g.id });
+          }
+        });
+        if (menu.groupId) {
+          addMenuItem("Remove from Group", true, { type: "remove_tab_from_group", tab_id: menu.tabId });
         }
         addMenuItem("Reopen Closed Tab", menu.canReopenClosed, { type: "reopen_closed_tab" });
 
@@ -2033,6 +2293,50 @@
         }
       }
 
+      function renderGroupEditor(ed) {
+        if (!ed) {
+          activeGroupEditorId = null;
+          lastGroupEditorFp = "";
+          groupEditorEl.classList.remove("open");
+          return;
+        }
+        activeGroupEditorId = ed.groupId;
+        const fp = `${ed.groupId}:${ed.name}:${ed.color}:${ed.collapsed ? 1 : 0}:${ed.x}:${ed.y}`;
+        const wasOpen = groupEditorEl.classList.contains("open");
+        const x = Math.max(8, Math.min(window.innerWidth - 248, ed.x));
+        const y = Math.max(8, Math.min(window.innerHeight - 150, ed.y - (ed.topOffset || 0)));
+        groupEditorEl.style.transform = `translate3d(${x}px, ${y}px, 0) scale(1)`;
+        if (document.activeElement !== geName && geName.value !== ed.name) {
+          geName.value = ed.name || "Group";
+        }
+        geToggle.textContent = ed.collapsed ? "Expand" : "Collapse";
+        geColors.querySelectorAll(".ge-swatch").forEach((sw) => {
+          sw.classList.toggle("active", (sw.dataset.color || "").toUpperCase() === (ed.color || "").toUpperCase());
+        });
+        if (fp !== lastGroupEditorFp || !wasOpen) {
+          lastGroupEditorFp = fp;
+          groupEditorEl.classList.add("open");
+          if (!wasOpen) {
+            requestAnimationFrame(() => { geName.focus(); geName.select(); });
+          }
+        }
+      }
+
+      function renderSnapMenu(snap) {
+        if (!snap) {
+          lastSnapFp = "";
+          snapMenuEl.classList.remove("open");
+          return;
+        }
+        const fp = `${snap.x}:${snap.y}`;
+        if (fp === lastSnapFp && snapMenuEl.classList.contains("open")) return;
+        lastSnapFp = fp;
+        const x = Math.max(8, Math.min(window.innerWidth - 288, snap.x));
+        const y = Math.max(8, Math.min(window.innerHeight - 230, 8));
+        snapMenuEl.style.transform = `translate3d(${x}px, ${y}px, 0) scale(1)`;
+        snapMenuEl.classList.add("open");
+      }
+
       window.__lumenApplyOverlay = function (state) {
         document.documentElement.setAttribute("data-theme", state.theme);
         document.documentElement.setAttribute("data-private", state.isPrivate ? "true" : "false");
@@ -2041,6 +2345,8 @@
 
         const hasModal =
           Boolean(state.contextMenu) ||
+          Boolean(state.groupEditor) ||
+          Boolean(state.snapMenu) ||
           Boolean(state.shieldPanel) ||
           Boolean(state.permissionPrompt) ||
           Boolean(state.profileWheel) ||
@@ -2048,6 +2354,8 @@
         backdrop.classList.toggle("active", hasModal);
 
         renderContextMenu(state.contextMenu);
+        renderGroupEditor(state.groupEditor);
+        renderSnapMenu(state.snapMenu);
         renderSuggestions(state.suggestions);
         renderShieldPanel(state.shieldPanel);
         renderFindBar(state.findBar);

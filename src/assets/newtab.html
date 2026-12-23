@@ -92,6 +92,11 @@
       letter-spacing: -0.02em;
     }
 
+    .search-wrap {
+      position: relative;
+      text-align: left;
+    }
+
     .search-box {
       display: flex;
       align-items: center;
@@ -102,6 +107,83 @@
       background: var(--surface);
       box-shadow: var(--shadow);
       transition: box-shadow 180ms var(--spring), transform 180ms var(--spring);
+    }
+
+    .nt-suggestions {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: calc(100% + 8px);
+      padding: 6px;
+      border-radius: 12px;
+      background: var(--surface);
+      box-shadow: var(--shadow), 0 12px 32px rgba(0, 0, 0, 0.22);
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+      max-height: 290px;
+      overflow-y: auto;
+      z-index: 20;
+    }
+
+    .nt-suggestions.open {
+      display: flex;
+    }
+
+    .nt-sug-row {
+      width: 100%;
+      padding: 8px 10px;
+      border: none;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--text);
+      font-family: inherit;
+      text-align: left;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      cursor: pointer;
+      transition: background-color 100ms ease;
+    }
+
+    .nt-sug-row:hover,
+    .nt-sug-row.selected {
+      background: var(--subtle);
+    }
+
+    .nt-sug-kind {
+      flex-shrink: 0;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--subtle);
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .nt-sug-text {
+      min-width: 0;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .nt-sug-title {
+      font-size: 13px;
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .nt-sug-sub {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .search-box:focus-within {
@@ -151,20 +233,26 @@
       <img src="/icon.png" alt="Lumen" />
     </div>
     <h1>Lumen</h1>
-    <form class="search-box" id="nt-form" role="search" autocomplete="off">
-      <svg viewBox="0 0 16 16" aria-hidden="true">
-        <circle cx="7" cy="7" r="4.25"/>
-        <path d="M10.2 10.2L13.25 13.25"/>
-      </svg>
-      <input
-        id="nt-input"
-        type="text"
-        spellcheck="false"
-        placeholder="Search or enter URL"
-        aria-label="Search or enter URL"
-        autofocus
-      />
-    </form>
+    <div class="search-wrap">
+      <form class="search-box" id="nt-form" role="search" autocomplete="off">
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.25"/>
+          <path d="M10.2 10.2L13.25 13.25"/>
+        </svg>
+        <input
+          id="nt-input"
+          type="text"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded="false"
+          spellcheck="false"
+          placeholder="Search or enter URL"
+          aria-label="Search or enter URL"
+          autofocus
+        />
+      </form>
+      <div class="nt-suggestions" id="nt-suggestions" role="listbox"></div>
+    </div>
     <p class="hint">Ctrl+L address bar · Ctrl+Shift+N private window</p>
   </main>
 
@@ -176,8 +264,109 @@
       }
       const form = document.getElementById("nt-form");
       const input = document.getElementById("nt-input");
+      const sugBox = document.getElementById("nt-suggestions");
+      let sugItems = [];
+      let sugIdx = -1;
+      let sugTimer = null;
+      let sugSeq = 0;
       let searchTemplate = "https://duckduckgo.com/?q=";
       let dataLoaded = false;
+
+      function hideSuggestions() {
+        sugItems = [];
+        sugIdx = -1;
+        sugBox.replaceChildren();
+        sugBox.classList.remove("open");
+        input.setAttribute("aria-expanded", "false");
+      }
+
+      function highlightSuggestion() {
+        sugBox.querySelectorAll(".nt-sug-row").forEach((el, i) => {
+          el.classList.toggle("selected", i === sugIdx);
+        });
+      }
+
+      function renderSuggestions(items) {
+        if (!Array.isArray(items) || items.length === 0) {
+          hideSuggestions();
+          return;
+        }
+        sugItems = items;
+        sugIdx = -1;
+        sugBox.replaceChildren();
+        items.forEach((item) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "nt-sug-row";
+          btn.setAttribute("role", "option");
+          const kind = document.createElement("span");
+          kind.className = "nt-sug-kind";
+          kind.textContent = item.kind || "Search";
+          const txt = document.createElement("div");
+          txt.className = "nt-sug-text";
+          const title = document.createElement("div");
+          title.className = "nt-sug-title";
+          title.textContent = item.title || item.target || "";
+          const sub = document.createElement("div");
+          sub.className = "nt-sug-sub";
+          sub.textContent = item.subtitle || item.target || "";
+          txt.appendChild(title);
+          txt.appendChild(sub);
+          btn.appendChild(kind);
+          btn.appendChild(txt);
+          btn.addEventListener("mousedown", (e) => {
+            e.preventDefault();
+            if (item.target) {
+              window.location.href = item.target;
+            }
+          });
+          sugBox.appendChild(btn);
+        });
+        sugBox.classList.add("open");
+        input.setAttribute("aria-expanded", "true");
+      }
+
+      async function querySuggestions(q) {
+        const trimmed = q.trim();
+        if (!trimmed) {
+          hideSuggestions();
+          return;
+        }
+        const seq = ++sugSeq;
+        try {
+          const res = await fetch("/api/suggestions?q=" + encodeURIComponent(trimmed));
+          if (!res.ok || seq !== sugSeq) return;
+          const rows = await res.json();
+          if (seq !== sugSeq) return;
+          renderSuggestions(rows);
+        } catch (_) {
+          if (seq === sugSeq) hideSuggestions();
+        }
+      }
+
+      input.addEventListener("input", () => {
+        clearTimeout(sugTimer);
+        sugTimer = setTimeout(() => querySuggestions(input.value), 90);
+      });
+
+      input.addEventListener("keydown", (e) => {
+        if (!sugBox.classList.contains("open") || sugItems.length === 0) return;
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          sugIdx = (sugIdx + 1) % sugItems.length;
+          highlightSuggestion();
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          sugIdx = sugIdx <= 0 ? sugItems.length - 1 : sugIdx - 1;
+          highlightSuggestion();
+        } else if (e.key === "Escape") {
+          hideSuggestions();
+        }
+      });
+
+      input.addEventListener("blur", () => {
+        setTimeout(hideSuggestions, 120);
+      });
 
       function mapInternal(low) {
         if (low === "lumen://settings" || low === "lumen://localhost/settings") return "/settings";
@@ -220,6 +409,10 @@
 
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
+        if (sugIdx >= 0 && sugItems[sugIdx] && sugItems[sugIdx].target) {
+          window.location.href = sugItems[sugIdx].target;
+          return;
+        }
         if (!dataLoaded) {
           await Promise.race([dataPromise, new Promise((r) => setTimeout(r, 350))]);
         }

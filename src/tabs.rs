@@ -3,6 +3,39 @@ use std::time::{Duration, Instant};
 use wry::WebView;
 
 pub type TabId = u64;
+pub type TabGroupId = u64;
+
+pub const GROUP_COLOR_PALETTE: &[&str] = &[
+    "#3B82F6", // Blue
+    "#8B5CF6", // Purple
+    "#EC4899", // Pink
+    "#EF4444", // Red
+    "#F59E0B", // Amber
+    "#10B981", // Green
+    "#06B6D4", // Cyan
+    "#64748B", // Slate
+];
+
+pub fn sanitize_group_color(color: &str) -> String {
+    let trimmed = color.trim();
+    if trimmed.len() == 7
+        && trimmed.starts_with('#')
+        && trimmed[1..].bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        trimmed.to_ascii_uppercase()
+    } else {
+        GROUP_COLOR_PALETTE[0].to_string()
+    }
+}
+
+/// Visual collapsible group of related tabs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabGroup {
+    pub id: TabGroupId,
+    pub name: String,
+    pub color: String,
+    pub collapsed: bool,
+}
 
 /// Saved state of a recently closed tab for Ctrl+Shift+T restoration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +68,7 @@ pub struct Tab {
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub is_pinned: bool,
+    pub group_id: Option<TabGroupId>,
     pub is_playing_audio: bool,
     pub is_sleeping: bool,
     pub blocked_count: u64,
@@ -65,6 +99,7 @@ impl Tab {
             can_go_back: false,
             can_go_forward: false,
             is_pinned: false,
+            group_id: None,
             is_playing_audio: false,
             is_sleeping: false,
             blocked_count: 0,
@@ -100,6 +135,8 @@ pub struct TabManager {
     next_id: TabId,
     closed_stack: Vec<ClosedTab>,
     split_pair: Option<(TabId, TabId)>,
+    groups: Vec<TabGroup>,
+    next_group_id: TabGroupId,
 }
 
 impl TabManager {
@@ -112,6 +149,8 @@ impl TabManager {
             next_id: 2,
             closed_stack: Vec::new(),
             split_pair: None,
+            groups: Vec::new(),
+            next_group_id: 1,
         }
     }
 
@@ -148,6 +187,137 @@ impl TabManager {
 
     pub fn can_reopen_closed(&self) -> bool {
         !self.closed_stack.is_empty()
+    }
+
+    pub fn groups(&self) -> &[TabGroup] {
+        &self.groups
+    }
+
+    pub fn group(&self, id: TabGroupId) -> Option<&TabGroup> {
+        self.groups.iter().find(|g| g.id == id)
+    }
+
+    pub fn create_group_for_tab(
+        &mut self,
+        tab_id: TabId,
+        name: Option<String>,
+        color: Option<String>,
+    ) -> Option<TabGroupId> {
+        if !self.tabs.iter().any(|t| t.id == tab_id) {
+            return None;
+        }
+        let id = self.next_group_id;
+        self.next_group_id += 1;
+        let default_color = GROUP_COLOR_PALETTE[(id as usize - 1) % GROUP_COLOR_PALETTE.len()];
+        let safe_color = color
+            .as_deref()
+            .map(sanitize_group_color)
+            .unwrap_or_else(|| default_color.to_string());
+        let clean_name = name
+            .map(|s| s.trim().chars().take(28).collect::<String>())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Group".to_string());
+        self.groups.push(TabGroup {
+            id,
+            name: clean_name,
+            color: safe_color,
+            collapsed: false,
+        });
+        if let Some(tab) = self.tab_mut(tab_id) {
+            tab.group_id = Some(id);
+        }
+        self.prune_empty_groups();
+        Some(id)
+    }
+
+    pub fn add_tab_to_group(&mut self, tab_id: TabId, group_id: TabGroupId) -> bool {
+        if !self.groups.iter().any(|g| g.id == group_id) {
+            return false;
+        }
+        let Some(from_idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return false;
+        };
+        let is_pinned = self.tabs[from_idx].is_pinned;
+        self.tabs[from_idx].group_id = Some(group_id);
+        if !is_pinned {
+            let last_member = self
+                .tabs
+                .iter()
+                .enumerate()
+                .filter(|(i, t)| *i != from_idx && t.group_id == Some(group_id) && !t.is_pinned)
+                .map(|(i, _)| i)
+                .last();
+            if let Some(last_idx) = last_member {
+                let tab = self.tabs.remove(from_idx);
+                let target = if from_idx < last_idx {
+                    last_idx
+                } else {
+                    last_idx + 1
+                };
+                self.tabs.insert(target.min(self.tabs.len()), tab);
+            }
+        }
+        self.prune_empty_groups();
+        true
+    }
+
+    pub fn remove_tab_from_group(&mut self, tab_id: TabId) -> bool {
+        let Some(tab) = self.tab_mut(tab_id) else {
+            return false;
+        };
+        if tab.group_id.take().is_none() {
+            return false;
+        }
+        self.prune_empty_groups();
+        true
+    }
+
+    pub fn rename_group(&mut self, group_id: TabGroupId, name: &str) -> bool {
+        let Some(group) = self.groups.iter_mut().find(|g| g.id == group_id) else {
+            return false;
+        };
+        let clean: String = name.trim().chars().take(28).collect();
+        group.name = if clean.is_empty() {
+            "Group".to_string()
+        } else {
+            clean
+        };
+        true
+    }
+
+    pub fn set_group_color(&mut self, group_id: TabGroupId, color: &str) -> bool {
+        let Some(group) = self.groups.iter_mut().find(|g| g.id == group_id) else {
+            return false;
+        };
+        group.color = sanitize_group_color(color);
+        true
+    }
+
+    pub fn toggle_group_collapsed(&mut self, group_id: TabGroupId) -> bool {
+        let Some(group) = self.groups.iter_mut().find(|g| g.id == group_id) else {
+            return false;
+        };
+        group.collapsed = !group.collapsed;
+        true
+    }
+
+    pub fn ungroup_all(&mut self, group_id: TabGroupId) -> bool {
+        let before = self.groups.len();
+        self.groups.retain(|g| g.id != group_id);
+        if self.groups.len() == before {
+            return false;
+        }
+        for tab in &mut self.tabs {
+            if tab.group_id == Some(group_id) {
+                tab.group_id = None;
+            }
+        }
+        true
+    }
+
+    fn prune_empty_groups(&mut self) {
+        self.groups
+            .retain(|g| self.tabs.iter().any(|t| t.group_id == Some(g.id)));
     }
 
     pub fn split_pair(&self) -> Option<(TabId, TabId)> {
@@ -332,6 +502,7 @@ impl TabManager {
             self.tabs[0] = Tab::new(fresh_id, INTERNAL_NEWTAB_URL.to_string());
             self.active_id = fresh_id;
             self.split_pair = None;
+            self.prune_empty_groups();
             return Some((
                 CloseResult::ReplacedWithNewTab { tab_id: fresh_id },
                 Some(dropped_holder),
@@ -344,6 +515,7 @@ impl TabManager {
         if self.split_pair.is_some_and(|(l, r)| l == id || r == id) {
             self.split_pair = None;
         }
+        self.prune_empty_groups();
 
         if prev_active == id {
             let new_idx = idx.min(self.tabs.len() - 1);
@@ -387,6 +559,7 @@ impl TabManager {
         {
             self.split_pair = None;
         }
+        self.prune_empty_groups();
         removed
     }
 
@@ -485,6 +658,7 @@ impl TabManager {
         self.active_id = active_id.or(first_id).unwrap_or(1);
         self.closed_stack.clear();
         self.split_pair = None;
+        self.groups.clear();
     }
 
     pub fn sleep_candidates(&self, now: Instant, timeout: Duration) -> Vec<TabId> {
@@ -624,5 +798,44 @@ mod tests {
         assert_eq!(stay, third);
         assert_eq!(partner, None);
         assert_eq!(mgr.split_pair(), None);
+    }
+
+    #[test]
+    fn tab_groups_create_rename_color_collapse_and_cleanup() {
+        let mut mgr = TabManager::new("https://a.dev".to_string());
+        let a = mgr.active_id();
+        let b = mgr.new_tab("https://b.dev".to_string(), false);
+        let c = mgr.new_tab("https://c.dev".to_string(), false);
+
+        let gid = mgr
+            .create_group_for_tab(a, Some("Work".to_string()), Some("#ec4899".to_string()))
+            .expect("group created");
+        assert_eq!(mgr.group(gid).unwrap().name, "Work");
+        assert_eq!(mgr.group(gid).unwrap().color, "#EC4899");
+        assert!(!mgr.group(gid).unwrap().collapsed);
+
+        assert!(mgr.add_tab_to_group(c, gid));
+        assert_eq!(mgr.tab(c).unwrap().group_id, Some(gid));
+        // Tab c should be moved next to tab a (before ungrouped b).
+        assert_eq!(
+            mgr.tabs().iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![a, c, b]
+        );
+
+        assert!(mgr.rename_group(gid, "Research"));
+        assert_eq!(mgr.group(gid).unwrap().name, "Research");
+        assert!(mgr.set_group_color(gid, "invalid"));
+        assert_eq!(mgr.group(gid).unwrap().color, GROUP_COLOR_PALETTE[0]);
+        assert!(mgr.set_group_color(gid, "#10b981"));
+        assert_eq!(mgr.group(gid).unwrap().color, "#10B981");
+
+        assert!(mgr.toggle_group_collapsed(gid));
+        assert!(mgr.group(gid).unwrap().collapsed);
+
+        // Removing one tab keeps the group alive; closing the last member prunes it.
+        assert!(mgr.remove_tab_from_group(a));
+        assert!(mgr.group(gid).is_some());
+        let _ = mgr.close_tab(c);
+        assert!(mgr.group(gid).is_none());
     }
 }

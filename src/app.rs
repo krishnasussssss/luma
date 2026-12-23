@@ -9,13 +9,14 @@ use crate::platform::{
     open_path_in_os,
 };
 use crate::profiles::{BrowserProfile, ProfileManager, cleanup_deleted_profile_disk};
-use crate::storage::{BrowserSettings, SavedSessionTab, StorageService, ThemePreference};
-use crate::tabs::{CloseResult, Tab, TabId, TabManager};
+use crate::storage::{BrowserSettings, SavedSessionTab, StorageService, TabLayout, ThemePreference};
+use crate::tabs::{CloseResult, Tab, TabGroupId, TabId, TabManager};
 use crate::ui_bridge::{
-    ContextMenuPayload, DownloadToastPayload, FindBarPayload, FrameStatsPayload, OverlayState,
-    PermissionPromptPayload, ProfileCardPayload, ProfileTransitionPayload, ProfileWheelPayload,
-    ShieldListInfo, ShieldPanelPayload, SidebarState, SuggestionItem, TabSnapshot, ToolbarState,
-    UiCommand, UpdateBannerPayload, WindowAction, parse_ui_command,
+    ContextMenuPayload, DownloadToastPayload, FindBarPayload, FrameStatsPayload,
+    GroupEditorPayload, OverlayState, PermissionPromptPayload, ProfileCardPayload,
+    ProfileTransitionPayload, ProfileWheelPayload, ShieldListInfo, ShieldPanelPayload,
+    SidebarState, SuggestionItem, TabGroupSnapshot, TabSnapshot, ToolbarState, UiCommand,
+    UpdateBannerPayload, WindowAction, WindowSnapMenuPayload, WindowSnapPreset, parse_ui_command,
 };
 use crate::url_util::{
     INTERNAL_BOOKMARKS_URL, INTERNAL_DOWNLOADS_URL, INTERNAL_EXTENSIONS_URL, INTERNAL_HISTORY_URL,
@@ -81,8 +82,29 @@ const LOW_RESOURCE_BROWSER_ARGS: &str = "\
 --no-pings";
 
 const TOOLBAR_HEIGHT_LOGICAL: f64 = 48.0;
+const TOOLBAR_HORIZONTAL_HEIGHT_LOGICAL: f64 = 86.0;
 const SIDEBAR_COLLAPSED_LOGICAL: f64 = 56.0;
 const SIDEBAR_EXPANDED_LOGICAL: f64 = 244.0;
+
+fn is_horizontal_tabs(settings: &BrowserSettings) -> bool {
+    settings.tab_layout == TabLayout::Horizontal
+}
+
+fn toolbar_height_logical(is_horizontal: bool) -> f64 {
+    if is_horizontal {
+        TOOLBAR_HORIZONTAL_HEIGHT_LOGICAL
+    } else {
+        TOOLBAR_HEIGHT_LOGICAL
+    }
+}
+
+fn rail_width_logical(is_horizontal: bool) -> f64 {
+    if is_horizontal {
+        0.0
+    } else {
+        SIDEBAR_COLLAPSED_LOGICAL
+    }
+}
 
 const PROBE_DIRTY_AND_SCROLL_JS: &str = r#"(function(){
   var dirty = false;
@@ -278,6 +300,8 @@ struct CosmeticProbe {
 struct AppUiState {
     sidebar_hovered: bool,
     context_menu: Option<ContextMenuPayload>,
+    group_editor: Option<GroupEditorPayload>,
+    snap_menu: Option<WindowSnapMenuPayload>,
     suggestions: Option<Vec<SuggestionItem>>,
     selected_sug_idx: Option<usize>,
     shield_panel_open: bool,
@@ -297,6 +321,7 @@ struct AppUiState {
     address_bar_focused: bool,
     transition_seq: u64,
     is_fullscreen: bool,
+    horizontal_tabs: bool,
     frame_hud_visible: bool,
     frame_samples: VecDeque<f64>,
     online_sug_seq: u64,
@@ -318,6 +343,8 @@ impl AppUiState {
         Self {
             sidebar_hovered: false,
             context_menu: None,
+            group_editor: None,
+            snap_menu: None,
             suggestions: None,
             selected_sug_idx: None,
             shield_panel_open: false,
@@ -335,6 +362,7 @@ impl AppUiState {
             address_bar_focused: false,
             transition_seq: 0,
             is_fullscreen: false,
+            horizontal_tabs: false,
             frame_hud_visible: false,
             frame_samples: VecDeque::with_capacity(240),
             online_sug_seq: 0,
@@ -354,7 +382,11 @@ impl AppUiState {
 
     fn is_sidebar_expanded(&self, tabs: &TabManager) -> bool {
         !self.is_fullscreen
-            && (self.sidebar_hovered || tabs.active_tab().is_new_tab() || self.context_menu.is_some())
+            && !self.horizontal_tabs
+            && (self.sidebar_hovered
+                || tabs.active_tab().is_new_tab()
+                || self.context_menu.is_some()
+                || self.group_editor.is_some())
     }
 
     fn push_samples(&mut self, samples: Vec<f64>) {
@@ -415,6 +447,8 @@ impl AppUiState {
 
     fn has_modal_overlay(&self) -> bool {
         self.context_menu.is_some()
+            || self.group_editor.is_some()
+            || self.snap_menu.is_some()
             || self.shield_panel_open
             || !self.permission_queue.is_empty()
             || self.profile_wheel_open
@@ -591,7 +625,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let mut ui_state = AppUiState::new();
+    ui_state.horizontal_tabs = is_horizontal_tabs(&env.settings);
     ui_state.target_fps = f64::from(platform.display_refresh_hz(&window).max(30));
+    let initial_horizontal = ui_state.horizontal_tabs;
     let initial_expanded = ui_state.is_sidebar_expanded(&tabs);
 
     let toolbar_wv = build_ui_webview(
@@ -599,7 +635,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         &mut web_context,
         "/__ui/toolbar",
         TOOLBAR_HTML,
-        toolbar_rect(&window),
+        toolbar_rect(&window, initial_horizontal),
         &proxy,
         platform.as_ref(),
     )?;
@@ -611,7 +647,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         &mut web_context,
         active_id,
         &initial_url,
-        page_rect(&window, false),
+        page_rect(&window, false, initial_horizontal),
         current_theme,
         &env,
         platform.as_ref(),
@@ -628,13 +664,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         &proxy,
         platform.as_ref(),
     )?;
+    if initial_horizontal {
+        let _ = sidebar_wv.set_visible(false);
+    }
 
     let overlay_wv = build_ui_webview(
         &window,
         &mut web_context,
         "/__ui/overlay",
         OVERLAY_HTML,
-        overlay_modal_rect(&window),
+        overlay_modal_rect(&window, initial_horizontal),
         &proxy,
         platform.as_ref(),
     )?;
@@ -1317,7 +1356,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         } else {
                             window.set_fullscreen(None);
                             let _ = toolbar_wv.set_visible(true);
-                            let _ = sidebar_wv.set_visible(true);
+                            let _ = sidebar_wv.set_visible(!ui_state.horizontal_tabs);
                         }
                         sync_all_bounds(
                             &window,
@@ -1535,7 +1574,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         } else if let Some(wv) = tabs.active_tab().webview.as_ref() {
                             platform.bring_to_front(wv);
                         }
-                        if !ui_state.is_fullscreen {
+                        if !ui_state.is_fullscreen && !ui_state.horizontal_tabs {
                             platform.bring_to_front(&sidebar_wv);
                         }
                         if ui_state.needs_overlay_visible() {
@@ -1639,6 +1678,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 AppEvent::SettingsUpdated(new_settings) => {
                     env.block_popups
                         .store(new_settings.block_popups, Ordering::Relaxed);
+                    ui_state.horizontal_tabs = is_horizontal_tabs(&new_settings);
+                    if ui_state.horizontal_tabs {
+                        ui_state.sidebar_hovered = false;
+                    }
                     env.settings = new_settings;
                     current_theme = resolve_effective_theme(os_theme, &env.settings.theme, env.is_effective_private());
                     let acc = resolve_accessibility(platform.as_ref(), &env.settings);
@@ -2357,6 +2400,10 @@ fn handle_ui_command(
             }
         }
         UiCommand::SidebarHover { expanded } => {
+            if ui_state.horizontal_tabs {
+                ui_state.sidebar_hovered = false;
+                return;
+            }
             ui_state.sidebar_hovered = expanded;
             if ui_state.is_sidebar_expanded(tabs) {
                 let _ = sidebar_wv.set_bounds(sidebar_rect(window, true));
@@ -2392,7 +2439,9 @@ fn handle_ui_command(
                 let can_close_others = tabs.tabs().iter().any(|t| t.id != id && !t.is_pinned);
                 ui_state.suggestions = None;
                 ui_state.shield_panel_open = false;
-                    ui_state.profile_wheel_open = false;
+                ui_state.profile_wheel_open = false;
+                ui_state.group_editor = None;
+                ui_state.snap_menu = None;
                 set_background_blur(tabs, sidebar_wv, false);
                 ui_state.context_menu = Some(ContextMenuPayload {
                     tab_id: id,
@@ -2403,6 +2452,9 @@ fn handle_ui_command(
                     can_reopen_closed: tabs.can_reopen_closed(),
                     can_split_with: id != tabs.active_id(),
                     in_split_pair: tabs.split_side(id).is_some(),
+                    toolbar_offset: toolbar_height_logical(ui_state.horizontal_tabs),
+                    group_id: tab.group_id,
+                    groups: build_group_snapshots(tabs),
                 });
                 sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
                 push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
@@ -2946,9 +2998,237 @@ fn handle_ui_command(
                 }
             }
         }
+        UiCommand::CreateTabGroup {
+            tab_id,
+            name,
+            color,
+        } => {
+            let anchor = ui_state.context_menu.as_ref().map(|m| (m.x, m.y));
+            if let Some(group_id) = tabs.create_group_for_tab(tab_id, name, color) {
+                ui_state.context_menu = None;
+                ui_state.snap_menu = None;
+                if let Some(g) = tabs.group(group_id) {
+                    let (ed_x, ed_y, ed_top) = if ui_state.horizontal_tabs {
+                        let x = anchor.map(|(mx, _)| mx.max(8.0)).unwrap_or(100.0);
+                        (x, 8.0, 0.0)
+                    } else {
+                        let y = anchor.map(|(_, my)| my.max(56.0)).unwrap_or(96.0);
+                        (SIDEBAR_EXPANDED_LOGICAL + 8.0, y, TOOLBAR_HEIGHT_LOGICAL)
+                    };
+                    ui_state.group_editor = Some(GroupEditorPayload {
+                        group_id,
+                        name: g.name.clone(),
+                        color: g.color.clone(),
+                        collapsed: g.collapsed,
+                        x: ed_x,
+                        y: ed_y,
+                        top_offset: ed_top,
+                    });
+                }
+                if !ui_state.horizontal_tabs && ui_state.is_sidebar_expanded(tabs) {
+                    let _ = sidebar_wv.set_bounds(sidebar_rect(window, true));
+                }
+                sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+                push_all_ui(
+                    tabs,
+                    ui_state,
+                    env,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
+                    current_theme,
+                    platform,
+                );
+            }
+        }
+        UiCommand::AddTabToGroup { tab_id, group_id } => {
+            if tabs.add_tab_to_group(tab_id, group_id) {
+                push_all_ui(
+                    tabs,
+                    ui_state,
+                    env,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
+                    current_theme,
+                    platform,
+                );
+            }
+        }
+        UiCommand::RemoveTabFromGroup { tab_id } => {
+            if tabs.remove_tab_from_group(tab_id) {
+                push_all_ui(
+                    tabs,
+                    ui_state,
+                    env,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
+                    current_theme,
+                    platform,
+                );
+            }
+        }
+        UiCommand::RenameTabGroup { group_id, name } => {
+            if tabs.rename_group(group_id, &name) {
+                if let Some(ed) = ui_state.group_editor.as_mut()
+                    && ed.group_id == group_id
+                    && let Some(g) = tabs.group(group_id)
+                {
+                    ed.name = g.name.clone();
+                }
+                push_all_ui(
+                    tabs,
+                    ui_state,
+                    env,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
+                    current_theme,
+                    platform,
+                );
+            }
+        }
+        UiCommand::SetTabGroupColor { group_id, color } => {
+            if tabs.set_group_color(group_id, &color) {
+                if let Some(ed) = ui_state.group_editor.as_mut()
+                    && ed.group_id == group_id
+                    && let Some(g) = tabs.group(group_id)
+                {
+                    ed.color = g.color.clone();
+                }
+                push_all_ui(
+                    tabs,
+                    ui_state,
+                    env,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
+                    current_theme,
+                    platform,
+                );
+            }
+        }
+        UiCommand::ToggleTabGroupCollapsed { group_id } => {
+            if tabs.toggle_group_collapsed(group_id) {
+                if let Some(ed) = ui_state.group_editor.as_mut()
+                    && ed.group_id == group_id
+                    && let Some(g) = tabs.group(group_id)
+                {
+                    ed.collapsed = g.collapsed;
+                }
+                push_all_ui(
+                    tabs,
+                    ui_state,
+                    env,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
+                    current_theme,
+                    platform,
+                );
+            }
+        }
+        UiCommand::UngroupTabGroup { group_id } => {
+            if tabs.ungroup_all(group_id) {
+                if ui_state
+                    .group_editor
+                    .as_ref()
+                    .is_some_and(|e| e.group_id == group_id)
+                {
+                    ui_state.group_editor = None;
+                }
+                sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+                push_all_ui(
+                    tabs,
+                    ui_state,
+                    env,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
+                    current_theme,
+                    platform,
+                );
+            }
+        }
+        UiCommand::ShowGroupEditor {
+            group_id,
+            x,
+            y,
+            top_offset,
+        } => {
+            if let Some(g) = tabs.group(group_id) {
+                ui_state.context_menu = None;
+                ui_state.snap_menu = None;
+                ui_state.suggestions = None;
+                ui_state.shield_panel_open = false;
+                ui_state.profile_wheel_open = false;
+                set_background_blur(tabs, sidebar_wv, false);
+                let (ed_x, ed_y, ed_top) = if ui_state.horizontal_tabs {
+                    (x.max(8.0), 8.0, 0.0)
+                } else {
+                    (
+                        SIDEBAR_EXPANDED_LOGICAL + 8.0,
+                        y.max(TOOLBAR_HEIGHT_LOGICAL + 8.0),
+                        top_offset.unwrap_or(TOOLBAR_HEIGHT_LOGICAL),
+                    )
+                };
+                ui_state.group_editor = Some(GroupEditorPayload {
+                    group_id,
+                    name: g.name.clone(),
+                    color: g.color.clone(),
+                    collapsed: g.collapsed,
+                    x: ed_x,
+                    y: ed_y,
+                    top_offset: ed_top,
+                });
+                if !ui_state.horizontal_tabs && ui_state.is_sidebar_expanded(tabs) {
+                    let _ = sidebar_wv.set_bounds(sidebar_rect(window, true));
+                }
+                sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+                push_all_ui(
+                    tabs,
+                    ui_state,
+                    env,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
+                    current_theme,
+                    platform,
+                );
+            }
+        }
+        UiCommand::ShowWindowSnapMenu { x, y } => {
+            ui_state.context_menu = None;
+            ui_state.group_editor = None;
+            ui_state.suggestions = None;
+            ui_state.shield_panel_open = false;
+            ui_state.profile_wheel_open = false;
+            set_background_blur(tabs, sidebar_wv, false);
+            ui_state.snap_menu = Some(WindowSnapMenuPayload { x, y });
+            sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+            push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+        }
+        UiCommand::ApplyWindowSnap { preset } => {
+            ui_state.snap_menu = None;
+            apply_window_snap(window, preset);
+            sync_all_bounds(
+                window,
+                tabs,
+                ui_state,
+                &env.settings,
+                toolbar_wv,
+                sidebar_wv,
+                overlay_wv,
+                platform,
+            );
+            push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+        }
         UiCommand::DismissOverlay => {
             let had_wheel = ui_state.profile_wheel_open;
             ui_state.context_menu = None;
+            ui_state.group_editor = None;
+            ui_state.snap_menu = None;
             ui_state.suggestions = None;
             ui_state.shield_panel_open = false;
             ui_state.profile_wheel_open = false;
@@ -3916,9 +4196,10 @@ fn switch_active_webview(
     theme: Theme,
     platform: &dyn PlatformBackend,
 ) {
+    let horizontal = ui_state.horizontal_tabs;
     let split_pair = tabs.visible_split_pair();
-    let (left_rect, right_rect) = split_pane_rects(window, ui_state.is_fullscreen);
-    let full_rect = page_rect(window, ui_state.is_fullscreen);
+    let (left_rect, right_rect) = split_pane_rects(window, ui_state.is_fullscreen, horizontal);
+    let full_rect = page_rect(window, ui_state.is_fullscreen, horizontal);
 
     let rect_for = |id: TabId| -> Rect {
         if let Some((left_id, right_id)) = split_pair {
@@ -4038,7 +4319,7 @@ fn switch_active_webview(
     if ui_state.is_sidebar_expanded(tabs) {
         let _ = sidebar_wv.set_bounds(sidebar_rect(window, true));
     }
-    if !ui_state.is_fullscreen {
+    if !ui_state.is_fullscreen && !horizontal {
         platform.bring_to_front(sidebar_wv);
     }
     if ui_state.needs_overlay_visible() {
@@ -4201,6 +4482,49 @@ fn create_page_webview(
         }
     }
 
+    let nw_proxy = env.proxy.clone();
+    let nw_pid = env.active_profile_id.clone();
+    let nw_adblock = Arc::clone(&env.adblock);
+    let nw_block_popups = Arc::clone(&env.block_popups);
+    builder = builder.with_new_window_req_handler(move |url, features| {
+        let lower = url.to_ascii_lowercase();
+        let is_blank = url.is_empty() || lower == "about:blank";
+        if !is_blank && !is_safe_tab_url(&url) {
+            return wry::NewWindowResponse::Deny;
+        }
+        let dest_host = host_from_url(&url);
+        let is_ad_blocked = !is_blank
+            && nw_adblock.is_enabled_for_host(&dest_host)
+            && matches!(
+                nw_adblock.check_network(&url, &url, "sub_frame", "GET", &dest_host),
+                crate::adblock::NetworkDecision::Block
+            );
+        if is_ad_blocked {
+            return wry::NewWindowResponse::Deny;
+        }
+
+        let is_auth_or_payment = is_auth_or_payment_popup_url(&lower, &dest_host);
+        let has_popup_features = features.size.is_some() || features.position.is_some();
+
+        // Allow OAuth/SSO/payment/sized/blank pop-up windows natively so window.opener,
+        // postMessage, and same-profile cookies work seamlessly without breaking sign-in.
+        if is_blank || has_popup_features || is_auth_or_payment {
+            if !is_auth_or_payment && !is_blank && nw_block_popups.load(Ordering::Relaxed) {
+                return wry::NewWindowResponse::Deny;
+            }
+            return wry::NewWindowResponse::Allow;
+        }
+
+        // Open regular target=_blank links as a new Lumen tab.
+        if !url.is_empty() && is_safe_tab_url(&url) {
+            let _ = nw_proxy.send_event(AppEvent::OpenInNewTab {
+                profile_id: nw_pid.clone(),
+                url,
+            });
+        }
+        wry::NewWindowResponse::Deny
+    });
+
     #[cfg(target_os = "macos")]
     {
         use crate::downloads::{
@@ -4210,13 +4534,9 @@ fn create_page_webview(
         use crate::platform::PlatformDownloadEvent;
         use crate::platform::macos::{MacosPageIpc, page_init_script, parse_page_ipc};
         use std::collections::VecDeque;
-        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::atomic::AtomicU64;
 
         static NEXT_MAC_DL_ID: AtomicU64 = AtomicU64::new(1);
-
-        let nw_proxy = env.proxy.clone();
-        let nw_pid = env.active_profile_id.clone();
-        let nw_block_popups = Arc::clone(&env.block_popups);
 
         let active_dls: Arc<Mutex<HashMap<String, VecDeque<DownloadId>>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -4232,23 +4552,6 @@ fn create_page_webview(
 
         builder = builder
             .with_initialization_script(page_init_script())
-            .with_new_window_req_handler(move |url, features| {
-                let lower = url.to_ascii_lowercase();
-                if features.size.is_some() && nw_block_popups.load(Ordering::Relaxed) {
-                    let allow_auth = lower.starts_with("https://accounts.google.com/")
-                        || lower.starts_with("https://mail.google.com/");
-                    if !allow_auth {
-                        return wry::NewWindowResponse::Deny;
-                    }
-                }
-                if is_safe_tab_url(&url) {
-                    let _ = nw_proxy.send_event(AppEvent::OpenInNewTab {
-                        profile_id: nw_pid.clone(),
-                        url,
-                    });
-                }
-                wry::NewWindowResponse::Deny
-            })
             .with_download_started_handler(move |url, dest_path| {
                 let dir = default_download_dir();
                 let _ = std::fs::create_dir_all(&dir);
@@ -4555,6 +4858,45 @@ fn tokens_match(a: &str, b: &str) -> bool {
     diff == 0
 }
 
+fn is_auth_or_payment_popup_url(lower_url: &str, dest_host: &str) -> bool {
+    if !lower_url.starts_with("https://") {
+        return false;
+    }
+    let host = dest_host.to_ascii_lowercase();
+    let auth_host_prefix = host.starts_with("accounts.")
+        || host.starts_with("login.")
+        || host.starts_with("auth.")
+        || host.starts_with("oauth.")
+        || host.starts_with("signin.")
+        || host.starts_with("sso.")
+        || host.starts_with("id.")
+        || host.starts_with("appleid.")
+        || host.starts_with("checkout.");
+    let known_provider = host == "accounts.google.com"
+        || host == "mail.google.com"
+        || host == "login.microsoftonline.com"
+        || host == "login.live.com"
+        || host == "appleid.apple.com"
+        || host == "discord.com"
+        || host == "github.com"
+        || host.ends_with(".auth0.com")
+        || host.ends_with(".firebaseapp.com")
+        || host.ends_with(".supabase.co")
+        || host.ends_with(".clerk.accounts.dev")
+        || host == "checkout.stripe.com"
+        || host.ends_with(".paypal.com")
+        || host == "api.razorpay.com";
+    let auth_path = lower_url.contains("/oauth")
+        || lower_url.contains("/auth/")
+        || lower_url.contains("/__/auth/")
+        || lower_url.contains("/signin")
+        || lower_url.contains("/sign-in")
+        || lower_url.contains("/login")
+        || lower_url.contains("/sso/");
+    auth_host_prefix
+        || (known_provider && (auth_path || (host != "github.com" && host != "discord.com")))
+}
+
 fn is_safe_tab_url(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 8192 {
@@ -4704,6 +5046,90 @@ fn serve_internal_page(
             "favorites": settings.favorites,
         });
         return json_response(200, payload.to_string().into_bytes());
+    }
+
+    if path == "/api/suggestions" && method == Method::GET {
+        let q: String = req
+            .uri()
+            .query()
+            .and_then(|qs| {
+                url::form_urlencoded::parse(qs.as_bytes())
+                    .find(|(k, _)| k == "q")
+                    .map(|(_, v)| v.into_owned())
+            })
+            .unwrap_or_default();
+        let trimmed = q.trim();
+        let mut items: Vec<serde_json::Value> = Vec::new();
+        if !trimmed.is_empty() {
+            let q_lower = trimmed.to_ascii_lowercase();
+            let mut seen = std::collections::HashSet::new();
+            for h in storage.search_history(trimmed, 5) {
+                if seen.insert(h.url.clone()) {
+                    items.push(serde_json::json!({
+                        "kind": "History",
+                        "title": h.title,
+                        "subtitle": h.url,
+                        "target": h.url,
+                    }));
+                }
+            }
+            for bm in storage.list_bookmarks() {
+                if items.len() >= 8 {
+                    break;
+                }
+                if (bm.title.to_ascii_lowercase().contains(&q_lower)
+                    || bm.url.to_ascii_lowercase().contains(&q_lower))
+                    && seen.insert(bm.url.clone())
+                {
+                    items.push(serde_json::json!({
+                        "kind": "Bookmark",
+                        "title": bm.title,
+                        "subtitle": bm.url,
+                        "target": bm.url,
+                    }));
+                }
+            }
+            let settings = storage.load_settings();
+            if settings.online_suggestions && items.len() < 8 {
+                for term in fetch_online_suggestions(trimmed) {
+                    if items.len() >= 8 {
+                        break;
+                    }
+                    let target = match settings.search_engine {
+                        SearchEngine::DuckDuckGo => format!(
+                            "https://duckduckgo.com/?q={}",
+                            url::form_urlencoded::byte_serialize(term.as_bytes())
+                                .collect::<String>()
+                        ),
+                        SearchEngine::Google => format!(
+                            "https://www.google.com/search?q={}",
+                            url::form_urlencoded::byte_serialize(term.as_bytes())
+                                .collect::<String>()
+                        ),
+                        SearchEngine::Brave => format!(
+                            "https://search.brave.com/search?q={}",
+                            url::form_urlencoded::byte_serialize(term.as_bytes())
+                                .collect::<String>()
+                        ),
+                        SearchEngine::Bing => format!(
+                            "https://www.bing.com/search?q={}",
+                            url::form_urlencoded::byte_serialize(term.as_bytes())
+                                .collect::<String>()
+                        ),
+                    };
+                    if seen.insert(target.clone()) {
+                        items.push(serde_json::json!({
+                            "kind": "Search",
+                            "title": term,
+                            "subtitle": "Search suggestion",
+                            "target": target,
+                        }));
+                    }
+                }
+            }
+        }
+        let body = serde_json::to_vec(&items).unwrap_or_else(|_| b"[]".to_vec());
+        return json_response(200, body);
     }
 
     if path == "/api/settings" && method == Method::GET {
@@ -5281,11 +5707,11 @@ fn json_response(status: u16, body: Vec<u8>) -> Response<Cow<'static, [u8]>> {
         .expect("valid json response")
 }
 
-fn toolbar_rect(window: &Window) -> Rect {
+fn toolbar_rect(window: &Window, is_horizontal: bool) -> Rect {
     let size = window.inner_size();
     let scale = window.scale_factor();
     let toolbar_h =
-        ((TOOLBAR_HEIGHT_LOGICAL * scale).round() as u32).min(size.height);
+        ((toolbar_height_logical(is_horizontal) * scale).round() as u32).min(size.height);
     Rect {
         position: PhysicalPosition::new(0, 0).into(),
         size: PhysicalSize::new(size.width, toolbar_h).into(),
@@ -5309,7 +5735,7 @@ fn sidebar_rect(window: &Window, expanded: bool) -> Rect {
     }
 }
 
-fn page_rect(window: &Window, is_fullscreen: bool) -> Rect {
+fn page_rect(window: &Window, is_fullscreen: bool, is_horizontal: bool) -> Rect {
     let size = window.inner_size();
     if is_fullscreen {
         return Rect {
@@ -5319,8 +5745,8 @@ fn page_rect(window: &Window, is_fullscreen: bool) -> Rect {
     }
     let scale = window.scale_factor();
     let toolbar_h =
-        ((TOOLBAR_HEIGHT_LOGICAL * scale).round() as u32).min(size.height);
-    let rail_w = ((SIDEBAR_COLLAPSED_LOGICAL * scale).round() as u32).min(size.width);
+        ((toolbar_height_logical(is_horizontal) * scale).round() as u32).min(size.height);
+    let rail_w = ((rail_width_logical(is_horizontal) * scale).round() as u32).min(size.width);
     Rect {
         position: PhysicalPosition::new(rail_w as i32, toolbar_h as i32).into(),
         size: PhysicalSize::new(
@@ -5331,14 +5757,15 @@ fn page_rect(window: &Window, is_fullscreen: bool) -> Rect {
     }
 }
 
-fn split_pane_rects(window: &Window, is_fullscreen: bool) -> (Rect, Rect) {
+fn split_pane_rects(window: &Window, is_fullscreen: bool, is_horizontal: bool) -> (Rect, Rect) {
     let size = window.inner_size();
     let scale = window.scale_factor();
     let (base_x, base_y, total_w, total_h) = if is_fullscreen {
         (0u32, 0u32, size.width, size.height)
     } else {
-        let toolbar_h = ((TOOLBAR_HEIGHT_LOGICAL * scale).round() as u32).min(size.height);
-        let rail_w = ((SIDEBAR_COLLAPSED_LOGICAL * scale).round() as u32).min(size.width);
+        let toolbar_h =
+            ((toolbar_height_logical(is_horizontal) * scale).round() as u32).min(size.height);
+        let rail_w = ((rail_width_logical(is_horizontal) * scale).round() as u32).min(size.width);
         (
             rail_w,
             toolbar_h,
@@ -5359,11 +5786,11 @@ fn split_pane_rects(window: &Window, is_fullscreen: bool) -> (Rect, Rect) {
     (left, right)
 }
 
-fn overlay_modal_rect(window: &Window) -> Rect {
+fn overlay_modal_rect(window: &Window, is_horizontal: bool) -> Rect {
     let size = window.inner_size();
     let scale = window.scale_factor();
     let toolbar_h =
-        ((TOOLBAR_HEIGHT_LOGICAL * scale).round() as u32).min(size.height);
+        ((toolbar_height_logical(is_horizontal) * scale).round() as u32).min(size.height);
     Rect {
         position: PhysicalPosition::new(0, toolbar_h as i32).into(),
         size: PhysicalSize::new(size.width, size.height.saturating_sub(toolbar_h)).into(),
@@ -5374,11 +5801,12 @@ fn overlay_corner_rect(
     window: &Window,
     find_bar_visible: bool,
     frame_hud_visible: bool,
+    is_horizontal: bool,
 ) -> Rect {
     let size = window.inner_size();
     let scale = window.scale_factor();
     let toolbar_h =
-        ((TOOLBAR_HEIGHT_LOGICAL * scale).round() as u32).min(size.height);
+        ((toolbar_height_logical(is_horizontal) * scale).round() as u32).min(size.height);
     let logical_w = if find_bar_visible { 336.0 } else { 252.0 };
     let logical_h = if frame_hud_visible && find_bar_visible {
         220.0
@@ -5396,11 +5824,11 @@ fn overlay_corner_rect(
     }
 }
 
-fn overlay_update_toast_rect(window: &Window) -> Rect {
+fn overlay_update_toast_rect(window: &Window, is_horizontal: bool) -> Rect {
     let size = window.inner_size();
     let scale = window.scale_factor();
     let toolbar_h =
-        ((TOOLBAR_HEIGHT_LOGICAL * scale).round() as u32).min(size.height);
+        ((toolbar_height_logical(is_horizontal) * scale).round() as u32).min(size.height);
     let w = ((368.0 * scale).round() as u32).min(size.width);
     let h = ((148.0 * scale).round() as u32).min(size.height.saturating_sub(toolbar_h));
     Rect {
@@ -5413,11 +5841,11 @@ fn overlay_update_toast_rect(window: &Window) -> Rect {
     }
 }
 
-fn overlay_right_strip_rect(window: &Window) -> Rect {
+fn overlay_right_strip_rect(window: &Window, is_horizontal: bool) -> Rect {
     let size = window.inner_size();
     let scale = window.scale_factor();
     let toolbar_h =
-        ((TOOLBAR_HEIGHT_LOGICAL * scale).round() as u32).min(size.height);
+        ((toolbar_height_logical(is_horizontal) * scale).round() as u32).min(size.height);
     let w = ((368.0 * scale).round() as u32).min(size.width);
     let h = size.height.saturating_sub(toolbar_h);
     Rect {
@@ -5430,7 +5858,7 @@ fn overlay_right_strip_rect(window: &Window) -> Rect {
 fn sync_overlay_visibility(
     window: &Window,
     ui_state: &AppUiState,
-    _settings: &BrowserSettings,
+    settings: &BrowserSettings,
     overlay_wv: &WebView,
     platform: &dyn PlatformBackend,
 ) {
@@ -5440,24 +5868,26 @@ fn sync_overlay_visibility(
         return;
     }
     platform.set_low_memory_mode(overlay_wv, false);
+    let horizontal = is_horizontal_tabs(settings);
     let has_bottom_toast = ui_state.update_banner.is_some() || ui_state.download_toast.is_some();
     let both_bottom_toasts =
         ui_state.update_banner.is_some() && ui_state.download_toast.is_some();
     let rect = if ui_state.has_modal_overlay() {
-        overlay_modal_rect(window)
+        overlay_modal_rect(window, horizontal)
     } else if has_bottom_toast
         && !both_bottom_toasts
         && !ui_state.find_bar_visible
         && !ui_state.frame_hud_visible
     {
-        overlay_update_toast_rect(window)
+        overlay_update_toast_rect(window, horizontal)
     } else if has_bottom_toast {
-        overlay_right_strip_rect(window)
+        overlay_right_strip_rect(window, horizontal)
     } else {
         overlay_corner_rect(
             window,
             ui_state.find_bar_visible,
             ui_state.frame_hud_visible,
+            horizontal,
         )
     };
     let _ = overlay_wv.set_bounds(rect);
@@ -5476,15 +5906,21 @@ fn sync_all_bounds(
     overlay_wv: &WebView,
     platform: &dyn PlatformBackend,
 ) {
+    let horizontal = is_horizontal_tabs(settings);
     if !ui_state.is_fullscreen {
-        let _ = toolbar_wv.set_bounds(toolbar_rect(window));
-        let _ = sidebar_wv.set_bounds(sidebar_rect(
-            window,
-            ui_state.is_sidebar_expanded(tabs),
-        ));
+        let _ = toolbar_wv.set_bounds(toolbar_rect(window, horizontal));
+        if horizontal {
+            let _ = sidebar_wv.set_visible(false);
+        } else {
+            let _ = sidebar_wv.set_bounds(sidebar_rect(
+                window,
+                ui_state.is_sidebar_expanded(tabs),
+            ));
+            let _ = sidebar_wv.set_visible(true);
+        }
     }
     if let Some((left_id, right_id)) = tabs.visible_split_pair() {
-        let (left_rect, right_rect) = split_pane_rects(window, ui_state.is_fullscreen);
+        let (left_rect, right_rect) = split_pane_rects(window, ui_state.is_fullscreen, horizontal);
         if let Some(wv) = tabs.tab(left_id).and_then(|t| t.webview.as_ref()) {
             let _ = wv.set_bounds(left_rect);
             let _ = wv.set_visible(true);
@@ -5494,12 +5930,12 @@ fn sync_all_bounds(
             let _ = wv.set_visible(true);
         }
     } else {
-        let pg = page_rect(window, ui_state.is_fullscreen);
+        let pg = page_rect(window, ui_state.is_fullscreen, horizontal);
         if let Some(wv) = tabs.active_tab().webview.as_ref() {
             let _ = wv.set_bounds(pg);
         }
     }
-    if !ui_state.is_fullscreen {
+    if !ui_state.is_fullscreen && !horizontal {
         platform.bring_to_front(sidebar_wv);
     }
     sync_overlay_visibility(window, ui_state, settings, overlay_wv, platform);
@@ -5538,6 +5974,17 @@ fn push_toolbar_state(
         .ok()
         .and_then(|g| g.get(&env.active_profile_id).map(|p| p.name.clone()))
         .unwrap_or_else(|| "Personal".to_string());
+    let horizontal = ui_state.horizontal_tabs;
+    let tab_snapshots = if horizontal {
+        build_tab_snapshots(tabs, &env.adblock)
+    } else {
+        Vec::new()
+    };
+    let group_snapshots = if horizontal {
+        build_group_snapshots(tabs)
+    } else {
+        Vec::new()
+    };
     let state = ToolbarState {
         tab_id: tab.id,
         url: display_url,
@@ -5563,6 +6010,9 @@ fn push_toolbar_state(
         split_side: tabs
             .visible_split_pair()
             .and_then(|_| tabs.split_side(tab.id)),
+        tab_layout: if horizontal { "horizontal" } else { "vertical" },
+        tabs: tab_snapshots,
+        groups: group_snapshots,
     };
 
     if let Ok(json) = serde_json::to_string(&state) {
@@ -5576,6 +6026,45 @@ fn push_toolbar_state(
     }
 }
 
+fn build_group_snapshots(tabs: &TabManager) -> Vec<TabGroupSnapshot> {
+    tabs.groups()
+        .iter()
+        .map(|g| TabGroupSnapshot {
+            id: g.id,
+            name: g.name.clone(),
+            color: g.color.clone(),
+            collapsed: g.collapsed,
+            tab_count: tabs
+                .tabs()
+                .iter()
+                .filter(|t| t.group_id == Some(g.id))
+                .count(),
+        })
+        .collect()
+}
+
+fn build_tab_snapshots(tabs: &TabManager, adblock: &AdblockService) -> Vec<TabSnapshot> {
+    let active_id = tabs.active_id();
+    let split_visible_pair = tabs.visible_split_pair();
+    tabs.tabs()
+        .iter()
+        .map(|tab| {
+            let split_side = tabs.split_side(tab.id);
+            let split_visible =
+                split_visible_pair.is_some_and(|(l, r)| tab.id == l || tab.id == r);
+            let grp = tab.group_id.and_then(|gid| tabs.group(gid));
+            tab_snapshot(
+                tab,
+                tab.id == active_id,
+                split_side,
+                split_visible,
+                grp.map(|g| (g.id, g.color.as_str(), g.collapsed)),
+                adblock,
+            )
+        })
+        .collect()
+}
+
 fn push_sidebar_state(
     tabs: &TabManager,
     ui_state: &AppUiState,
@@ -5585,27 +6074,11 @@ fn push_sidebar_state(
     platform: &dyn PlatformBackend,
 ) {
     let acc = resolve_accessibility(platform, &env.settings);
-    let active_id = tabs.active_id();
-    let split_visible_pair = tabs.visible_split_pair();
-    let snapshots = tabs
-        .tabs()
-        .iter()
-        .map(|tab| {
-            let split_side = tabs.split_side(tab.id);
-            let split_visible =
-                split_visible_pair.is_some_and(|(l, r)| tab.id == l || tab.id == r);
-            tab_snapshot(
-                tab,
-                tab.id == active_id,
-                split_side,
-                split_visible,
-                &env.adblock,
-            )
-        })
-        .collect();
+    let snapshots = build_tab_snapshots(tabs, &env.adblock);
 
     let state = SidebarState {
         tabs: snapshots,
+        groups: build_group_snapshots(tabs),
         expanded: ui_state.is_sidebar_expanded(tabs),
         is_private: env.is_effective_private(),
         theme: theme_str(theme),
@@ -5715,6 +6188,8 @@ fn push_overlay_state(
         reduce_motion: acc.reduce_motion,
         reduce_transparency: acc.reduce_transparency,
         context_menu: ui_state.context_menu.clone(),
+        group_editor: ui_state.group_editor.clone(),
+        snap_menu: ui_state.snap_menu.clone(),
         suggestions: ui_state.suggestions.clone(),
         shield_panel,
         find_bar,
@@ -5798,7 +6273,7 @@ fn exit_fullscreen_and_reset_wheel(
         ui_state.is_fullscreen = false;
         window.set_fullscreen(None);
         let _ = toolbar_wv.set_visible(true);
-        let _ = sidebar_wv.set_visible(true);
+        let _ = sidebar_wv.set_visible(!ui_state.horizontal_tabs);
     }
     if ui_state.profile_wheel_open {
         ui_state.profile_wheel_open = false;
@@ -6026,11 +6501,77 @@ fn fetch_online_suggestions(query: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn apply_window_snap(window: &Window, preset: WindowSnapPreset) {
+    if matches!(preset, WindowSnapPreset::Maximize) {
+        window.set_maximized(true);
+        return;
+    }
+    window.set_maximized(false);
+    let Some(mon) = window.current_monitor().or_else(|| window.primary_monitor()) else {
+        return;
+    };
+    let pos = mon.position();
+    let sz = mon.size();
+    let scale = mon.scale_factor();
+    let mx = pos.x;
+    let my = pos.y;
+    let mw = sz.width;
+    let mh = sz.height;
+    let (nx, ny, nw, nh) = match preset {
+        WindowSnapPreset::Maximize => unreachable!(),
+        WindowSnapPreset::LeftHalf => (mx, my, mw / 2, mh),
+        WindowSnapPreset::RightHalf => (mx + (mw / 2) as i32, my, mw - mw / 2, mh),
+        WindowSnapPreset::TopHalf => (mx, my, mw, mh / 2),
+        WindowSnapPreset::BottomHalf => (mx, my + (mh / 2) as i32, mw, mh - mh / 2),
+        WindowSnapPreset::LeftThird => (mx, my, mw / 3, mh),
+        WindowSnapPreset::CenterThird => (mx + (mw / 3) as i32, my, mw / 3, mh),
+        WindowSnapPreset::RightThird => (
+            mx + (mw * 2 / 3) as i32,
+            my,
+            mw - (mw * 2 / 3),
+            mh,
+        ),
+        WindowSnapPreset::Compact => {
+            let w = ((960.0 * scale).round() as u32).min(mw);
+            let h = ((640.0 * scale).round() as u32).min(mh);
+            (
+                mx + ((mw - w) / 2) as i32,
+                my + ((mh - h) / 2) as i32,
+                w,
+                h,
+            )
+        }
+        WindowSnapPreset::Standard => {
+            let w = ((1280.0 * scale).round() as u32).min(mw);
+            let h = ((800.0 * scale).round() as u32).min(mh);
+            (
+                mx + ((mw - w) / 2) as i32,
+                my + ((mh - h) / 2) as i32,
+                w,
+                h,
+            )
+        }
+        WindowSnapPreset::Widescreen => {
+            let w = ((1440.0 * scale).round() as u32).min(mw);
+            let h = ((900.0 * scale).round() as u32).min(mh);
+            (
+                mx + ((mw - w) / 2) as i32,
+                my + ((mh - h) / 2) as i32,
+                w,
+                h,
+            )
+        }
+    };
+    window.set_outer_position(PhysicalPosition::new(nx, ny));
+    window.set_inner_size(PhysicalSize::new(nw.max(360), nh.max(280)));
+}
+
 fn tab_snapshot(
     tab: &Tab,
     is_active: bool,
     split_side: Option<&'static str>,
     split_visible: bool,
+    group: Option<(TabGroupId, &str, bool)>,
     adblock: &AdblockService,
 ) -> TabSnapshot {
     let (clean_url, is_new_tab) = tab.display_url();
@@ -6061,6 +6602,9 @@ fn tab_snapshot(
         shield_active: is_new_tab || adblock.is_enabled_for_host(&host),
         split_side,
         split_visible,
+        group_id: group.map(|(id, _, _)| id),
+        group_color: group.map(|(_, c, _)| c.to_string()),
+        group_collapsed: group.is_some_and(|(_, _, col)| col),
     }
 }
 

@@ -16,6 +16,14 @@ pub enum ThemePreference {
     Dark,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TabLayout {
+    #[default]
+    Vertical,
+    Horizontal,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FavoriteEntry {
@@ -32,6 +40,7 @@ pub struct BrowserSettings {
     pub restore_session: bool,
     pub block_popups: bool,
     pub theme: ThemePreference,
+    pub tab_layout: TabLayout,
     pub reduce_motion: Option<bool>,
     pub reduce_transparency: Option<bool>,
     pub favorites: Vec<FavoriteEntry>,
@@ -44,8 +53,9 @@ impl Default for BrowserSettings {
             online_suggestions: false,
             tab_sleep_minutes: 10,
             restore_session: true,
-            block_popups: true,
+            block_popups: false,
             theme: ThemePreference::System,
+            tab_layout: TabLayout::Vertical,
             reduce_motion: None,
             reduce_transparency: None,
             favorites: vec![
@@ -742,9 +752,13 @@ mod tests {
         assert_eq!(svc.load_session(), session);
 
         let mut settings = svc.load_settings();
+        assert_eq!(settings.tab_layout, TabLayout::Vertical);
         settings.search_engine = SearchEngine::Brave;
+        settings.tab_layout = TabLayout::Horizontal;
         svc.save_settings(&settings).expect("save settings");
-        assert_eq!(svc.load_settings().search_engine, SearchEngine::Brave);
+        let reloaded = svc.load_settings();
+        assert_eq!(reloaded.search_engine, SearchEngine::Brave);
+        assert_eq!(reloaded.tab_layout, TabLayout::Horizontal);
 
         svc.clear_history();
         assert!(svc.search_history("", 10).is_empty());
