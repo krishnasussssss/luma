@@ -24,6 +24,14 @@ pub enum TabLayout {
     Horizontal,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowControlsPosition {
+    #[default]
+    Left,
+    Right,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FavoriteEntry {
@@ -40,7 +48,11 @@ pub struct BrowserSettings {
     pub restore_session: bool,
     pub block_popups: bool,
     pub theme: ThemePreference,
+    pub theme_palette: String,
+    pub hyper_glass: bool,
+    pub save_passwords: bool,
     pub tab_layout: TabLayout,
+    pub window_controls_position: WindowControlsPosition,
     pub reduce_motion: Option<bool>,
     pub reduce_transparency: Option<bool>,
     pub favorites: Vec<FavoriteEntry>,
@@ -55,7 +67,11 @@ impl Default for BrowserSettings {
             restore_session: true,
             block_popups: false,
             theme: ThemePreference::System,
+            theme_palette: "default".to_string(),
+            hyper_glass: false,
+            save_passwords: true,
             tab_layout: TabLayout::Vertical,
+            window_controls_position: WindowControlsPosition::Left,
             reduce_motion: None,
             reduce_transparency: None,
             favorites: vec![
@@ -101,6 +117,16 @@ pub struct BookmarkEntry {
     pub last_visited: Option<i64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PasswordEntry {
+    pub id: i64,
+    pub origin: String,
+    pub username: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedSessionTab {
     pub url: String,
@@ -112,6 +138,8 @@ pub struct SavedSessionTab {
 pub struct StorageService {
     conn: Mutex<Connection>,
     settings_path: PathBuf,
+    vault_key: Option<[u8; 32]>,
+    vault_error: Option<String>,
     is_private: bool,
 }
 
@@ -180,7 +208,18 @@ impl StorageService {
                 status TEXT NOT NULL,
                 created_at INTEGER NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS idx_downloads_created ON downloads(created_at DESC, id DESC);",
+            CREATE INDEX IF NOT EXISTS idx_downloads_created ON downloads(created_at DESC, id DESC);
+
+            CREATE TABLE IF NOT EXISTS passwords (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                origin TEXT NOT NULL,
+                username TEXT NOT NULL,
+                password_enc TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                UNIQUE(origin, username)
+            );
+            CREATE INDEX IF NOT EXISTS idx_passwords_origin ON passwords(origin);",
         )
         .map_err(|e| format!("SQLite schema error: {e}"))?;
 
@@ -191,9 +230,22 @@ impl StorageService {
              DELETE FROM downloads WHERE id NOT IN (SELECT id FROM downloads ORDER BY created_at DESC, id DESC LIMIT 500);",
         );
 
+        let (vault_key, vault_error) = match crate::crypto::load_or_create_vault_key(&base_dir, is_private) {
+            Ok(k) => (Some(k), None),
+            Err(e) => {
+                eprintln!("[Lumen vault] failed to unlock vault key (existing data preserved): {e}");
+                (
+                    None,
+                    Some("Password vault key could not be unlocked; existing passwords are preserved on disk.".to_string()),
+                )
+            }
+        };
+
         Ok(Self {
             conn: Mutex::new(conn),
             settings_path,
+            vault_key,
+            vault_error,
             is_private,
         })
     }
@@ -217,6 +269,7 @@ impl StorageService {
             .retain(|f| is_recordable_url(f.url.trim()));
         parsed.favorites.truncate(8);
         parsed.tab_sleep_minutes = parsed.tab_sleep_minutes.clamp(1, 240);
+        parsed.theme_palette = normalize_theme_palette(&parsed.theme_palette).to_string();
         parsed
     }
 
@@ -230,6 +283,7 @@ impl StorageService {
             .retain(|f| is_recordable_url(f.url.trim()));
         clean.favorites.truncate(8);
         clean.tab_sleep_minutes = clean.tab_sleep_minutes.clamp(1, 240);
+        clean.theme_palette = normalize_theme_palette(&clean.theme_palette).to_string();
         let json = serde_json::to_string_pretty(&clean)
             .map_err(|e| format!("Settings serialize error: {e}"))?;
         write_atomic(&self.settings_path, json.as_bytes())
@@ -665,6 +719,211 @@ impl StorageService {
             .map(|n| n > 0)
             .unwrap_or(false)
     }
+
+    pub fn import_bookmarks_entries(&self, entries: &[FavoriteEntry]) -> usize {
+        if self.is_private {
+            return 0;
+        }
+        let mut imported = 0usize;
+        let now = now_epoch_i64();
+        let Ok(conn) = self.conn.lock() else {
+            return 0;
+        };
+        for entry in entries.iter().take(500) {
+            if !is_recordable_url(&entry.url) {
+                continue;
+            }
+            let title = if entry.title.trim().is_empty() {
+                entry.url.trim()
+            } else {
+                entry.title.trim()
+            };
+            if conn
+                .execute(
+                    "INSERT OR IGNORE INTO bookmarks (url, title, favicon, created_at)
+                     VALUES (?1, ?2, NULL, ?3)",
+                    params![entry.url.trim(), title, now],
+                )
+                .map(|n| n > 0)
+                .unwrap_or(false)
+            {
+                imported += 1;
+            }
+        }
+        imported
+    }
+
+    pub fn vault_error(&self) -> Option<&str> {
+        self.vault_error.as_deref()
+    }
+
+    pub fn save_password(&self, origin: &str, username: &str, plaintext: &str) -> Result<(), String> {
+        if self.is_private {
+            return Err("Passwords cannot be saved in Private mode".to_string());
+        }
+        if origin.len() > 512 {
+            return Err("Origin is too long (max 512 bytes)".to_string());
+        }
+        let norm_origin = normalize_password_origin(origin)
+            .ok_or_else(|| "Invalid website origin (http/https required)".to_string())?;
+        if norm_origin.contains('\0') {
+            return Err("Origin contains invalid characters".to_string());
+        }
+        let user = username.trim();
+        if user.is_empty() {
+            return Err("Username cannot be empty".to_string());
+        }
+        if user.len() > 256 {
+            return Err("Username is too long (max 256 bytes)".to_string());
+        }
+        if user.contains('\0') {
+            return Err("Username contains invalid characters".to_string());
+        }
+        if plaintext.is_empty() {
+            return Err("Password cannot be empty".to_string());
+        }
+        if plaintext.len() > 4096 {
+            return Err("Password is too long (max 4096 bytes)".to_string());
+        }
+        let vault_key = self
+            .vault_key
+            .as_ref()
+            .ok_or_else(|| self.vault_error.clone().unwrap_or_else(|| "Password vault unavailable".to_string()))?;
+        let enc = crate::crypto::encrypt_password(vault_key, &norm_origin, user, plaintext)?;
+        let now = now_epoch_i64();
+        let conn = self.conn.lock().map_err(|_| "Storage lock error".to_string())?;
+        conn.execute(
+            "INSERT INTO passwords (origin, username, password_enc, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?4)
+             ON CONFLICT(origin, username) DO UPDATE SET
+               password_enc = excluded.password_enc,
+               updated_at = excluded.updated_at",
+            params![norm_origin, user, enc, now],
+        )
+        .map_err(|e| format!("Save password failed: {e}"))?;
+        Ok(())
+    }
+
+    pub fn list_passwords(&self, query: &str) -> Vec<PasswordEntry> {
+        let Ok(conn) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let q = query.trim();
+        let mut out = Vec::new();
+        let map_row = |row: &rusqlite::Row<'_>| {
+            Ok(PasswordEntry {
+                id: row.get(0)?,
+                origin: row.get(1)?,
+                username: row.get(2)?,
+                created_at: row.get(3)?,
+                updated_at: row.get(4)?,
+            })
+        };
+        if q.is_empty() {
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT id, origin, username, created_at, updated_at
+                 FROM passwords ORDER BY updated_at DESC, id DESC LIMIT 1000",
+            ) && let Ok(rows) = stmt.query_map([], map_row) {
+                for r in rows.flatten() {
+                    out.push(r);
+                }
+            }
+        } else {
+            let pat = format!("%{}%", escape_like_pattern(q));
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT id, origin, username, created_at, updated_at
+                 FROM passwords
+                 WHERE origin LIKE ?1 ESCAPE '\\' OR username LIKE ?1 ESCAPE '\\'
+                 ORDER BY updated_at DESC, id DESC LIMIT 1000",
+            ) && let Ok(rows) = stmt.query_map(params![pat], map_row) {
+                for r in rows.flatten() {
+                    out.push(r);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn reveal_password(&self, id: i64) -> Result<String, String> {
+        let vault_key = self
+            .vault_key
+            .as_ref()
+            .ok_or_else(|| self.vault_error.clone().unwrap_or_else(|| "Password vault unavailable".to_string()))?;
+        let (origin, username, enc): (String, String, String) = {
+            let conn = self.conn.lock().map_err(|_| "Storage lock error".to_string())?;
+            conn.query_row(
+                "SELECT origin, username, password_enc FROM passwords WHERE id = ?1",
+                params![id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .map_err(|_| "Password entry not found".to_string())?
+        };
+        crate::crypto::decrypt_password(vault_key, &origin, &username, &enc)
+    }
+
+    pub fn delete_password(&self, id: i64) -> bool {
+        let Ok(conn) = self.conn.lock() else {
+            return false;
+        };
+        conn.execute("DELETE FROM passwords WHERE id = ?1", params![id])
+            .map(|n| n > 0)
+            .unwrap_or(false)
+    }
+
+    pub fn clear_passwords(&self) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute_batch(
+                "PRAGMA secure_delete = ON; DELETE FROM passwords; PRAGMA wal_checkpoint(TRUNCATE);",
+            );
+        }
+    }
+
+    pub fn import_passwords(&self, entries: &[(String, String, String)]) -> usize {
+        if self.is_private {
+            return 0;
+        }
+        let mut count = 0usize;
+        for (origin, username, plaintext) in entries.iter().take(1_000) {
+            if self.save_password(origin, username, plaintext).is_ok() {
+                count += 1;
+            }
+        }
+        count
+    }
+}
+
+pub fn normalize_theme_palette(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ocean" => "ocean",
+        "emerald" => "emerald",
+        "rose" => "rose",
+        "amber" => "amber",
+        "violet" => "violet",
+        "graphite" => "graphite",
+        "aurora" => "aurora",
+        "sunset" => "sunset",
+        "midnight" => "midnight",
+        "matcha" => "matcha",
+        "sakura" => "sakura",
+        "cyber" => "cyber",
+        _ => "default",
+    }
+}
+
+fn normalize_password_origin(raw: &str) -> Option<String> {
+    let u = url::Url::parse(raw.trim()).ok()?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = u.host_str()?;
+    if host.eq_ignore_ascii_case("lumen.localhost") {
+        return None;
+    }
+    let mut origin = format!("{}://{}", u.scheme(), host.to_ascii_lowercase());
+    if let Some(port) = u.port() {
+        origin.push_str(&format!(":{port}"));
+    }
+    Some(origin)
 }
 
 fn map_history_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
@@ -759,12 +1018,15 @@ mod tests {
 
         let mut settings = svc.load_settings();
         assert_eq!(settings.tab_layout, TabLayout::Vertical);
+        assert_eq!(settings.window_controls_position, WindowControlsPosition::Left);
         settings.search_engine = SearchEngine::Brave;
         settings.tab_layout = TabLayout::Horizontal;
+        settings.window_controls_position = WindowControlsPosition::Right;
         svc.save_settings(&settings).expect("save settings");
         let reloaded = svc.load_settings();
         assert_eq!(reloaded.search_engine, SearchEngine::Brave);
         assert_eq!(reloaded.tab_layout, TabLayout::Horizontal);
+        assert_eq!(reloaded.window_controls_position, WindowControlsPosition::Right);
 
         svc.clear_history();
         assert!(svc.search_history("", 10).is_empty());

@@ -35,6 +35,20 @@
         --shadow-menu: 0 14px 36px rgba(0, 0, 0, 0.50), 0 0 0 1px rgba(255, 255, 255, 0.12);
       }
     }
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #1E1E1E;
+      --surface: #2C2C2E;
+      --surface-menu: rgba(44, 44, 46, 0.98);
+      --subtle: rgba(255, 255, 255, 0.08);
+      --text: #F5F5F7;
+      --muted: #98989D;
+      --accent: #0A84FF;
+      --danger: #C9302C;
+      --sep: rgba(255, 255, 255, 0.10);
+      --shadow: 0 2px 8px rgba(0, 0, 0, 0.30), 0 0 0 1px rgba(255, 255, 255, 0.08);
+      --shadow-menu: 0 14px 36px rgba(0, 0, 0, 0.50), 0 0 0 1px rgba(255, 255, 255, 0.12);
+    }
     html[data-private="true"] {
       color-scheme: dark;
       --bg: #1A1D46;
@@ -56,6 +70,135 @@
     html[data-private="true"] .btn.danger {
       color: #FFFFFF;
     }
+    html:not([data-private="true"])[data-palette="ocean"] { --accent: #0A84FF; }
+    html:not([data-private="true"])[data-palette="emerald"] { --accent: #10B981; }
+    html:not([data-private="true"])[data-palette="rose"] { --accent: #F43F5E; }
+    html:not([data-private="true"])[data-palette="amber"] { --accent: #D97706; }
+    html:not([data-private="true"])[data-palette="violet"] { --accent: #8B5CF6; }
+    html:not([data-private="true"])[data-palette="graphite"] { --accent: #64748B; }
+    html:not([data-private="true"])[data-palette="aurora"] { --accent: #6366F1; --bg: linear-gradient(135deg, #E0F2FE 0%, #EDE9FE 55%, #FCE7F3 100%); }
+    html:not([data-private="true"])[data-palette="sunset"] { --accent: #EC4899; --bg: linear-gradient(135deg, #FFEDD5 0%, #FCE7F3 100%); }
+    html:not([data-private="true"])[data-palette="midnight"] { --accent: #6366F1; --bg: linear-gradient(135deg, #E0E7FF 0%, #DBEAFE 100%); }
+    html:not([data-private="true"])[data-palette="matcha"] { --accent: #0D9488; --bg: linear-gradient(135deg, #CCFBF1 0%, #ECFCCB 100%); }
+    html:not([data-private="true"])[data-palette="sakura"] { --accent: #DB2777; --bg: linear-gradient(135deg, #FFE4E6 0%, #F3E8FF 100%); }
+    html:not([data-private="true"])[data-palette="cyber"] { --accent: #06B6D4; --bg: linear-gradient(135deg, #CFFAFE 0%, #E0E7FF 100%); }
+    html:not([data-private="true"])[data-theme="dark"][data-palette="aurora"] { --accent: #818CF8; --bg: linear-gradient(135deg, #0C1F38 0%, #1F143B 55%, #2B122A 100%); }
+    html:not([data-private="true"])[data-theme="dark"][data-palette="sunset"] { --accent: #F472B6; --bg: linear-gradient(135deg, #2B160C 0%, #2D1123 100%); }
+    html:not([data-private="true"])[data-theme="dark"][data-palette="midnight"] { --accent: #818CF8; --bg: linear-gradient(135deg, #1E1B4B 0%, #0F172A 100%); }
+    html:not([data-private="true"])[data-theme="dark"][data-palette="matcha"] { --accent: #2DD4BF; --bg: linear-gradient(135deg, #092524 0%, #18260E 100%); }
+    html:not([data-private="true"])[data-theme="dark"][data-palette="sakura"] { --accent: #F472B6; --bg: linear-gradient(135deg, #2B1219 0%, #221330 100%); }
+    html:not([data-private="true"])[data-theme="dark"][data-palette="cyber"] { --accent: #22D3EE; --bg: linear-gradient(135deg, #08242C 0%, #171A38 100%); }
+    @media (prefers-color-scheme: dark) {
+      html:not([data-private="true"]):not([data-theme="light"])[data-palette="aurora"] { --accent: #818CF8; --bg: linear-gradient(135deg, #0C1F38 0%, #1F143B 55%, #2B122A 100%); }
+      html:not([data-private="true"]):not([data-theme="light"])[data-palette="sunset"] { --accent: #F472B6; --bg: linear-gradient(135deg, #2B160C 0%, #2D1123 100%); }
+      html:not([data-private="true"]):not([data-theme="light"])[data-palette="midnight"] { --accent: #818CF8; --bg: linear-gradient(135deg, #1E1B4B 0%, #0F172A 100%); }
+      html:not([data-private="true"]):not([data-theme="light"])[data-palette="matcha"] { --accent: #2DD4BF; --bg: linear-gradient(135deg, #092524 0%, #18260E 100%); }
+      html:not([data-private="true"]):not([data-theme="light"])[data-palette="sakura"] { --accent: #F472B6; --bg: linear-gradient(135deg, #2B1219 0%, #221330 100%); }
+      html:not([data-private="true"]):not([data-theme="light"])[data-palette="cyber"] { --accent: #22D3EE; --bg: linear-gradient(135deg, #08242C 0%, #171A38 100%); }
+    }
+    html[data-hyper-glass="true"]:not(.reduce-transparency) .card {
+      background: rgba(255, 255, 255, 0.56);
+      backdrop-filter: blur(26px) saturate(185%);
+      -webkit-backdrop-filter: blur(26px) saturate(185%);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 10px 30px rgba(0, 0, 0, 0.12);
+    }
+    html[data-hyper-glass="true"][data-theme="dark"]:not(.reduce-transparency) .card {
+      background: rgba(38, 38, 46, 0.52);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 12px 34px rgba(0, 0, 0, 0.42);
+    }
+    @media (prefers-color-scheme: dark) {
+      html[data-hyper-glass="true"]:not([data-theme="light"]):not(.reduce-transparency) .card {
+        background: rgba(38, 38, 46, 0.52);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 12px 34px rgba(0, 0, 0, 0.42);
+      }
+    }
+    .exp-badge {
+      display: inline-block;
+      margin-left: 6px;
+      padding: 2px 6px;
+      border-radius: 999px;
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: #F59E0B;
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      vertical-align: middle;
+    }
+    .enc-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #10B981;
+      background: rgba(16, 185, 129, 0.12);
+      border: 1px solid rgba(16, 185, 129, 0.30);
+    }
+    .palette-block { padding: 12px 16px 14px; border-top: 1px solid var(--sep); }
+    .palette-label { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin: 10px 0 8px; }
+    .palette-label:first-child { margin-top: 0; }
+    .palette-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
+    .swatch-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 6px;
+      border-radius: 10px;
+      border: 1.5px solid var(--sep);
+      background: var(--subtle);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+    }
+    .swatch-btn:hover { transform: translateY(-1px); border-color: var(--accent); }
+    .swatch-btn.selected {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
+      font-weight: 600;
+    }
+    .swatch-dot {
+      width: 34px;
+      height: 22px;
+      border-radius: 7px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 2px 6px rgba(0, 0, 0, 0.16);
+      position: relative;
+    }
+    .swatch-btn.selected .swatch-dot::after {
+      content: "✓";
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      color: #FFFFFF;
+      font-size: 12px;
+      font-weight: 700;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+    }
+    .pw-add {
+      display: grid;
+      grid-template-columns: 1.2fr 1fr 1fr auto;
+      gap: 8px;
+      padding: 12px 16px;
+      border-top: 1px solid var(--sep);
+    }
+    .pw-add input { width: 100%; height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--sep); background: var(--subtle); color: var(--text); font-family: inherit; font-size: 12.5px; outline: none; }
+    .pw-list { max-height: 280px; overflow-y: auto; border-top: 1px solid var(--sep); }
+    .pw-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; border-top: 1px solid var(--sep); }
+    .pw-row:first-child { border-top: none; }
+    .pw-meta { min-width: 0; flex: 1; }
+    .pw-origin { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pw-sub { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+    .pw-actions { display: flex; align-items: center; gap: 6px; }
+    .pw-secret { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; color: var(--accent); margin-left: 6px; }
+    @media (max-width: 600px) { .pw-add { grid-template-columns: 1fr; } }
     * { box-sizing: border-box; }
     body {
       margin: 0;
@@ -568,6 +711,36 @@
       </div>
       <div class="row">
         <div>
+          <div>Window Controls Position</div>
+          <div class="row-desc">Place Close, Minimize, and Maximize buttons on the left or right</div>
+        </div>
+        <div class="layout-picker" role="radiogroup" aria-label="Window Controls Position">
+          <button type="button" class="layout-opt selected" id="wc-left" data-wc="left" role="radio" aria-checked="true">
+            <svg viewBox="0 0 78 44" aria-hidden="true">
+              <rect x="0.5" y="0.5" width="77" height="43" rx="4.5" fill="var(--surface)" stroke="currentColor" stroke-opacity="0.22"/>
+              <rect x="1" y="1" width="76" height="10" rx="3.5" fill="currentColor" fill-opacity="0.08"/>
+              <circle cx="8" cy="6" r="2.1" fill="#FF5F57"/>
+              <circle cx="15" cy="6" r="2.1" fill="#FEBC2E"/>
+              <circle cx="22" cy="6" r="2.1" fill="#28C840"/>
+              <rect x="6" y="16" width="66" height="22" rx="3" fill="currentColor" fill-opacity="0.06"/>
+            </svg>
+            <span>Left</span>
+          </button>
+          <button type="button" class="layout-opt" id="wc-right" data-wc="right" role="radio" aria-checked="false">
+            <svg viewBox="0 0 78 44" aria-hidden="true">
+              <rect x="0.5" y="0.5" width="77" height="43" rx="4.5" fill="var(--surface)" stroke="currentColor" stroke-opacity="0.22"/>
+              <rect x="1" y="1" width="76" height="10" rx="3.5" fill="currentColor" fill-opacity="0.08"/>
+              <circle cx="56" cy="6" r="2.1" fill="#FEBC2E"/>
+              <circle cx="63" cy="6" r="2.1" fill="#28C840"/>
+              <circle cx="70" cy="6" r="2.1" fill="#FF5F57"/>
+              <rect x="6" y="16" width="66" height="22" rx="3" fill="currentColor" fill-opacity="0.06"/>
+            </svg>
+            <span>Right</span>
+          </button>
+        </div>
+      </div>
+      <div class="row">
+        <div>
           <div>Theme</div>
           <div class="row-desc">Follows OS preference by default</div>
         </div>
@@ -576,6 +749,34 @@
           <option value="light">Light</option>
           <option value="dark">Dark</option>
         </select>
+      </div>
+      <div class="palette-block" role="radiogroup" aria-label="Color palette">
+        <div class="palette-label">Solid Colors</div>
+        <div class="palette-grid" id="palette-solids">
+          <button type="button" class="swatch-btn" data-palette="default" role="radio" aria-checked="false"><span class="swatch-dot" style="background:linear-gradient(135deg,#E5E7EB 50%,#374151 50%)"></span><span>Default</span></button>
+          <button type="button" class="swatch-btn" data-palette="ocean" role="radio" aria-checked="false"><span class="swatch-dot" style="background:#0A84FF"></span><span>Ocean</span></button>
+          <button type="button" class="swatch-btn" data-palette="emerald" role="radio" aria-checked="false"><span class="swatch-dot" style="background:#10B981"></span><span>Emerald</span></button>
+          <button type="button" class="swatch-btn" data-palette="rose" role="radio" aria-checked="false"><span class="swatch-dot" style="background:#F43F5E"></span><span>Rose</span></button>
+          <button type="button" class="swatch-btn" data-palette="amber" role="radio" aria-checked="false"><span class="swatch-dot" style="background:#F59E0B"></span><span>Amber</span></button>
+          <button type="button" class="swatch-btn" data-palette="violet" role="radio" aria-checked="false"><span class="swatch-dot" style="background:#8B5CF6"></span><span>Violet</span></button>
+          <button type="button" class="swatch-btn" data-palette="graphite" role="radio" aria-checked="false"><span class="swatch-dot" style="background:#64748B"></span><span>Graphite</span></button>
+        </div>
+        <div class="palette-label">Gradients</div>
+        <div class="palette-grid" id="palette-gradients">
+          <button type="button" class="swatch-btn" data-palette="aurora" role="radio" aria-checked="false"><span class="swatch-dot" style="background:linear-gradient(135deg,#0EA5E9,#8B5CF6,#EC4899)"></span><span>Aurora</span></button>
+          <button type="button" class="swatch-btn" data-palette="sunset" role="radio" aria-checked="false"><span class="swatch-dot" style="background:linear-gradient(135deg,#F97316,#EC4899)"></span><span>Sunset</span></button>
+          <button type="button" class="swatch-btn" data-palette="midnight" role="radio" aria-checked="false"><span class="swatch-dot" style="background:linear-gradient(135deg,#312E81,#0F172A)"></span><span>Midnight</span></button>
+          <button type="button" class="swatch-btn" data-palette="matcha" role="radio" aria-checked="false"><span class="swatch-dot" style="background:linear-gradient(135deg,#14B8A6,#84CC16)"></span><span>Matcha</span></button>
+          <button type="button" class="swatch-btn" data-palette="sakura" role="radio" aria-checked="false"><span class="swatch-dot" style="background:linear-gradient(135deg,#FB7185,#C084FC)"></span><span>Sakura</span></button>
+          <button type="button" class="swatch-btn" data-palette="cyber" role="radio" aria-checked="false"><span class="swatch-dot" style="background:linear-gradient(135deg,#22D3EE,#6366F1)"></span><span>Cyber</span></button>
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <div>Hyper Glass UI <span class="exp-badge">Experimental</span></div>
+          <div class="row-desc">Multi-layered frosted glass across toolbars, sidebar, and cards (may lag on low-end GPUs)</div>
+        </div>
+        <input type="checkbox" id="s-hyper-glass" />
       </div>
       <div class="row">
         <div>
@@ -641,6 +842,31 @@
     </div>
 
     <div class="card">
+      <div class="card-title" style="display:flex;align-items:center;justify-content:space-between;">
+        <span>Passwords Vault</span>
+        <span class="enc-badge" id="pw-enc-badge">🔒 Encrypted</span>
+      </div>
+      <div class="row">
+        <div>
+          <div>Save Passwords Securely</div>
+          <div class="row-desc">Passwords are encrypted at rest with per-site authenticated encryption</div>
+        </div>
+        <input type="checkbox" id="s-save-passwords" />
+      </div>
+      <div class="hist-controls">
+        <input id="pw-q" type="text" placeholder="Search saved logins…" aria-label="Search saved logins" spellcheck="false" />
+        <button class="btn danger" id="pw-clear" type="button">Clear All</button>
+      </div>
+      <form class="pw-add" id="pw-add-form" autocomplete="off">
+        <input id="pw-origin" type="text" placeholder="https://example.com" required spellcheck="false" />
+        <input id="pw-user" type="text" placeholder="Username / email" required spellcheck="false" />
+        <input id="pw-pass" type="password" placeholder="Password" required />
+        <button class="btn primary" type="submit">Add</button>
+      </form>
+      <div class="pw-list" id="pw-list"></div>
+    </div>
+
+    <div class="card">
       <div class="card-title">Browsing History</div>
       <div class="hist-controls">
         <input id="h-q" type="text" placeholder="Search visited pages…" aria-label="Search visited pages" spellcheck="false" />
@@ -658,6 +884,13 @@
           <div class="row-desc" id="about-channel">Stable release channel</div>
         </div>
         <span id="about-version" style="font-size:13px;font-weight:600;color:var(--accent);font-variant-numeric:tabular-nums;">Loading…</span>
+      </div>
+      <div class="row">
+        <div>
+          <div>Software Updates</div>
+          <div class="row-desc" id="update-status">Check GitHub Releases for the latest Lumen build</div>
+        </div>
+        <button class="btn primary" id="btn-check-update" type="button">Update to Latest Version</button>
       </div>
     </div>
   </div>
@@ -678,14 +911,43 @@
           <input type="checkbox" id="import-history" checked />
         </label>
         <label class="import-opt">
-          <span>New Tab Favorites (from Bookmarks)</span>
+          <span>Bookmarks &amp; New Tab Favorites</span>
           <input type="checkbox" id="import-favorites" checked />
+        </label>
+        <label class="import-opt">
+          <span>Saved Passwords (encrypted into Lumen Vault)</span>
+          <input type="checkbox" id="import-passwords" checked />
+        </label>
+        <label class="import-opt">
+          <span>Installed Extensions (Chromium)</span>
+          <input type="checkbox" id="import-extensions" />
         </label>
         <div class="import-status" id="import-status" aria-live="polite"></div>
       </div>
       <div class="import-foot">
         <button class="btn" id="import-cancel">Cancel</button>
         <button class="btn primary" id="import-run">Import</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="import-backdrop" id="glass-modal" role="dialog" aria-modal="true" aria-labelledby="glass-modal-title">
+    <div class="import-dialog">
+      <div class="import-head">
+        <div class="import-title" id="glass-modal-title">Enable Hyper Glass UI? <span class="exp-badge">Experimental</span></div>
+        <button class="hist-del" id="glass-close" title="Close" aria-label="Close warning">×</button>
+      </div>
+      <div class="import-body">
+        <div style="font-size:13px;line-height:1.5;color:var(--text);">
+          Hyper Glass UI is in an <strong>experimental phase</strong> and applies heavy real-time frosted blur layers across the browser chrome.
+        </div>
+        <div style="font-size:12.5px;line-height:1.45;color:var(--muted);">
+          Performance note: This effect <strong>can lag on low-end GPUs</strong> or when running on battery saver mode. You can turn it off anytime in Settings.
+        </div>
+      </div>
+      <div class="import-foot">
+        <button class="btn" id="glass-cancel" type="button">Cancel</button>
+        <button class="btn primary" id="glass-confirm" type="button">Enable Hyper Glass</button>
       </div>
     </div>
   </div>
@@ -863,6 +1125,89 @@
         });
       });
 
+      const wcButtons = [
+        document.getElementById("wc-left"),
+        document.getElementById("wc-right")
+      ];
+      let selectedWc = "left";
+      function syncWcPicker(val) {
+        selectedWc = val === "right" ? "right" : "left";
+        wcButtons.forEach((btn) => {
+          const active = btn.dataset.wc === selectedWc;
+          btn.classList.toggle("selected", active);
+          btn.setAttribute("aria-checked", active ? "true" : "false");
+        });
+      }
+      wcButtons.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const next = btn.dataset.wc === "right" ? "right" : "left";
+          if (next === selectedWc) return;
+          syncWcPicker(next);
+          saveSettings();
+        });
+      });
+
+      const paletteButtons = Array.from(document.querySelectorAll(".swatch-btn"));
+      let selectedPalette = "default";
+      function syncPalettePicker(val) {
+        selectedPalette = val || "default";
+        document.documentElement.setAttribute("data-palette", selectedPalette);
+        paletteButtons.forEach((btn) => {
+          const active = btn.dataset.palette === selectedPalette;
+          btn.classList.toggle("selected", active);
+          btn.setAttribute("aria-checked", active ? "true" : "false");
+        });
+      }
+      paletteButtons.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const next = btn.dataset.palette || "default";
+          if (next === selectedPalette) return;
+          syncPalettePicker(next);
+          saveSettings();
+        });
+      });
+
+      const hyperGlassChk = document.getElementById("s-hyper-glass");
+      const glassModal = document.getElementById("glass-modal");
+      function applyHyperGlassAttr(on) {
+        document.documentElement.setAttribute("data-hyper-glass", on ? "true" : "false");
+      }
+      function applyThemeAttr(mode) {
+        let resolved = mode;
+        if (resolved !== "light" && resolved !== "dark") {
+          resolved = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        }
+        document.documentElement.setAttribute("data-theme", resolved);
+      }
+      function applyReduceTransparencyClass(val) {
+        const on = val === true || (val === null && window.matchMedia && window.matchMedia("(prefers-reduced-transparency: reduce)").matches);
+        document.documentElement.classList.toggle("reduce-transparency", Boolean(on));
+      }
+      hyperGlassChk.addEventListener("change", () => {
+        if (hyperGlassChk.checked) {
+          hyperGlassChk.checked = false;
+          glassModal.classList.add("open");
+        } else {
+          applyHyperGlassAttr(false);
+          saveSettings();
+        }
+      });
+      function closeGlassModal() { glassModal.classList.remove("open"); }
+      document.getElementById("glass-close").addEventListener("click", closeGlassModal);
+      document.getElementById("glass-cancel").addEventListener("click", closeGlassModal);
+      glassModal.addEventListener("click", (e) => { if (e.target === glassModal) closeGlassModal(); });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && glassModal.classList.contains("open")) {
+          closeGlassModal();
+        }
+      });
+      document.getElementById("glass-confirm").addEventListener("click", () => {
+        hyperGlassChk.checked = true;
+        applyHyperGlassAttr(true);
+        closeGlassModal();
+        saveSettings();
+      });
+
       async function saveSettings() {
         if (saveInFlight) {
           saveQueued = true;
@@ -874,9 +1219,15 @@
           settings.searchEngine = document.getElementById("s-engine").value;
           settings.onlineSuggestions = document.getElementById("s-online-sug").checked;
           settings.theme = document.getElementById("s-theme").value;
+          applyThemeAttr(settings.theme);
+          settings.themePalette = selectedPalette;
+          settings.hyperGlass = hyperGlassChk.checked;
+          settings.savePasswords = document.getElementById("s-save-passwords").checked;
           settings.tabLayout = selectedLayout;
+          settings.windowControlsPosition = selectedWc;
           settings.reduceMotion = valToOptBool(document.getElementById("s-reduce-motion").value);
           settings.reduceTransparency = valToOptBool(document.getElementById("s-reduce-trans").value);
+          applyReduceTransparencyClass(settings.reduceTransparency);
           const sleepEl = document.getElementById("s-sleep-min");
           const rawSleep = Number(sleepEl.value);
           const clampedSleep = Number.isFinite(rawSleep) ? Math.max(1, Math.min(240, Math.round(rawSleep))) : 10;
@@ -914,9 +1265,17 @@
           document.getElementById("s-engine").value = settings.searchEngine || "duck_duck_go";
           document.getElementById("s-online-sug").checked = Boolean(settings.onlineSuggestions);
           document.getElementById("s-theme").value = settings.theme || "system";
+          applyThemeAttr(settings.theme || "system");
+          syncPalettePicker(settings.themePalette || "default");
+          const hg = Boolean(settings.hyperGlass);
+          hyperGlassChk.checked = hg;
+          applyHyperGlassAttr(hg);
+          document.getElementById("s-save-passwords").checked = settings.savePasswords !== false;
           syncLayoutPicker(settings.tabLayout || "vertical");
+          syncWcPicker(settings.windowControlsPosition || "left");
           document.getElementById("s-reduce-motion").value = optBoolToVal(settings.reduceMotion);
           document.getElementById("s-reduce-trans").value = optBoolToVal(settings.reduceTransparency);
+          applyReduceTransparencyClass(settings.reduceTransparency ?? null);
           document.getElementById("s-sleep-min").value = settings.tabSleepMinutes || 10;
           document.getElementById("s-restore").checked = Boolean(settings.restoreSession);
           document.getElementById("s-popups").checked = Boolean(settings.blockPopups);
@@ -927,7 +1286,7 @@
         }
       }
 
-      ["s-engine", "s-online-sug", "s-theme", "s-reduce-motion", "s-reduce-trans", "s-sleep-min", "s-restore", "s-popups"].forEach((id) => {
+      ["s-engine", "s-online-sug", "s-theme", "s-save-passwords", "s-reduce-motion", "s-reduce-trans", "s-sleep-min", "s-restore", "s-popups"].forEach((id) => {
         document.getElementById(id).addEventListener("change", saveSettings);
       });
 
@@ -1040,6 +1399,8 @@
       const importSource = document.getElementById("import-source");
       const importHistoryChk = document.getElementById("import-history");
       const importFavoritesChk = document.getElementById("import-favorites");
+      const importPasswordsChk = document.getElementById("import-passwords");
+      const importExtensionsChk = document.getElementById("import-extensions");
       const importStatus = document.getElementById("import-status");
       const importRunBtn = document.getElementById("import-run");
       let detectedProfiles = [];
@@ -1054,7 +1415,16 @@
         if (!selected.hasHistory) importHistoryChk.checked = false;
         importFavoritesChk.disabled = !selected.hasFavorites;
         if (!selected.hasFavorites) importFavoritesChk.checked = false;
-        importRunBtn.disabled = !(importHistoryChk.checked || importFavoritesChk.checked);
+        importPasswordsChk.disabled = !selected.hasPasswords;
+        if (!selected.hasPasswords) importPasswordsChk.checked = false;
+        importExtensionsChk.disabled = !selected.hasExtensions;
+        if (!selected.hasExtensions) importExtensionsChk.checked = false;
+        importRunBtn.disabled = !(
+          importHistoryChk.checked ||
+          importFavoritesChk.checked ||
+          importPasswordsChk.checked ||
+          importExtensionsChk.checked
+        );
       }
 
       let lastFocusBeforeImport = null;
@@ -1128,6 +1498,8 @@
       importSource.addEventListener("change", syncImportOptions);
       importHistoryChk.addEventListener("change", syncImportOptions);
       importFavoritesChk.addEventListener("change", syncImportOptions);
+      importPasswordsChk.addEventListener("change", syncImportOptions);
+      importExtensionsChk.addEventListener("change", syncImportOptions);
 
       importRunBtn.addEventListener("click", async () => {
         const id = importSource.value;
@@ -1141,7 +1513,9 @@
             body: JSON.stringify({
               id,
               importHistory: importHistoryChk.checked,
-              importFavorites: importFavoritesChk.checked
+              importFavorites: importFavoritesChk.checked,
+              importPasswords: importPasswordsChk.checked,
+              importExtensions: importExtensionsChk.checked
             })
           });
           const data = await res.json();
@@ -1151,23 +1525,215 @@
             return;
           }
           const hCount = Number(data.historyImported) || 0;
-          const fCount = Number(data.favoritesImported) || 0;
-          const hWord = hCount === 1 ? "entry" : "entries";
-          const fWord = fCount === 1 ? "favorite" : "favorites";
-          const summary = `Imported ${hCount} history ${hWord} and ${fCount} ${fWord} from ${data.browser || "browser"}.`;
-          importStatus.textContent = summary;
-          showToast("Browser data imported");
+          const bCount = Number(data.bookmarksImported) || 0;
+          const pCount = Number(data.passwordsImported) || 0;
+          const pSkip = Number(data.passwordsSkipped) || 0;
+          const eCount = Number(data.extensionsFound) || 0;
+          const parts = [];
+          if (importHistoryChk.checked) parts.push(`${hCount} history`);
+          if (importFavoritesChk.checked) parts.push(`${bCount} bookmarks`);
+          if (importPasswordsChk.checked) parts.push(`${pCount} passwords${pSkip ? ` (${pSkip} skipped)` : ""}`);
+          if (importExtensionsChk.checked && eCount > 0) parts.push(`${eCount} extensions queued`);
+          const warnings = Array.isArray(data.warnings) ? data.warnings.filter(Boolean) : [];
+          const summary = parts.length > 0
+            ? `Imported ${parts.join(", ")} from ${data.browser || "browser"}.`
+            : `Finished import from ${data.browser || "browser"}.`;
+          importStatus.textContent = warnings.length > 0 ? `${summary} Warning: ${warnings.join("; ")}` : summary;
+          showToast(warnings.length > 0 ? "Import completed with warnings" : "Browser data imported");
           loadHistory();
+          loadPasswords();
           load();
-          importRunBtn.disabled = true;
+          syncImportOptions();
         } catch (_) {
           importStatus.textContent = "Import failed.";
           importRunBtn.disabled = false;
         }
       });
 
+      const pwQuery = document.getElementById("pw-q");
+      const pwList = document.getElementById("pw-list");
+      const pwBadge = document.getElementById("pw-enc-badge");
+      let pwTimer = null;
+
+      async function loadPasswords() {
+        const q = encodeURIComponent(pwQuery.value.trim());
+        try {
+          const res = await fetch("/api/passwords?q=" + q);
+          if (!res.ok) return;
+          const data = await res.json();
+          if (data.encryption) pwBadge.textContent = `🔒 ${data.encryption}`;
+          const rows = Array.isArray(data.entries) ? data.entries : [];
+          pwList.replaceChildren();
+          if (rows.length === 0) {
+            const empty = document.createElement("div");
+            empty.className = "hist-empty";
+            empty.textContent = "No saved passwords yet.";
+            pwList.appendChild(empty);
+            return;
+          }
+          rows.forEach((entry) => {
+            const row = document.createElement("div");
+            row.className = "pw-row";
+            const meta = document.createElement("div");
+            meta.className = "pw-meta";
+            const org = document.createElement("div");
+            org.className = "pw-origin";
+            org.textContent = entry.origin;
+            const sub = document.createElement("div");
+            sub.className = "pw-sub";
+            const userSpan = document.createElement("span");
+            userSpan.textContent = entry.username;
+            const secSpan = document.createElement("span");
+            secSpan.className = "pw-secret";
+            secSpan.textContent = "••••••••";
+            sub.appendChild(userSpan);
+            sub.appendChild(secSpan);
+            meta.appendChild(org);
+            meta.appendChild(sub);
+
+            const acts = document.createElement("div");
+            acts.className = "pw-actions";
+            let revealed = null;
+            const revBtn = document.createElement("button");
+            revBtn.className = "btn";
+            revBtn.type = "button";
+            revBtn.textContent = "Show";
+            revBtn.addEventListener("click", async () => {
+              if (revealed !== null) {
+                revealed = null;
+                secSpan.textContent = "••••••••";
+                revBtn.textContent = "Show";
+                return;
+              }
+              try {
+                const r = await fetch("/api/passwords/reveal", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ id: entry.id })
+                });
+                const d = await r.json().catch(() => ({}));
+                if (r.ok && d.password !== undefined) {
+                  revealed = d.password;
+                  secSpan.textContent = revealed;
+                  revBtn.textContent = "Hide";
+                } else {
+                  showToast(d.error || "Could not decrypt password");
+                }
+              } catch (_) {
+                showToast("Could not decrypt password");
+              }
+            });
+            const copyBtn = document.createElement("button");
+            copyBtn.className = "btn";
+            copyBtn.type = "button";
+            copyBtn.textContent = "Copy";
+            copyBtn.addEventListener("click", async () => {
+              let pw = revealed;
+              if (pw === null) {
+                try {
+                  const r = await fetch("/api/passwords/reveal", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ id: entry.id })
+                  });
+                  const d = await r.json().catch(() => ({}));
+                  if (!r.ok || d.password === undefined) {
+                    showToast(d.error || "Could not decrypt password");
+                    return;
+                  }
+                  pw = d.password;
+                } catch (_) {
+                  showToast("Could not decrypt password");
+                  return;
+                }
+              }
+              try {
+                await navigator.clipboard.writeText(pw);
+                showToast("Password copied");
+              } catch (_) {
+                showToast("Clipboard unavailable");
+              }
+            });
+            const delBtn = document.createElement("button");
+            delBtn.className = "hist-del";
+            delBtn.type = "button";
+            delBtn.title = "Delete password";
+            delBtn.textContent = "×";
+            delBtn.addEventListener("click", async () => {
+              if (!window.confirm(`Delete saved password for ${entry.origin}?`)) return;
+              try {
+                const r = await fetch("/api/passwords/delete", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ id: entry.id })
+                });
+                if (!r.ok) {
+                  showToast("Could not delete password");
+                  return;
+                }
+                loadPasswords();
+                showToast("Password deleted");
+              } catch (_) {
+                showToast("Could not delete password");
+              }
+            });
+            acts.appendChild(revBtn);
+            acts.appendChild(copyBtn);
+            acts.appendChild(delBtn);
+            row.appendChild(meta);
+            row.appendChild(acts);
+            pwList.appendChild(row);
+          });
+        } catch (_) {}
+      }
+
+      pwQuery.addEventListener("input", () => {
+        clearTimeout(pwTimer);
+        pwTimer = setTimeout(loadPasswords, 140);
+      });
+      document.getElementById("pw-add-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const origin = document.getElementById("pw-origin").value.trim();
+        const username = document.getElementById("pw-user").value.trim();
+        const password = document.getElementById("pw-pass").value;
+        try {
+          const r = await fetch("/api/passwords", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ origin, username, password })
+          });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) {
+            showToast(d.error || "Could not save password");
+            return;
+          }
+          document.getElementById("pw-origin").value = "";
+          document.getElementById("pw-user").value = "";
+          document.getElementById("pw-pass").value = "";
+          loadPasswords();
+          showToast("Password encrypted & saved");
+        } catch (_) {
+          showToast("Could not save password");
+        }
+      });
+      document.getElementById("pw-clear").addEventListener("click", async () => {
+        if (!window.confirm("Delete all saved passwords from your encrypted vault?")) return;
+        try {
+          const r = await fetch("/api/passwords/clear", { method: "POST" });
+          if (!r.ok) {
+            showToast("Could not clear passwords");
+            return;
+          }
+          loadPasswords();
+          showToast("Passwords cleared");
+        } catch (_) {
+          showToast("Could not clear passwords");
+        }
+      });
+
       load();
       loadHistory();
+      loadPasswords();
       loadProfiles();
 
       async function loadProfiles() {
@@ -1298,6 +1864,84 @@
         }
       });
 
+      const updateBtn = document.getElementById("btn-check-update");
+      const updateStatus = document.getElementById("update-status");
+      let updateState = "idle";
+      let updatePollTimer = null;
+
+      function applyUpdateStatus(info) {
+        if (!info) return;
+        updateState = info.state || "idle";
+        if (updateState === "checking") {
+          updateBtn.disabled = true;
+          updateBtn.textContent = "Checking…";
+          updateStatus.textContent = info.message || "Checking GitHub releases…";
+        } else if (updateState === "ready") {
+          updateBtn.disabled = false;
+          updateBtn.textContent = info.version ? `Restart to Install ${info.version}` : "Restart to Update";
+          updateStatus.textContent = info.message || "Update ready. Restart Lumen to apply.";
+        } else if (updateState === "up_to_date") {
+          updateBtn.disabled = false;
+          updateBtn.textContent = "Check Again";
+          updateStatus.textContent = info.message || "You're already on the latest version.";
+        } else if (updateState === "exempt") {
+          updateBtn.disabled = true;
+          updateBtn.textContent = "Update Unavailable";
+          updateStatus.textContent = info.message || "Demo / unreleased build is exempt from updates.";
+        } else if (updateState === "error") {
+          updateBtn.disabled = false;
+          updateBtn.textContent = "Retry Update Check";
+          updateStatus.textContent = info.message || "Failed to check for updates.";
+        } else {
+          updateBtn.disabled = false;
+          updateBtn.textContent = "Update to Latest Version";
+        }
+      }
+
+      async function pollUpdateStatus() {
+        try {
+          const r = await fetch("/api/update/status");
+          if (!r.ok) return;
+          const info = await r.json();
+          applyUpdateStatus(info);
+          if (info.state !== "checking" && updatePollTimer) {
+            clearInterval(updatePollTimer);
+            updatePollTimer = null;
+          }
+        } catch (_) {}
+      }
+
+      updateBtn.addEventListener("click", async () => {
+        if (updateState === "ready") {
+          updateBtn.disabled = true;
+          updateBtn.textContent = "Restarting…";
+          try {
+            await fetch("/api/update/restart", { method: "POST" });
+          } catch (_) {
+            updateBtn.disabled = false;
+            updateBtn.textContent = "Restart to Update";
+          }
+          return;
+        }
+        updateBtn.disabled = true;
+        updateBtn.textContent = "Checking…";
+        updateStatus.textContent = "Checking GitHub releases…";
+        try {
+          const r = await fetch("/api/update/check", { method: "POST" });
+          if (r.ok) {
+            const info = await r.json();
+            applyUpdateStatus(info);
+            if (info.state === "checking" && !updatePollTimer) {
+              updatePollTimer = setInterval(pollUpdateStatus, 700);
+            }
+          } else {
+            applyUpdateStatus({ state: "error", message: "Update check request failed." });
+          }
+        } catch (_) {
+          applyUpdateStatus({ state: "error", message: "Could not reach update service." });
+        }
+      });
+
       (async function loadVersion() {
         const verEl = document.getElementById("about-version");
         const chEl = document.getElementById("about-channel");
@@ -1305,10 +1949,11 @@
           const r = await fetch("/api/version");
           if (!r.ok) throw new Error();
           const info = await r.json();
-          verEl.textContent = info.version ? `v${info.version}` : "Unknown";
+          verEl.textContent = info.displayVersion || (info.version ? `V${String(info.version).replace(/^[vV]/, "").split(/[-+]/)[0]}` : "Unknown");
           chEl.textContent = info.autoUpdateExempt
-            ? "Demo / Unreleased build (auto-update exempt)"
+            ? "Unreleased build (auto-update exempt)"
             : "Stable release channel";
+          pollUpdateStatus();
         } catch (_) {
           verEl.textContent = "Unavailable";
         }

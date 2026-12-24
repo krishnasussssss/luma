@@ -167,7 +167,7 @@ fn finalise(
 }
 
 /// Prepares a folder that is loaded from where the user keeps it.
-pub(super) fn in_place(
+pub(in crate::app) fn in_place(
     profile_dir: PathBuf,
     folder: PathBuf,
     origin: Origin,

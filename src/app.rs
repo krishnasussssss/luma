@@ -9,7 +9,10 @@ use crate::platform::{
     open_path_in_os,
 };
 use crate::profiles::{BrowserProfile, ProfileManager, cleanup_deleted_profile_disk};
-use crate::storage::{BrowserSettings, SavedSessionTab, StorageService, TabLayout, ThemePreference};
+use crate::storage::{
+    BrowserSettings, SavedSessionTab, StorageService, TabLayout, ThemePreference,
+    WindowControlsPosition,
+};
 use crate::tabs::{CloseResult, Tab, TabGroupId, TabId, TabManager};
 use crate::ui_bridge::{
     BookmarkOverlayItem, BookmarksOverlayPayload, ContextMenuPayload, DownloadToastPayload,
@@ -2543,6 +2546,135 @@ fn handle_ui_command(
             );
             if ui_state.bookmarks_overlay_open {
                 push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+            }
+        }
+        UiCommand::TogglePictureInPicture => {
+            if let Some(wv) = tabs.active_tab().webview.as_ref() {
+                let _ = wv.evaluate_script(
+                    r#"(function(){
+                        if (!document.pictureInPictureEnabled) return;
+                        if (document.pictureInPictureElement) {
+                            document.exitPictureInPicture().catch(function(){});
+                            return;
+                        }
+                        var videos = Array.prototype.slice.call(document.querySelectorAll('video'));
+                        var best = null, bestScore = -1;
+                        videos.forEach(function(v) {
+                            var r = v.getBoundingClientRect();
+                            var area = Math.max(0, r.width) * Math.max(0, r.height);
+                            if (area < 400) return;
+                            var score = area + (!v.paused ? 1e9 : 0) + (!v.muted ? 1e8 : 0);
+                            if (score > bestScore) { bestScore = score; best = v; }
+                        });
+                        if (!best) return;
+                        best.removeAttribute('disablepictureinpicture');
+                        best.disablePictureInPicture = false;
+                        if (typeof best.requestPictureInPicture === 'function') {
+                            best.requestPictureInPicture().catch(function(){});
+                        }
+                    })();"#,
+                );
+                let _ = wv.focus();
+            }
+        }
+        UiCommand::SearchImage {
+            data_url,
+            mime,
+            filename,
+            prompt,
+        } => {
+            let safe_mime = match mime.trim().to_ascii_lowercase().as_str() {
+                "image/png" => "image/png",
+                "image/jpeg" | "image/jpg" => "image/jpeg",
+                "image/webp" => "image/webp",
+                "image/gif" => "image/gif",
+                _ => {
+                    if data_url.starts_with("data:image/jpeg") {
+                        "image/jpeg"
+                    } else if data_url.starts_with("data:image/webp") {
+                        "image/webp"
+                    } else if data_url.starts_with("data:image/gif") {
+                        "image/gif"
+                    } else {
+                        "image/png"
+                    }
+                }
+            };
+            if data_url.starts_with("data:image/")
+                && let Some((_, b64)) = data_url.split_once(";base64,")
+                && !b64.is_empty()
+                && b64.len() <= 8 * 1024 * 1024
+            {
+                let safe_name = {
+                    let s: String = filename
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                        .take(48)
+                        .collect();
+                    if s.is_empty() {
+                        match safe_mime {
+                            "image/jpeg" => "image.jpg".to_string(),
+                            "image/webp" => "image.webp".to_string(),
+                            "image/gif" => "image.gif".to_string(),
+                            _ => "image.png".to_string(),
+                        }
+                    } else {
+                        s
+                    }
+                };
+                let b64_json = serde_json::to_string(b64).unwrap_or_else(|_| "\"\"".to_string());
+                let mime_json = serde_json::to_string(safe_mime).unwrap_or_else(|_| "\"image/png\"".to_string());
+                let name_json = serde_json::to_string(&safe_name).unwrap_or_else(|_| "\"image.png\"".to_string());
+                let prompt_trimmed = prompt.trim();
+                let q_field = if prompt_trimmed.is_empty() {
+                    String::new()
+                } else {
+                    let q_esc = html_escape(prompt_trimmed);
+                    format!(r#"<input type="hidden" name="q" value="{q_esc}">"#)
+                };
+                let html = format!(
+                    r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Google Image Search</title>
+<style>body{{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#1e1e1e;color:#f5f5f7;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}}
+.box{{text-align:center;padding:24px}}button{{margin-top:14px;padding:8px 16px;border-radius:8px;border:none;background:#0a84ff;color:#fff;font-size:13px;font-weight:600;cursor:pointer}}</style>
+</head><body><div class="box"><div>Searching with Google Images…</div>
+<form id="f" method="POST" action="https://lens.google.com/v3/upload" enctype="multipart/form-data">
+<input id="fi" type="file" name="encoded_image" hidden>{q_field}
+<button type="submit">Continue to Google Images</button>
+</form></div>
+<script>(function(){{
+  var b64 = {b64_json};
+  var mime = {mime_json};
+  var name = {name_json};
+  var bin = atob(b64);
+  var arr = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  var file = new File([arr], name, {{ type: mime }});
+  var dt = new DataTransfer();
+  dt.items.add(file);
+  document.getElementById('fi').files = dt.files;
+  document.getElementById('f').submit();
+}})();</script></body></html>"#
+                );
+                let tab = tabs.active_tab_mut();
+                tab.omnibox_draft = None;
+                tab.url = "https://lens.google.com/".to_string();
+                tab.title = "Google Image Search".to_string();
+                tab.is_loading = true;
+                tab.is_sleeping = false;
+                if let Some(wv) = tab.webview.as_ref() {
+                    let _ = wv.load_html(&html);
+                    let _ = wv.focus();
+                }
+                push_all_ui(
+                    tabs,
+                    ui_state,
+                    env,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
+                    current_theme,
+                    platform,
+                );
             }
         }
         UiCommand::OpenBookmarks => {
@@ -5191,6 +5323,8 @@ fn serve_internal_page(
                 });
                 parsed.favorites.truncate(8);
                 parsed.tab_sleep_minutes = parsed.tab_sleep_minutes.clamp(1, 240);
+                parsed.theme_palette =
+                    crate::storage::normalize_theme_palette(&parsed.theme_palette).to_string();
                 if let Err(err) = storage.save_settings(&parsed) {
                     return json_response(
                         500,
@@ -5254,11 +5388,56 @@ fn serve_internal_page(
         let exempt = crate::updater::is_unreleased_or_demo_version(v);
         let bytes = serde_json::json!({
             "version": v,
+            "displayVersion": crate::updater::display_version(v),
             "autoUpdateExempt": exempt,
         })
         .to_string()
         .into_bytes();
         return json_response(200, bytes);
+    }
+
+    if path == "/api/update/status" && method == Method::GET {
+        let snap = manual_update_status_snapshot();
+        let bytes = serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec());
+        return json_response(200, bytes);
+    }
+
+    if path == "/api/update/check" && method == Method::POST {
+        let cur = crate::updater::CURRENT_VERSION;
+        if crate::updater::is_unreleased_or_demo_version(cur) {
+            set_manual_update_status("exempt", None, Some("Demo / unreleased builds are exempt from updates."));
+        } else if !is_manual_update_checking() {
+            set_manual_update_status("checking", None, Some("Checking GitHub releases…"));
+            let proxy_upd = proxy.clone();
+            std::thread::spawn(move || match crate::updater::check_and_stage_update() {
+                Ok(Some(version)) => {
+                    set_manual_update_status(
+                        "ready",
+                        Some(version.clone()),
+                        Some("Update downloaded. Restart Lumen to finish installing."),
+                    );
+                    let _ = proxy_upd.send_event(AppEvent::UpdateReady { version });
+                }
+                Ok(None) => {
+                    set_manual_update_status(
+                        "up_to_date",
+                        None,
+                        Some("You're already on the latest version."),
+                    );
+                }
+                Err(err) => {
+                    set_manual_update_status("error", None, Some(&err));
+                }
+            });
+        }
+        let snap = manual_update_status_snapshot();
+        let bytes = serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec());
+        return json_response(200, bytes);
+    }
+
+    if path == "/api/update/restart" && method == Method::POST {
+        let _ = proxy.send_event(AppEvent::Ui(UiCommand::RestartToUpdate));
+        return json_response(200, br#"{"ok":true}"#.to_vec());
     }
 
     let extensions_api = extensions::api::ApiContext {
@@ -5272,6 +5451,106 @@ fn serve_internal_page(
         return resp;
     }
 
+    if path == "/api/passwords" && method == Method::GET {
+        let q: String = req
+            .uri()
+            .query()
+            .and_then(|qs| {
+                url::form_urlencoded::parse(qs.as_bytes())
+                    .find(|(k, _)| k == "q")
+                    .map(|(_, v)| v.into_owned())
+            })
+            .unwrap_or_default()
+            .chars()
+            .take(256)
+            .collect();
+        let entries = storage.list_passwords(&q);
+        let mut payload = serde_json::json!({
+            "encryption": crate::crypto::encryption_label(),
+            "entries": entries,
+        });
+        if let Some(warn) = storage.vault_error() {
+            payload["warning"] = serde_json::Value::String(warn.to_string());
+        }
+        let bytes = payload.to_string().into_bytes();
+        return json_response(200, bytes);
+    }
+
+    if path == "/api/passwords" && method == Method::POST {
+        if req.body().len() > 64 * 1024 {
+            return json_response(413, br#"{"ok":false,"error":"payload too large"}"#.to_vec());
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SavePwReq {
+            origin: String,
+            username: String,
+            password: String,
+        }
+        return match serde_json::from_slice::<SavePwReq>(req.body()) {
+            Ok(parsed) => match storage.save_password(&parsed.origin, &parsed.username, &parsed.password) {
+                Ok(()) => json_response(200, br#"{"ok":true}"#.to_vec()),
+                Err(err) => {
+                    let body = serde_json::json!({ "ok": false, "error": err })
+                        .to_string()
+                        .into_bytes();
+                    json_response(400, body)
+                }
+            },
+            Err(_) => json_response(400, br#"{"ok":false,"error":"invalid json"}"#.to_vec()),
+        };
+    }
+
+    if path == "/api/passwords/reveal" && method == Method::POST {
+        if req.body().len() > 64 * 1024 {
+            return json_response(413, br#"{"ok":false,"error":"payload too large"}"#.to_vec());
+        }
+        #[derive(Deserialize)]
+        struct IdReq {
+            id: i64,
+        }
+        return match serde_json::from_slice::<IdReq>(req.body()) {
+            Ok(parsed) => match storage.reveal_password(parsed.id) {
+                Ok(password) => {
+                    let body = serde_json::json!({ "ok": true, "password": password })
+                        .to_string()
+                        .into_bytes();
+                    json_response(200, body)
+                }
+                Err(err) => {
+                    let body = serde_json::json!({ "ok": false, "error": err })
+                        .to_string()
+                        .into_bytes();
+                    json_response(404, body)
+                }
+            },
+            Err(_) => json_response(400, br#"{"ok":false,"error":"invalid json"}"#.to_vec()),
+        };
+    }
+
+    if path == "/api/passwords/delete" && method == Method::POST {
+        if req.body().len() > 64 * 1024 {
+            return json_response(413, br#"{"ok":false,"error":"payload too large"}"#.to_vec());
+        }
+        #[derive(Deserialize)]
+        struct IdReq {
+            id: i64,
+        }
+        return match serde_json::from_slice::<IdReq>(req.body()) {
+            Ok(parsed) => {
+                let ok = storage.delete_password(parsed.id);
+                let body = serde_json::json!({ "ok": ok }).to_string().into_bytes();
+                json_response(200, body)
+            }
+            Err(_) => json_response(400, br#"{"ok":false,"error":"invalid json"}"#.to_vec()),
+        };
+    }
+
+    if path == "/api/passwords/clear" && method == Method::POST {
+        storage.clear_passwords();
+        return json_response(200, br#"{"ok":true}"#.to_vec());
+    }
+
     if path == "/api/import/browsers" && method == Method::GET {
         let browsers = crate::importer::detect_browsers();
         let bytes = serde_json::to_vec(&browsers).unwrap_or_else(|_| b"[]".to_vec());
@@ -5279,6 +5558,9 @@ fn serve_internal_page(
     }
 
     if path == "/api/import/run" && method == Method::POST {
+        if req.body().len() > 64 * 1024 {
+            return json_response(413, br#"{"ok":false,"error":"payload too large"}"#.to_vec());
+        }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct ImportReq {
@@ -5287,22 +5569,85 @@ fn serve_internal_page(
             import_history: bool,
             #[serde(default = "default_true")]
             import_favorites: bool,
+            #[serde(default = "default_true")]
+            import_passwords: bool,
+            #[serde(default = "default_false")]
+            import_extensions: bool,
         }
         fn default_true() -> bool {
             true
         }
+        fn default_false() -> bool {
+            false
+        }
+        static IMPORT_OP_SEQ: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(1 << 62);
         return match serde_json::from_slice::<ImportReq>(req.body()) {
             Ok(parsed) => match crate::importer::import_browser_data(
                 &parsed.id,
                 parsed.import_history,
                 parsed.import_favorites,
+                parsed.import_passwords,
+                parsed.import_extensions && !is_private,
                 storage,
             ) {
                 Ok(res) => {
                     if res.favorites_imported > 0 {
                         let _ = proxy.send_event(AppEvent::SettingsUpdated(storage.load_settings()));
                     }
-                    let bytes = serde_json::to_vec(&res).unwrap_or_else(|_| b"{}".to_vec());
+                    let mut extensions_queued = 0usize;
+                    let mut extensions_failed = 0usize;
+                    if !is_private && !res.extension_folders.is_empty() {
+                        let app_root = dirs::data_local_dir()
+                            .unwrap_or_else(std::env::temp_dir)
+                            .join("Lumen");
+                        let dir_opt = profiles.lock().ok().and_then(|mgr| {
+                            mgr.profiles()
+                                .iter()
+                                .find(|p| p.id == profile_id)
+                                .map(|p| p.storage_dir(&app_root))
+                        });
+                        if let Some(dir) = dir_opt {
+                            for folder in &res.extension_folders {
+                                let ok = folder
+                                    .canonicalize()
+                                    .ok()
+                                    .and_then(|canonical| {
+                                        let origin = extensions::registry::Origin::Folder(canonical);
+                                        extensions::registry::in_place(
+                                            dir.clone(),
+                                            folder.clone(),
+                                            origin,
+                                        )
+                                        .ok()
+                                    })
+                                    .map(|prepared| {
+                                        let op_id = IMPORT_OP_SEQ
+                                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                        let _ = proxy.send_event(AppEvent::Extension(
+                                            extensions::ExtensionEvent::Install {
+                                                op_id,
+                                                profile_id: profile_id.to_string(),
+                                                prepared,
+                                            },
+                                        ));
+                                    })
+                                    .is_some();
+                                if ok {
+                                    extensions_queued += 1;
+                                } else {
+                                    extensions_failed += 1;
+                                }
+                            }
+                        } else {
+                            extensions_failed = res.extension_folders.len();
+                        }
+                    }
+                    let mut payload = serde_json::to_value(&res)
+                        .unwrap_or_else(|_| serde_json::json!({}));
+                    payload["extensionsQueued"] = serde_json::json!(extensions_queued);
+                    payload["extensionsFailed"] = serde_json::json!(extensions_failed);
+                    let bytes = serde_json::to_vec(&payload).unwrap_or_else(|_| b"{}".to_vec());
                     json_response(200, bytes)
                 }
                 Err(err) => {
@@ -5985,11 +6330,14 @@ fn push_toolbar_state(
         downloading_active: env.downloads.lock().map(|d| d.has_active()).unwrap_or(false),
         is_bookmarked: env.storage.is_bookmarked(&tab.url),
         bookmark_count: env.storage.bookmark_count(),
+        is_playing_audio: tab.is_playing_audio,
         is_private: env.is_effective_private(),
         zoom_pct: (tab.zoom_factor * 100.0).round() as u32,
         profile_id: env.active_profile_id.clone(),
         profile_name,
         theme: theme_str(theme),
+        theme_palette: env.settings.theme_palette.clone(),
+        hyper_glass: env.settings.hyper_glass,
         reduce_motion: acc.reduce_motion,
         reduce_transparency: acc.reduce_transparency,
         suggestions_open: ui_state.suggestions.as_ref().is_some_and(|v| !v.is_empty()),
@@ -5998,6 +6346,10 @@ fn push_toolbar_state(
             .visible_split_pair()
             .and_then(|_| tabs.split_side(tab.id)),
         tab_layout: if horizontal { "horizontal" } else { "vertical" },
+        window_controls_position: match env.settings.window_controls_position {
+            WindowControlsPosition::Left => "left",
+            WindowControlsPosition::Right => "right",
+        },
         tabs: tab_snapshots,
         groups: group_snapshots,
     };
@@ -6069,6 +6421,8 @@ fn push_sidebar_state(
         expanded: ui_state.is_sidebar_expanded(tabs),
         is_private: env.is_effective_private(),
         theme: theme_str(theme),
+        theme_palette: env.settings.theme_palette.clone(),
+        hyper_glass: env.settings.hyper_glass,
         reduce_motion: acc.reduce_motion,
         reduce_transparency: acc.reduce_transparency,
     };
@@ -6650,6 +7004,60 @@ fn resolve_effective_theme(os_theme: Theme, pref: &ThemePreference, is_private: 
         Theme::Dark
     } else {
         resolve_theme(os_theme, pref)
+    }
+}
+
+#[derive(Clone)]
+struct ManualUpdateState {
+    state: &'static str,
+    version: Option<String>,
+    message: String,
+}
+
+fn manual_update_cell() -> &'static Mutex<ManualUpdateState> {
+    static CELL: OnceLock<Mutex<ManualUpdateState>> = OnceLock::new();
+    CELL.get_or_init(|| {
+        Mutex::new(ManualUpdateState {
+            state: "idle",
+            version: None,
+            message: String::new(),
+        })
+    })
+}
+
+fn is_manual_update_checking() -> bool {
+    manual_update_cell()
+        .lock()
+        .is_ok_and(|g| g.state == "checking")
+}
+
+fn set_manual_update_status(state: &'static str, version: Option<String>, message: Option<&str>) {
+    if let Ok(mut g) = manual_update_cell().lock() {
+        g.state = state;
+        g.version = version;
+        g.message = message.unwrap_or("").to_string();
+    }
+}
+
+fn manual_update_status_snapshot() -> serde_json::Value {
+    let cur = crate::updater::CURRENT_VERSION;
+    let display = crate::updater::display_version(cur);
+    if let Ok(g) = manual_update_cell().lock() {
+        serde_json::json!({
+            "state": g.state,
+            "version": g.version,
+            "message": g.message,
+            "currentVersion": cur,
+            "displayVersion": display,
+        })
+    } else {
+        serde_json::json!({
+            "state": "idle",
+            "version": serde_json::Value::Null,
+            "message": "",
+            "currentVersion": cur,
+            "displayVersion": display,
+        })
     }
 }
 

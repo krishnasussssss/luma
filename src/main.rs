@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod adblock;
 mod adblock_resources;
 mod app;
+mod crypto;
 mod downloads;
 mod importer;
 mod platform;

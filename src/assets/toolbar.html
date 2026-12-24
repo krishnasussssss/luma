@@ -54,6 +54,63 @@
       background: #3B3B5E;
     }
 
+    /* Curated solid & gradient theme palettes */
+    html:not([data-private="true"])[data-palette="ocean"] { --accent: #0A84FF; --bg-chrome: #EAF3FF; }
+    html:not([data-private="true"])[data-palette="ocean"][data-theme="dark"] { --accent: #389BFF; --bg-chrome: #0B192C; }
+    html:not([data-private="true"])[data-palette="emerald"] { --accent: #10B981; --bg-chrome: #E6F8F2; }
+    html:not([data-private="true"])[data-palette="emerald"][data-theme="dark"] { --accent: #34D399; --bg-chrome: #0A201A; }
+    html:not([data-private="true"])[data-palette="rose"] { --accent: #F43F5E; --bg-chrome: #FFF0F3; }
+    html:not([data-private="true"])[data-palette="rose"][data-theme="dark"] { --accent: #FB7185; --bg-chrome: #2A0F17; }
+    html:not([data-private="true"])[data-palette="amber"] { --accent: #D97706; --bg-chrome: #FFF7E8; }
+    html:not([data-private="true"])[data-palette="amber"][data-theme="dark"] { --accent: #FBBF24; --bg-chrome: #241908; }
+    html:not([data-private="true"])[data-palette="violet"] { --accent: #8B5CF6; --bg-chrome: #F3EEFF; }
+    html:not([data-private="true"])[data-palette="violet"][data-theme="dark"] { --accent: #A78BFA; --bg-chrome: #19102D; }
+    html:not([data-private="true"])[data-palette="graphite"] { --accent: #475569; --bg-chrome: #EDF0F4; }
+    html:not([data-private="true"])[data-palette="graphite"][data-theme="dark"] { --accent: #94A3B8; --bg-chrome: #141920; }
+
+    html:not([data-private="true"])[data-palette="aurora"] { --accent: #6366F1; --bg-chrome: linear-gradient(110deg, #E0F2FE 0%, #EDE9FE 55%, #FCE7F3 100%); }
+    html:not([data-private="true"])[data-palette="aurora"][data-theme="dark"] { --accent: #818CF8; --bg-chrome: linear-gradient(110deg, #0C1F38 0%, #1F143B 55%, #2B122A 100%); }
+    html:not([data-private="true"])[data-palette="sunset"] { --accent: #EC4899; --bg-chrome: linear-gradient(110deg, #FFEDD5 0%, #FCE7F3 100%); }
+    html:not([data-private="true"])[data-palette="sunset"][data-theme="dark"] { --accent: #F472B6; --bg-chrome: linear-gradient(110deg, #2B160C 0%, #2D1123 100%); }
+    html:not([data-private="true"])[data-palette="midnight"] { --accent: #6366F1; --bg-chrome: linear-gradient(110deg, #E0E7FF 0%, #DBEAFE 100%); }
+    html:not([data-private="true"])[data-palette="midnight"][data-theme="dark"] { --accent: #818CF8; --bg-chrome: linear-gradient(110deg, #1E1B4B 0%, #0F172A 100%); }
+    html:not([data-private="true"])[data-palette="matcha"] { --accent: #0D9488; --bg-chrome: linear-gradient(110deg, #CCFBF1 0%, #ECFCCB 100%); }
+    html:not([data-private="true"])[data-palette="matcha"][data-theme="dark"] { --accent: #2DD4BF; --bg-chrome: linear-gradient(110deg, #092524 0%, #18260E 100%); }
+    html:not([data-private="true"])[data-palette="sakura"] { --accent: #DB2777; --bg-chrome: linear-gradient(110deg, #FFE4E6 0%, #F3E8FF 100%); }
+    html:not([data-private="true"])[data-palette="sakura"][data-theme="dark"] { --accent: #F472B6; --bg-chrome: linear-gradient(110deg, #2B1219 0%, #221330 100%); }
+    html:not([data-private="true"])[data-palette="cyber"] { --accent: #06B6D4; --bg-chrome: linear-gradient(110deg, #CFFAFE 0%, #E0E7FF 100%); }
+    html:not([data-private="true"])[data-palette="cyber"][data-theme="dark"] { --accent: #22D3EE; --bg-chrome: linear-gradient(110deg, #08242C 0%, #171A38 100%); }
+
+    /* Experimental Hyper Glass UI */
+    html[data-hyper-glass="true"]:not(.reduce-transparency) body,
+    html[data-hyper-glass="true"]:not(.reduce-transparency) #toolbar,
+    html[data-hyper-glass="true"]:not(.reduce-transparency) #htab-bar,
+    html[data-hyper-glass="true"]:not(.reduce-transparency) #htab-strip {
+      backdrop-filter: blur(28px) saturate(190%);
+      -webkit-backdrop-filter: blur(28px) saturate(190%);
+    }
+    html[data-hyper-glass="true"]:not(.reduce-transparency) .address-wrap {
+      background: rgba(255, 255, 255, 0.36);
+      border: 1px solid rgba(255, 255, 255, 0.45);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 6px 20px rgba(0, 0, 0, 0.10);
+      backdrop-filter: blur(22px) saturate(180%);
+    }
+    html[data-hyper-glass="true"][data-theme="dark"]:not(.reduce-transparency) .address-wrap {
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 8px 24px rgba(0, 0, 0, 0.36);
+    }
+    html[data-hyper-glass="true"]:not(.reduce-transparency) .icon-btn:hover,
+    html[data-hyper-glass="true"]:not(.reduce-transparency) .htab.active {
+      background: rgba(255, 255, 255, 0.32);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 4px 14px rgba(0, 0, 0, 0.12);
+    }
+    html[data-hyper-glass="true"][data-theme="dark"]:not(.reduce-transparency) .icon-btn:hover,
+    html[data-hyper-glass="true"][data-theme="dark"]:not(.reduce-transparency) .htab.active {
+      background: rgba(255, 255, 255, 0.13);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 6px 18px rgba(0, 0, 0, 0.34);
+    }
+
     * {
       box-sizing: border-box;
       user-select: none;
@@ -501,6 +558,52 @@
       fill: none;
     }
 
+    .address-wrap.drag-image {
+      box-shadow: 0 0 0 2px var(--accent), var(--shadow-focus);
+    }
+
+    .img-search-btn {
+      width: 24px;
+      height: 24px;
+      margin-left: 4px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      flex-shrink: 0;
+      transition: background-color 120ms ease, color 120ms ease, transform 130ms var(--spring);
+    }
+
+    .img-search-btn:hover {
+      background: var(--surface-subtle);
+      color: var(--accent);
+    }
+
+    .img-search-btn:active {
+      transform: scale(0.90);
+    }
+
+    .img-search-btn svg {
+      width: 14px;
+      height: 14px;
+      stroke: currentColor;
+      stroke-width: 1.75;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      fill: none;
+    }
+
+    #btn-pip.playing {
+      color: var(--accent);
+      border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+      background: color-mix(in srgb, var(--accent) 12%, transparent);
+    }
+
     #address-input {
       width: 100%;
       border: none;
@@ -584,8 +687,33 @@
       position: fixed;
       top: 15px;
       left: 14px;
+      right: auto;
       z-index: 40;
       padding: 0;
+    }
+
+    html[data-layout="horizontal"][data-win-controls="right"] #htab-bar {
+      padding: 4px 86px 0 10px;
+    }
+
+    html[data-layout="horizontal"][data-win-controls="right"] .traffic-lights {
+      left: auto;
+      right: 14px;
+      flex-direction: row-reverse;
+    }
+
+    html[data-layout="vertical"][data-win-controls="right"] #toolbar {
+      padding: 0 88px 0 12px;
+    }
+
+    html[data-layout="vertical"][data-win-controls="right"] .traffic-lights {
+      position: fixed;
+      top: 18px;
+      right: 14px;
+      left: auto;
+      z-index: 40;
+      padding: 0;
+      flex-direction: row-reverse;
     }
 
     html[data-layout="horizontal"] .address-wrap {
@@ -1125,9 +1253,17 @@
         aria-autocomplete="list"
         aria-expanded="false"
         spellcheck="false"
-        placeholder="Search or enter website name"
+        placeholder="Search, enter URL, or paste image"
         aria-label="Address bar"
       />
+      <button type="button" class="img-search-btn" id="btn-image-search" title="Search Google Images (paste or pick an image)" aria-label="Search by image">
+        <svg viewBox="0 0 16 16">
+          <rect x="2" y="3.5" width="12" height="9" rx="2"/>
+          <circle cx="8" cy="8" r="2.2"/>
+          <path d="M5.5 3.5l.8-1.3h3.4l.8 1.3"/>
+        </svg>
+      </button>
+      <input type="file" id="image-search-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
     </form>
 
     <div class="right-cluster" data-drag="true">
@@ -1143,6 +1279,12 @@
         <button class="bm-btn" id="btn-bookmarks" title="Bookmarks Gallery" aria-label="Bookmarks Gallery">
           <svg viewBox="0 0 16 16"><path d="M4 2.5h8a1 1 0 0 1 1 1v10l-5-2.8L3 13.5v-10a1 1 0 0 1 1-1z"/></svg>
           <span class="dl-badge" id="bm-badge">0</span>
+        </button>
+        <button class="bm-btn" id="btn-pip" title="Picture-in-Picture" aria-label="Toggle Picture-in-Picture">
+          <svg viewBox="0 0 16 16">
+            <rect x="1.8" y="3" width="12.4" height="10" rx="1.8"/>
+            <rect x="7.6" y="7.4" width="5.2" height="4.2" rx="1" fill="currentColor" stroke="none"/>
+          </svg>
         </button>
         <button class="bm-btn" id="btn-extensions" title="Extensions" aria-label="Extensions">
           <svg viewBox="0 0 16 16"><path d="M6.2 3.2a1.4 1.4 0 1 1 2.8 0v1h2.5a1 1 0 0 1 1 1v2.5h-1a1.4 1.4 0 1 0 0 2.8h1V13a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5.2a1 1 0 0 1 1-1h2.7v-1z"/></svg>
@@ -1209,7 +1351,10 @@
       const dlBadge = document.getElementById("dl-badge");
       const btnBookmark = document.getElementById("btn-bookmark");
       const btnBookmarks = document.getElementById("btn-bookmarks");
+      const btnPip = document.getElementById("btn-pip");
       const btnExtensions = document.getElementById("btn-extensions");
+      const btnImageSearch = document.getElementById("btn-image-search");
+      const imageSearchFile = document.getElementById("image-search-file");
       const bmBadge = document.getElementById("bm-badge");
       const iconReload = document.getElementById("icon-reload");
       const iconStop = document.getElementById("icon-stop");
@@ -1302,22 +1447,115 @@
       btnDownloads.addEventListener("click", () => send({ type: "toggle_downloads_panel" }));
       btnBookmark.addEventListener("click", () => send({ type: "toggle_bookmark" }));
       btnBookmarks.addEventListener("click", () => send({ type: "open_bookmarks" }));
+      btnPip.addEventListener("click", () => send({ type: "toggle_picture_in_picture" }));
       btnExtensions.addEventListener("click", () => send({ type: "open_extensions_menu" }));
+
+      function dispatchImageSearchFile(file) {
+        if (!file || !file.type || !file.type.startsWith("image/")) return;
+        const prompt = (addressInput.value || "").trim();
+        const urlLike = /^(https?:\/\/|lumen:\/\/)/i.test(prompt);
+        const finalPrompt = urlLike ? "" : prompt;
+        const fname = file.name || "clipboard.png";
+
+        function emitDataUrl(dataUrl, mime) {
+          if (!dataUrl || !dataUrl.startsWith("data:image/")) return;
+          if (blurTimer) {
+            clearTimeout(blurTimer);
+            blurTimer = null;
+          }
+          isInputFocused = false;
+          addressWrap.classList.remove("focused");
+          addressInput.blur();
+          send({
+            type: "search_image",
+            data_url: dataUrl,
+            mime: mime || file.type || "image/png",
+            filename: fname,
+            prompt: finalPrompt
+          });
+        }
+
+        if (file.size <= 1800000) {
+          const reader = new FileReader();
+          reader.onload = () => emitDataUrl(String(reader.result || ""), file.type);
+          reader.readAsDataURL(file);
+          return;
+        }
+        const img = new Image();
+        const objUrl = URL.createObjectURL(file);
+        img.onload = () => {
+          try {
+            const maxDim = 1600;
+            const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+            const c = document.createElement("canvas");
+            c.width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+            c.height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+            const ctx = c.getContext("2d");
+            if (ctx) {
+              ctx.drawImage(img, 0, 0, c.width, c.height);
+              emitDataUrl(c.toDataURL("image/jpeg", 0.88), "image/jpeg");
+            }
+          } finally {
+            URL.revokeObjectURL(objUrl);
+          }
+        };
+        img.onerror = () => URL.revokeObjectURL(objUrl);
+        img.src = objUrl;
+      }
+
+      btnImageSearch.addEventListener("click", () => {
+        imageSearchFile.value = "";
+        imageSearchFile.click();
+      });
+      imageSearchFile.addEventListener("change", () => {
+        if (imageSearchFile.files && imageSearchFile.files[0]) {
+          dispatchImageSearchFile(imageSearchFile.files[0]);
+        }
+      });
+      addressInput.addEventListener("paste", (e) => {
+        const items = e.clipboardData && e.clipboardData.items;
+        if (!items) return;
+        for (let i = 0; i < items.length; i++) {
+          if (items[i].type && items[i].type.startsWith("image/")) {
+            const file = items[i].getAsFile();
+            if (file) {
+              e.preventDefault();
+              dispatchImageSearchFile(file);
+              return;
+            }
+          }
+        }
+      });
+      addressWrap.addEventListener("dragover", (e) => {
+        if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) {
+          e.preventDefault();
+          addressWrap.classList.add("drag-image");
+        }
+      });
+      addressWrap.addEventListener("dragleave", () => {
+        addressWrap.classList.remove("drag-image");
+      });
+      addressWrap.addEventListener("drop", (e) => {
+        addressWrap.classList.remove("drag-image");
+        const files = e.dataTransfer && e.dataTransfer.files;
+        if (!files || !files.length) return;
+        for (let i = 0; i < files.length; i++) {
+          if (files[i].type && files[i].type.startsWith("image/")) {
+            e.preventDefault();
+            dispatchImageSearchFile(files[i]);
+            return;
+          }
+        }
+      });
       btnHtabNew.addEventListener("click", () => send({ type: "new_tab", url: null }));
       btnHtabPrivate.addEventListener("click", () => send({ type: "open_private_window" }));
       btnHtabHistory.addEventListener("click", () => send({ type: "open_history" }));
       btnHtabSettings.addEventListener("click", () => send({ type: "open_settings" }));
 
-      document.getElementById("htab-bar").addEventListener("mousedown", (e) => {
+      const htabBar = document.getElementById("htab-bar");
+      htabBar.addEventListener("mousedown", (e) => {
         if (e.button !== 0) return;
-        if (e.target && (e.target.id === "htab-bar" || e.target.id === "htab-strip")) {
-          send({ type: "drag_window" });
-        }
-      });
-      document.getElementById("htab-bar").addEventListener("dblclick", (e) => {
-        if (e.target && (e.target.id === "htab-bar" || e.target.id === "htab-strip")) {
-          send({ type: "window_control", action: "maximize_toggle" });
-        }
+        // Handled by chromeShell unified drag/double-click listener.
       });
       htabStrip.addEventListener("wheel", (e) => {
         if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
@@ -1742,18 +1980,46 @@
         send({ type: "navigate", input: value });
       });
 
-      document.getElementById("toolbar").addEventListener("mousedown", (e) => {
-        if (e.button !== 0) return;
-        if (e.target && e.target.dataset && e.target.dataset.drag === "true") {
-          send({ type: "drag_window" });
-        }
-      });
+      let lastDragDownTime = 0;
+      let lastDragDownX = 0;
+      let lastDragDownY = 0;
+      let lastDblMaximizeTime = 0;
 
-      document.getElementById("toolbar").addEventListener("dblclick", (e) => {
-        if (e.target && e.target.dataset && e.target.dataset.drag === "true") {
-          send({ type: "window_control", action: "maximize_toggle" });
+      function isWindowDragTarget(target) {
+        if (!target || typeof target.closest !== "function") return false;
+        if (target.closest("button, input, textarea, select, a, form, .htab, .htab-group-pill, .split-pill, .bm-group, .nav-group, .traffic-lights, .pill-badge, .brand-idle")) {
+          return false;
         }
-      });
+        return Boolean(target.closest("#toolbar, #htab-bar, #htab-strip, #chrome-shell"));
+      }
+
+      function handleChromeMouseDown(e) {
+        if (e.button !== 0 || !isWindowDragTarget(e.target)) return;
+        const now = performance.now();
+        const dist = Math.hypot(e.clientX - lastDragDownX, e.clientY - lastDragDownY);
+        if (now - lastDragDownTime < 350 && dist < 8) {
+          lastDragDownTime = 0;
+          lastDblMaximizeTime = now;
+          e.preventDefault();
+          send({ type: "window_control", action: "maximize_toggle" });
+          return;
+        }
+        lastDragDownTime = now;
+        lastDragDownX = e.clientX;
+        lastDragDownY = e.clientY;
+        send({ type: "drag_window" });
+      }
+
+      function handleChromeDblClick(e) {
+        if (!isWindowDragTarget(e.target)) return;
+        if (performance.now() - lastDblMaximizeTime < 450) return;
+        lastDblMaximizeTime = performance.now();
+        send({ type: "window_control", action: "maximize_toggle" });
+      }
+
+      const chromeShell = document.getElementById("chrome-shell");
+      chromeShell.addEventListener("mousedown", handleChromeMouseDown);
+      chromeShell.addEventListener("dblclick", handleChromeDblClick);
 
       window.__lumenFocusAddressBar = function () {
         addressInput.focus();
@@ -1763,12 +2029,16 @@
       window.__lumenApplyToolbar = function (state) {
         const layout = state.tabLayout === "horizontal" ? "horizontal" : "vertical";
         document.documentElement.setAttribute("data-layout", layout);
+        const winControls = state.windowControlsPosition === "right" ? "right" : "left";
+        document.documentElement.setAttribute("data-win-controls", winControls);
         if (layout !== lastLayout) {
           lastLayout = layout;
           lastHtabFp = "";
           lastHtabOrderKey = "";
         }
         document.documentElement.setAttribute("data-theme", state.theme || "system");
+        document.documentElement.setAttribute("data-palette", state.themePalette || "default");
+        document.documentElement.setAttribute("data-hyper-glass", state.hyperGlass ? "true" : "false");
         document.documentElement.setAttribute("data-private", state.isPrivate ? "true" : "false");
         document.documentElement.classList.toggle("reduce-motion", Boolean(state.reduceMotion));
         document.documentElement.classList.toggle("reduce-transparency", Boolean(state.reduceTransparency));
@@ -1860,6 +2130,9 @@
         bmBadge.classList.toggle("visible", bmCount > 0);
         bmBadge.textContent = bmCount > 99 ? "99+" : String(bmCount);
         btnBookmarks.setAttribute("aria-label", bmCount > 0 ? `Bookmarks (${bmCount})` : "Bookmarks Gallery");
+
+        btnPip.classList.toggle("playing", Boolean(state.isPlayingAudio));
+        btnPip.title = state.isPlayingAudio ? "Picture-in-Picture (media playing)" : "Picture-in-Picture";
 
         const splitActive = Boolean(state.splitActive);
         btnSplit.classList.toggle("active", splitActive);

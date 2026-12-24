@@ -14,7 +14,7 @@ pub(super) mod api;
 mod crx;
 pub(super) mod events;
 pub(super) mod popup;
-mod registry;
+pub(super) mod registry;
 mod store;
 
 use crate::platform::ExtensionInfo;

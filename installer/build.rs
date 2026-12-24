@@ -6,6 +6,16 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+fn parse_version_quad(raw: &str) -> (u64, u64, u64, u64) {
+    let core = raw.split(['-', '+']).next().unwrap_or(raw);
+    let mut parts = core.split('.');
+    let major = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let build = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    (major, minor, patch, build)
+}
+
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let root_dir = manifest_dir.parent().expect("lumen root dir");
@@ -89,13 +99,49 @@ fn main() {
     )
     .expect("write manifest");
 
+    let pkg_version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
+    let (v1, v2, v3, v4) = parse_version_quad(&pkg_version);
+
     let rc_path = out_dir.join("lumen_setup.rc");
     let res_path = out_dir.join("lumen_setup.res");
     let ico_esc = ico_path.to_string_lossy().replace('\\', "\\\\");
     let man_esc = manifest_path.to_string_lossy().replace('\\', "\\\\");
     fs::write(
         &rc_path,
-        format!("1 ICON \"{ico_esc}\"\n1 24 \"{man_esc}\"\n"),
+        format!(
+            r#"1 ICON "{ico_esc}"
+1 24 "{man_esc}"
+
+1 VERSIONINFO
+FILEVERSION {v1},{v2},{v3},{v4}
+PRODUCTVERSION {v1},{v2},{v3},{v4}
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Lumen Browser\0"
+            VALUE "FileDescription", "Lumen Browser Setup\0"
+            VALUE "FileVersion", "{pkg_version}\0"
+            VALUE "InternalName", "LumenSetup.exe\0"
+            VALUE "LegalCopyright", "Copyright (c) Lumen Browser\0"
+            VALUE "OriginalFilename", "LumenSetup.exe\0"
+            VALUE "ProductName", "Lumen Browser Installer\0"
+            VALUE "ProductVersion", "{pkg_version}\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
+"#
+        ),
     )
     .expect("write lumen_setup.rc");
 

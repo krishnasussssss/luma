@@ -25,6 +25,9 @@ struct BrowserProfileSource {
     kind: BrowserKind,
     history_path: Option<PathBuf>,
     bookmarks_path: Option<PathBuf>,
+    login_data_path: Option<PathBuf>,
+    local_state_path: Option<PathBuf>,
+    extensions_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -35,6 +38,8 @@ pub struct DetectedBrowserProfile {
     pub profile_name: String,
     pub has_history: bool,
     pub has_favorites: bool,
+    pub has_passwords: bool,
+    pub has_extensions: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -44,6 +49,13 @@ pub struct ImportResult {
     pub profile_name: String,
     pub history_imported: usize,
     pub favorites_imported: usize,
+    pub bookmarks_imported: usize,
+    pub passwords_imported: usize,
+    pub passwords_skipped: usize,
+    pub extensions_found: usize,
+    pub warnings: Vec<String>,
+    #[serde(skip)]
+    pub extension_folders: Vec<PathBuf>,
 }
 
 struct TempFileGuard(PathBuf);
@@ -77,7 +89,7 @@ impl Drop for TempSqliteCopy {
     }
 }
 
-/// Detect installed browser profiles that contain importable history or bookmarks.
+/// Detect installed browser profiles that contain importable history, bookmarks, passwords, or extensions.
 pub fn detect_browsers() -> Vec<DetectedBrowserProfile> {
     discover_sources()
         .into_iter()
@@ -87,15 +99,19 @@ pub fn detect_browsers() -> Vec<DetectedBrowserProfile> {
             profile_name: s.profile_name,
             has_history: s.history_path.is_some(),
             has_favorites: s.bookmarks_path.is_some(),
+            has_passwords: s.login_data_path.is_some(),
+            has_extensions: s.extensions_dir.is_some(),
         })
         .collect()
 }
 
-/// Import history and/or New Tab favorites from the selected browser profile into `storage`.
+/// Import history, bookmarks/favorites, saved passwords, and extensions from the selected browser profile.
 pub fn import_browser_data(
     profile_id: &str,
     import_history: bool,
     import_favorites: bool,
+    import_passwords: bool,
+    import_extensions: bool,
     storage: &StorageService,
 ) -> Result<ImportResult, String> {
     let source = discover_sources()
@@ -122,6 +138,7 @@ pub fn import_browser_data(
         }
 
     let mut favorites_imported = 0usize;
+    let mut bookmarks_imported = 0usize;
     let mut fav_err: Option<String> = None;
     if import_favorites {
         let res = match source.kind {
@@ -140,6 +157,7 @@ pub fn import_browser_data(
         };
         match res {
             Ok(candidates) if !candidates.is_empty() => {
+                bookmarks_imported = storage.import_bookmarks_entries(&candidates);
                 let mut settings = storage.load_settings();
                 favorites_imported =
                     merge_favorites(&mut settings.favorites, &candidates, MAX_FAVORITES);
@@ -156,11 +174,52 @@ pub fn import_browser_data(
         }
     }
 
-    if let (Some(he), true) = (&history_err, favorites_imported == 0 && !import_favorites) {
+    let mut passwords_imported = 0usize;
+    let mut passwords_skipped = 0usize;
+    let mut warnings = Vec::new();
+    if import_passwords
+        && source.kind == BrowserKind::Chromium
+        && let Some(login_path) = source.login_data_path.as_deref()
+    {
+        match read_chromium_passwords(login_path, source.local_state_path.as_deref()) {
+            Ok((entries, skipped)) => {
+                passwords_imported = storage.import_passwords(&entries);
+                passwords_skipped = skipped;
+                if let Some(ve) = storage.vault_error() {
+                    warnings.push(ve.to_string());
+                }
+            }
+            Err(e) => {
+                eprintln!("[Lumen importer] password import warning: {e}");
+                warnings.push(format!("Password import failed: {e}"));
+            }
+        }
+    }
+
+    let extension_folders = if import_extensions
+        && source.kind == BrowserKind::Chromium
+        && let Some(ext_dir) = source.extensions_dir.as_deref()
+    {
+        discover_chromium_extension_folders(ext_dir)
+    } else {
+        Vec::new()
+    };
+    let extensions_found = extension_folders.len();
+
+    if let (Some(he), true) = (
+        &history_err,
+        favorites_imported == 0 && !import_favorites && !import_passwords && !import_extensions,
+    ) {
         return Err(he.clone());
     }
-    if let (Some(he), Some(fe)) = (history_err, fav_err) {
+    if let (Some(he), Some(fe)) = (&history_err, &fav_err) {
         return Err(format!("{he}; {fe}"));
+    }
+    if let Some(he) = history_err {
+        warnings.push(format!("History import failed: {he}"));
+    }
+    if let Some(fe) = fav_err {
+        warnings.push(format!("Bookmarks import failed: {fe}"));
     }
 
     Ok(ImportResult {
@@ -168,6 +227,12 @@ pub fn import_browser_data(
         profile_name: source.profile_name,
         history_imported,
         favorites_imported,
+        bookmarks_imported,
+        passwords_imported,
+        passwords_skipped,
+        extensions_found,
+        warnings,
+        extension_folders,
     })
 }
 
@@ -293,6 +358,9 @@ fn discover_sources() -> Vec<BrowserProfileSource> {
                         kind: BrowserKind::Firefox,
                         history_path: Some(places.clone()),
                         bookmarks_path: Some(places),
+                        login_data_path: None,
+                        local_state_path: None,
+                        extensions_dir: None,
                     });
                 }
             }
@@ -311,9 +379,27 @@ fn push_chromium_profile(
 ) {
     let hist = dir.join("History");
     let bkmk = dir.join("Bookmarks");
+    let logins = dir.join("Login Data");
+    let ext = dir.join("Extensions");
     let history_path = hist.is_file().then_some(hist);
     let bookmarks_path = bkmk.is_file().then_some(bkmk);
-    if history_path.is_none() && bookmarks_path.is_none() {
+    let login_data_path = logins.is_file().then_some(logins);
+    let extensions_dir = (ext.is_dir() && !discover_chromium_extension_folders(&ext).is_empty())
+        .then_some(ext);
+    let local_state_path = dir
+        .join("Local State")
+        .is_file()
+        .then(|| dir.join("Local State"))
+        .or_else(|| {
+            dir.parent()
+                .map(|p| p.join("Local State"))
+                .filter(|p| p.is_file())
+        });
+    if history_path.is_none()
+        && bookmarks_path.is_none()
+        && login_data_path.is_none()
+        && extensions_dir.is_none()
+    {
         return;
     }
     out.push(BrowserProfileSource {
@@ -323,7 +409,162 @@ fn push_chromium_profile(
         kind: BrowserKind::Chromium,
         history_path,
         bookmarks_path,
+        login_data_path,
+        local_state_path,
+        extensions_dir,
     });
+}
+
+fn read_chromium_local_state_key(local_state_path: &Path) -> Option<Vec<u8>> {
+    let raw = std::fs::read_to_string(local_state_path).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let b64 = json
+        .get("os_crypt")
+        .and_then(|o| o.get("encrypted_key"))
+        .and_then(|v| v.as_str())?;
+    let decoded = crate::crypto::base64_decode(b64).ok()?;
+    let stripped = decoded.strip_prefix(b"DPAPI")?;
+    crate::crypto::dpapi_unprotect(stripped).ok()
+}
+
+type ImportedPasswordsResult = (Vec<(String, String, String)>, usize);
+
+fn read_chromium_passwords(
+    login_data_path: &Path,
+    local_state_path: Option<&Path>,
+) -> Result<ImportedPasswordsResult, String> {
+    let master_key = local_state_path.and_then(read_chromium_local_state_key);
+    let copy = copy_sqlite_to_temp(login_data_path)?;
+    let mut stmt = copy
+        .connection()
+        .prepare(
+            "SELECT origin_url, username_value, password_value
+             FROM logins
+             WHERE blacklisted_by_user = 0
+               AND length(username_value) > 0
+               AND length(password_value) > 0
+             LIMIT 1000",
+        )
+        .map_err(|e| format!("Login Data query failed: {e}"))?;
+
+    let mut entries = Vec::new();
+    let mut skipped = 0usize;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+            ))
+        })
+        .map_err(|e| format!("Login Data rows failed: {e}"))?;
+
+    for row in rows.flatten() {
+        let (origin, username, blob) = row;
+        if !is_importable_url(&origin) || username.trim().is_empty() {
+            continue;
+        }
+        let plain_bytes = if (blob.starts_with(b"v10") || blob.starts_with(b"v11"))
+            && blob.len() > 3 + 12 + 16
+        {
+            let Some(ref key) = master_key else {
+                skipped += 1;
+                continue;
+            };
+            let nonce = &blob[3..15];
+            let ct = &blob[15..blob.len() - 16];
+            let tag = &blob[blob.len() - 16..];
+            match crate::crypto::aes_256_gcm_decrypt(key, nonce, tag, ct, None) {
+                Ok(p) => p,
+                Err(_) => {
+                    skipped += 1;
+                    continue;
+                }
+            }
+        } else if blob.starts_with(b"v20") {
+            // App-bound encryption (Chrome/Edge v127+) cannot be decrypted by other processes.
+            skipped += 1;
+            continue;
+        } else {
+            match crate::crypto::dpapi_unprotect(&blob) {
+                Ok(p) => p,
+                Err(_) => {
+                    skipped += 1;
+                    continue;
+                }
+            }
+        };
+
+        if let Ok(pw) = String::from_utf8(plain_bytes)
+            && !pw.is_empty()
+        {
+            entries.push((origin, username, pw));
+        } else {
+            skipped += 1;
+        }
+    }
+
+    Ok((entries, skipped))
+}
+
+fn discover_chromium_extension_folders(ext_root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(ext_root) else {
+        return Vec::new();
+    };
+    let mut folders = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        let id_dir = entry.path();
+        if !id_dir.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.len() != 32 || !name.bytes().all(|b| (b'a'..=b'p').contains(&b)) {
+            continue;
+        }
+        // Pick the latest version subdirectory containing manifest.json.
+        let Ok(versions) = std::fs::read_dir(&id_dir) else {
+            continue;
+        };
+        let mut best: Option<(String, PathBuf)> = None;
+        for v in versions.filter_map(Result::ok) {
+            let vdir = v.path();
+            if vdir.is_dir() && vdir.join("manifest.json").is_file() {
+                let vname = v.file_name().to_string_lossy().into_owned();
+                if best
+                    .as_ref()
+                    .is_none_or(|(b, _)| compare_extension_versions(&vname, b).is_gt())
+                {
+                    best = Some((vname, vdir));
+                }
+            }
+        }
+        if let Some((_, vdir)) = best {
+            folders.push(vdir);
+        }
+    }
+    folders.sort();
+    folders
+}
+
+fn compare_extension_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut ai = a.split('.').peekable();
+    let mut bi = b.split('.').peekable();
+    loop {
+        match (ai.next(), bi.next()) {
+            (Some(sa), Some(sb)) => {
+                let ord = match (sa.parse::<u32>(), sb.parse::<u32>()) {
+                    (Ok(na), Ok(nb)) => na.cmp(&nb),
+                    _ => sa.cmp(sb),
+                };
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (None, None) => return std::cmp::Ordering::Equal,
+        }
+    }
 }
 
 fn copy_sqlite_to_temp(src: &Path) -> Result<TempSqliteCopy, String> {
@@ -467,7 +708,7 @@ fn collect_chromium_bookmark_nodes(
     seen: &mut HashSet<String>,
     out: &mut Vec<FavoriteEntry>,
 ) {
-    if out.len() >= 64 || depth > MAX_BOOKMARK_DEPTH {
+    if out.len() >= 500 || depth > MAX_BOOKMARK_DEPTH {
         return;
     }
     if node.get("type").and_then(|t| t.as_str()) == Some("url")
@@ -513,7 +754,7 @@ fn read_firefox_bookmarks(path: &Path) -> Result<Vec<FavoriteEntry>, String> {
                AND COALESCE(parent.guid, '') != 'tags________'
                AND (p.url LIKE 'http://%' OR p.url LIKE 'https://%')
              ORDER BY b.dateAdded ASC
-             LIMIT 64",
+             LIMIT 500",
         )
         .map_err(|e| format!("Firefox bookmarks query error: {e}"))?;
 

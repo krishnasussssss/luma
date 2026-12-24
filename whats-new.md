@@ -1,16 +1,39 @@
-# What's New in Lumen Browser — From v0.1.0 to v0.3.12
+# What's New in Lumen Browser — From v0.1.0 to v0.3.13 (Christmas Update)
 
-This document traces Lumen Browser's evolution from its first release to **v0.3.12**: what was added, how the architecture improved, and what was intentionally removed to keep Lumen fast, clean, and distraction-free.
+This document traces Lumen Browser's evolution from its first release to **v0.3.13 — Christmas Update**: what was added, how the architecture improved, and what was intentionally removed to keep Lumen fast, clean, and distraction-free.
 
 ---
 
 ## The Journey at a Glance
 
-Lumen started as a lightweight, single-layout Rust desktop browser (`tao` + `wry` + WebView2) focused on a frosted vertical sidebar and built-in ad-blocking. Over eleven major releases, it evolved into a cross-platform (Windows + macOS), extension-capable, multi-profile browser with Split View, Tab Groups, flexible Horizontal/Vertical layouts, a translucent 3D Bookmark Book overlay, and strict local-first security.
+Lumen started as a lightweight, single-layout Rust desktop browser (`tao` + `wry` + WebView2) focused on a frosted vertical sidebar and built-in ad-blocking. Over twelve major releases, it evolved into a cross-platform (Windows + macOS), extension-capable, multi-profile browser with Split View, Tab Groups, flexible Horizontal/Vertical layouts, curated Themes & experimental Hyper Glass UI, an encrypted Password Vault, a translucent 3D Bookmark Book overlay, and strict local-first security.
 
 ---
 
-## Latest Release: v0.3.12
+## Latest Release: v0.3.13 — Christmas Update 🎄
+
+### Added & Improved
+- **Theme Color Palettes (Solid & Gradient):** Choose from **Default**, **6 solid palettes** (*Ocean*, *Emerald*, *Rose*, *Amber*, *Violet*, *Graphite*), and **6 gradient palettes** (*Aurora*, *Sunset*, *Midnight*, *Matcha*, *Sakura*, *Cyber*) in `lumen://settings`. Themes sync live across the toolbar, sidebar, and settings—while keeping **Private Mode** strictly isolated for contrast and privacy.
+- **Experimental Hyper Glass UI:** Toggle multi-layered frosted glass across `#toolbar`, `#htab-bar`, `#htab-strip`, `.address-wrap`, `#sidebar`, and Settings cards. Includes a confirmation warning modal noting it is in an **experimental phase** and may lag on low-end GPUs, and automatically respects **Reduce Transparency**.
+- **Encrypted Password Vault:** New native `src/crypto.rs` module using **AES-256-GCM (Windows CNG)** with a per-profile 256-bit master key wrapped by **Windows DPAPI** (zero external crypto dependencies). Each password is bound to its `(origin, username)` via Additional Authenticated Data (AAD) so rows cannot be swapped across sites. Manage, search, reveal, copy, add, delete, and clear saved logins right in `lumen://settings` (plus non-fatal recovery if `vault.key` cannot be unlocked and `PRAGMA secure_delete = ON` + WAL truncation on wipe).
+- **Upgraded Browser Data Importer:** Now detects and imports:
+  - **Browsing History**
+  - **Bookmarks & New Tab Favorites** (raised cap to 500 bookmarks into Lumen's SQLite bookmarks table + top sites)
+  - **Saved Passwords** from Chromium (`Login Data` + `Local State` `os_crypt.encrypted_key` decrypted via DPAPI + AES-256-GCM, gracefully skipping app-bound `v20` entries and reporting warnings)
+  - **Installed Extensions** from Chromium profiles (numeric version selection, queued through Lumen's existing extension installer)
+- **Window Controls Position (`Left` / `Right`):** Pick Mac-style left or Windows-style right placement for the Close / Minimize / Maximize controls in `lumen://settings`, with seamless layout sync in both Horizontal and Vertical tab modes.
+- **Bulletproof Double-Click to Maximize:** Tracks `mousedown` timing so double-clicking empty chrome reliably maximizes/restores even when WebView2 drag handling fires.
+- **Picture-in-Picture (PiP) & Google Image Search:** Added a toolbar PiP button and an address-bar Image Search button (paste, drag-and-drop, or pick an image to search via Google Lens).
+- **Manual "Update to Latest Version" Button:** Check GitHub Releases on demand from **Settings → About Lumen**, see live status, and restart to apply updates.
+- **Official Versioning Convention:** Unreleased builds now display as `unreleased V0.x.xx` (auto-update exempt) and automatically switch to official `V0.x.xx` when released.
+- **Windows PE `VERSIONINFO` Metadata & Signing Helper:** Embedded proper version metadata in both `lumen.exe` and `LumenSetup.exe`, and added `scripts/sign-windows.ps1` for Authenticode signing.
+
+### QA & Bug Fixes
+- Audited and resolved 21 findings (`issue.md` → `fix-issue.md`): fixed Private mode CSS overriding palettes, fixed Hyper Glass DOM selectors across toolbar/sidebar, added Settings `data-theme` & `reduce-transparency` sync, added `theme_palette` allowlist validation, body/field length caps on `/api/passwords*` and `/api/import/run`, strict Base64 padding validation, constant-time tag compare on non-Windows fallback, and monotonic extension import `op_id` generation.
+
+---
+
+## v0.3.12
 
 ### Added & Improved
 - **Translucent 3D Bookmark Book Overlay:** Clicking the Bookmarks button now opens a floating 3D perspective card deck directly over the active tab(s) (with frosted translucent backdrop — Light, Dark, and Private modes).

@@ -35,6 +35,16 @@ pub enum UiCommand {
     OpenBookmarks,
     OpenBookmarkUrl { url: String },
     DeleteBookmark { id: i64 },
+    TogglePictureInPicture,
+    SearchImage {
+        data_url: String,
+        #[serde(default)]
+        mime: String,
+        #[serde(default)]
+        filename: String,
+        #[serde(default)]
+        prompt: String,
+    },
     FindQuery { query: String, forward: bool },
     CloseFindBar,
     ZoomReset,
@@ -215,17 +225,21 @@ pub struct ToolbarState {
     pub downloading_active: bool,
     pub is_bookmarked: bool,
     pub bookmark_count: usize,
+    pub is_playing_audio: bool,
     pub is_private: bool,
     pub zoom_pct: u32,
     pub profile_id: String,
     pub profile_name: String,
     pub theme: &'static str,
+    pub theme_palette: String,
+    pub hyper_glass: bool,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
     pub suggestions_open: bool,
     pub split_active: bool,
     pub split_side: Option<&'static str>,
     pub tab_layout: &'static str,
+    pub window_controls_position: &'static str,
     pub tabs: Vec<TabSnapshot>,
     pub groups: Vec<TabGroupSnapshot>,
 }
@@ -239,6 +253,8 @@ pub struct SidebarState {
     pub expanded: bool,
     pub is_private: bool,
     pub theme: &'static str,
+    pub theme_palette: String,
+    pub hyper_glass: bool,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
 }
@@ -415,10 +431,15 @@ pub fn parse_ui_command(origin_uri: &str, body: &str) -> Result<UiCommand, Strin
     if !is_trusted_ui_uri(origin_uri) {
         return Err("Untrusted IPC origin rejected".to_string());
     }
-    if body.len() > 64 * 1024 {
+    if body.len() > 8 * 1024 * 1024 {
         return Err("IPC payload too large".to_string());
     }
-    serde_json::from_str::<UiCommand>(body).map_err(|e| format!("Invalid UI command JSON: {e}"))
+    let cmd = serde_json::from_str::<UiCommand>(body)
+        .map_err(|e| format!("Invalid UI command JSON: {e}"))?;
+    if body.len() > 64 * 1024 && !matches!(cmd, UiCommand::SearchImage { .. }) {
+        return Err("IPC payload too large".to_string());
+    }
+    Ok(cmd)
 }
 
 pub fn is_trusted_ui_uri(uri: &str) -> bool {
@@ -560,6 +581,27 @@ mod tests {
             .expect("snap preset"),
             UiCommand::ApplyWindowSnap {
                 preset: WindowSnapPreset::LeftHalf
+            }
+        );
+        assert_eq!(
+            parse_ui_command(
+                "lumen://localhost/__ui/toolbar",
+                r#"{"type":"toggle_picture_in_picture"}"#,
+            )
+            .expect("toggle pip"),
+            UiCommand::TogglePictureInPicture
+        );
+        assert_eq!(
+            parse_ui_command(
+                "lumen://localhost/__ui/toolbar",
+                r#"{"type":"search_image","data_url":"data:image/png;base64,AAAA","mime":"image/png","filename":"clip.png","prompt":"what is this"}"#,
+            )
+            .expect("search image"),
+            UiCommand::SearchImage {
+                data_url: "data:image/png;base64,AAAA".to_string(),
+                mime: "image/png".to_string(),
+                filename: "clip.png".to_string(),
+                prompt: "what is this".to_string(),
             }
         );
     }

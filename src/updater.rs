@@ -90,6 +90,18 @@ pub fn is_unreleased_or_demo_version(raw: &str) -> bool {
         || lower.contains("+dev")
 }
 
+/// Formats a version for display: `unreleased V0.x.xx` for unreleased/demo builds,
+/// and `V0.x.xx` for official releases.
+pub fn display_version(raw: &str) -> String {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let core = trimmed.split(['-', '+']).next().unwrap_or(trimmed).trim();
+    if is_unreleased_or_demo_version(raw) {
+        format!("unreleased V{core}")
+    } else {
+        format!("V{core}")
+    }
+}
+
 pub fn is_newer_version(latest: &str, current: &str) -> bool {
     if is_unreleased_or_demo_version(latest) || is_unreleased_or_demo_version(current) {
         return false;
@@ -435,6 +447,14 @@ mod tests {
         assert!(!is_newer_version("v0.4.0-beta.2", "0.3.5"));
         assert!(!is_newer_version("v0.5.0", "0.4.0-demo"));
         assert!(is_newer_version("v0.3.6", "0.3.5"));
+    }
+
+    #[test]
+    fn formats_display_version_for_unreleased_and_official() {
+        assert_eq!(display_version("0.3.13-unreleased"), "unreleased V0.3.13");
+        assert_eq!(display_version("v0.3.13-unreleased"), "unreleased V0.3.13");
+        assert_eq!(display_version("0.3.13"), "V0.3.13");
+        assert_eq!(display_version("v0.3.13"), "V0.3.13");
     }
 
     #[test]
