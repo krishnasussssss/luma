@@ -26,12 +26,13 @@ Lumen combines native OS performance (`tao`, `wry`, WebView2 on Windows, WKWebVi
 | :--- | :--- |
 | `lumen://newtab` | Minimal New Tab with live history, bookmark & search suggestions |
 | `lumen://settings` | Tab Layout (Vertical/Horizontal), Search Engine, Theme, Profiles, Data Import & Version |
-| `lumen://bookmarks` | Interactive WebGL2 `CircularGallery` visual bookmarks |
 | `lumen://downloads` | Downloads Vault with media previews and inline audio/video playback |
 | `lumen://extensions` | Manage Edge/Chrome store and unpacked extensions |
 | `lumen://history` | Full searchable browsing history |
 
-See [whats-new.md](whats-new.md) for the complete story of how Lumen evolved from `v0.1.0` to `v0.3.11`.
+Bookmarks open directly as a translucent 3D **Bookmark Book** overlay over the active tab from the toolbar button.
+
+See [whats-new.md](whats-new.md) for the complete story of how Lumen evolved from `v0.1.0` to `v0.3.12`.
 
 ---
 

@@ -1,16 +1,28 @@
-# What's New in Lumen Browser — From v0.1.0 to v0.3.11
+# What's New in Lumen Browser — From v0.1.0 to v0.3.12
 
-This document traces Lumen Browser's evolution from its first release to **v0.3.11**: what was added, how the architecture improved, and what was intentionally removed to keep Lumen fast, clean, and distraction-free.
+This document traces Lumen Browser's evolution from its first release to **v0.3.12**: what was added, how the architecture improved, and what was intentionally removed to keep Lumen fast, clean, and distraction-free.
 
 ---
 
 ## The Journey at a Glance
 
-Lumen started as a lightweight, single-layout Rust desktop browser (`tao` + `wry` + WebView2) focused on a frosted vertical sidebar and built-in ad-blocking. Over ten major releases, it evolved into a cross-platform (Windows + macOS), extension-capable, multi-profile browser with Split View, Tab Groups, flexible Horizontal/Vertical layouts, and strict local-first security.
+Lumen started as a lightweight, single-layout Rust desktop browser (`tao` + `wry` + WebView2) focused on a frosted vertical sidebar and built-in ad-blocking. Over eleven major releases, it evolved into a cross-platform (Windows + macOS), extension-capable, multi-profile browser with Split View, Tab Groups, flexible Horizontal/Vertical layouts, a translucent 3D Bookmark Book overlay, and strict local-first security.
 
 ---
 
-## Latest Release: v0.3.11
+## Latest Release: v0.3.12
+
+### Added & Improved
+- **Translucent 3D Bookmark Book Overlay:** Clicking the Bookmarks button now opens a floating 3D perspective card deck directly over the active tab(s) (with frosted translucent backdrop — Light, Dark, and Private modes).
+- **Per-Site Brand Color Gradients:** Each bookmark card automatically extracts its dominant brand color from the site's favicon (with a curated brand-color fallback map for popular sites) instead of random colors.
+- **Richer Bookmark Cards:** Displays each site's **title**, **link**, **saved time**, and **last visited time** (via SQLite `LEFT JOIN history`), plus inline search filtering, hover/active delete (`×`), scroll/drag/arrow browsing, `Enter` to open, and `Esc` to close.
+
+### Removed
+- **Old `lumen://bookmarks` Page & Dead Code:** Removed the legacy full-page `bookmarks.html` WebGL2 gallery, `BOOKMARKS_HTML`, `INTERNAL_BOOKMARKS_URL`, `refresh_bookmarks_tabs()`, `AppEvent::BookmarksChanged`, and the unused `/api/bookmarks*` endpoints.
+
+---
+
+## v0.3.11
 
 ### Added & Improved
 - **Refined Horizontal Tabs Layout (macOS-style):** Tabs now sit at the very top right beside the Close / Minimize / Maximize traffic-light controls, with the navigation controls, URL bar, and utility buttons neatly docked underneath.

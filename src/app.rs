@@ -12,14 +12,15 @@ use crate::profiles::{BrowserProfile, ProfileManager, cleanup_deleted_profile_di
 use crate::storage::{BrowserSettings, SavedSessionTab, StorageService, TabLayout, ThemePreference};
 use crate::tabs::{CloseResult, Tab, TabGroupId, TabId, TabManager};
 use crate::ui_bridge::{
-    ContextMenuPayload, DownloadToastPayload, FindBarPayload, FrameStatsPayload,
-    GroupEditorPayload, OverlayState, PermissionPromptPayload, ProfileCardPayload,
-    ProfileTransitionPayload, ProfileWheelPayload, ShieldListInfo, ShieldPanelPayload,
-    SidebarState, SuggestionItem, TabGroupSnapshot, TabSnapshot, ToolbarState, UiCommand,
-    UpdateBannerPayload, WindowAction, WindowSnapMenuPayload, WindowSnapPreset, parse_ui_command,
+    BookmarkOverlayItem, BookmarksOverlayPayload, ContextMenuPayload, DownloadToastPayload,
+    FindBarPayload, FrameStatsPayload, GroupEditorPayload, OverlayState,
+    PermissionPromptPayload, ProfileCardPayload, ProfileTransitionPayload, ProfileWheelPayload,
+    ShieldListInfo, ShieldPanelPayload, SidebarState, SuggestionItem, TabGroupSnapshot,
+    TabSnapshot, ToolbarState, UiCommand, UpdateBannerPayload, WindowAction,
+    WindowSnapMenuPayload, WindowSnapPreset, parse_ui_command,
 };
 use crate::url_util::{
-    INTERNAL_BOOKMARKS_URL, INTERNAL_DOWNLOADS_URL, INTERNAL_EXTENSIONS_URL, INTERNAL_HISTORY_URL,
+    INTERNAL_DOWNLOADS_URL, INTERNAL_EXTENSIONS_URL, INTERNAL_HISTORY_URL,
     INTERNAL_NEWTAB_URL, INTERNAL_SETTINGS_URL, SearchEngine, normalize_internal_url,
     resolve_omnibox_input,
 };
@@ -62,7 +63,6 @@ const ADBLOCK_TEST_HTML: &str = include_str!("assets/adblock_test.html");
 const SETTINGS_HTML: &str = include_str!("assets/settings.html");
 const HISTORY_HTML: &str = include_str!("assets/history.html");
 const DOWNLOADS_HTML: &str = include_str!("assets/downloads.html");
-const BOOKMARKS_HTML: &str = include_str!("assets/bookmarks.html");
 const EXTENSIONS_HTML: &str = include_str!("assets/extensions.html");
 const LUMEN_ICON_RGBA: &[u8] = include_bytes!("assets/lumen-icon-64.rgba");
 const LUMEN_ICON_PNG: &[u8] = include_bytes!("assets/lumen-icon.png");
@@ -215,7 +215,6 @@ enum AppEvent {
     },
     SettingsUpdated(BrowserSettings),
     DownloadsChanged,
-    BookmarksChanged,
     HideBackgroundTab {
         profile_id: String,
         tab_id: TabId,
@@ -302,6 +301,7 @@ struct AppUiState {
     context_menu: Option<ContextMenuPayload>,
     group_editor: Option<GroupEditorPayload>,
     snap_menu: Option<WindowSnapMenuPayload>,
+    bookmarks_overlay_open: bool,
     suggestions: Option<Vec<SuggestionItem>>,
     selected_sug_idx: Option<usize>,
     shield_panel_open: bool,
@@ -345,6 +345,7 @@ impl AppUiState {
             context_menu: None,
             group_editor: None,
             snap_menu: None,
+            bookmarks_overlay_open: false,
             suggestions: None,
             selected_sug_idx: None,
             shield_panel_open: false,
@@ -449,6 +450,7 @@ impl AppUiState {
         self.context_menu.is_some()
             || self.group_editor.is_some()
             || self.snap_menu.is_some()
+            || self.bookmarks_overlay_open
             || self.shield_panel_open
             || !self.permission_queue.is_empty()
             || self.profile_wheel_open
@@ -1612,17 +1614,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }
                 }
-                AppEvent::BookmarksChanged => {
-                    push_toolbar_state(
-                        &tabs,
-                        &ui_state,
-                        &env,
-                        &toolbar_wv,
-                        current_theme,
-                        platform.as_ref(),
-                    );
-                    refresh_bookmarks_tabs(&tabs);
-                }
                 AppEvent::Extension(event) => match event {
                     extensions::ExtensionEvent::MenuReady { profile_id, result } => {
                         extension_popup.show_menu(
@@ -2550,13 +2541,42 @@ fn handle_ui_command(
                 current_theme,
                 platform,
             );
-            refresh_bookmarks_tabs(tabs);
+            if ui_state.bookmarks_overlay_open {
+                push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+            }
         }
         UiCommand::OpenBookmarks => {
-            open_or_navigate_internal(
-                INTERNAL_BOOKMARKS_URL,
-                window,
-                web_context,
+            ui_state.context_menu = None;
+            ui_state.group_editor = None;
+            ui_state.snap_menu = None;
+            ui_state.suggestions = None;
+            ui_state.shield_panel_open = false;
+            if ui_state.profile_wheel_open {
+                ui_state.profile_wheel_open = false;
+                set_background_blur(tabs, sidebar_wv, false);
+            }
+            ui_state.bookmarks_overlay_open = !ui_state.bookmarks_overlay_open;
+            sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+            push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+        }
+        UiCommand::OpenBookmarkUrl { url } => {
+            ui_state.bookmarks_overlay_open = false;
+            if is_safe_tab_url(&url) {
+                let tab = tabs.active_tab_mut();
+                tab.omnibox_draft = None;
+                tab.url = url.clone();
+                tab.is_loading = true;
+                tab.is_sleeping = false;
+                tab.blocked_count = 0;
+                tab.favicon = None;
+                if let Some(wv) = tab.webview.as_ref() {
+                    let _ = wv.load_url(&url);
+                    let _ = wv.focus();
+                }
+                persist_session(env, tabs);
+            }
+            sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+            push_all_ui(
                 tabs,
                 ui_state,
                 env,
@@ -2566,6 +2586,21 @@ fn handle_ui_command(
                 current_theme,
                 platform,
             );
+        }
+        UiCommand::DeleteBookmark { id } => {
+            if env.storage.delete_bookmark(id) {
+                push_toolbar_state(
+                    tabs,
+                    ui_state,
+                    env,
+                    toolbar_wv,
+                    current_theme,
+                    platform,
+                );
+                if ui_state.bookmarks_overlay_open {
+                    push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+                }
+            }
         }
         UiCommand::CancelDownload { id } => {
             platform.cancel_download(id);
@@ -3229,6 +3264,7 @@ fn handle_ui_command(
             ui_state.context_menu = None;
             ui_state.group_editor = None;
             ui_state.snap_menu = None;
+            ui_state.bookmarks_overlay_open = false;
             ui_state.suggestions = None;
             ui_state.shield_panel_open = false;
             ui_state.profile_wheel_open = false;
@@ -5207,54 +5243,6 @@ fn serve_internal_page(
         return json_response(200, br#"{"ok":true}"#.to_vec());
     }
 
-    if path == "/api/bookmarks" && method == Method::GET {
-        let items = storage.list_bookmarks();
-        let bytes = serde_json::to_vec(&items).unwrap_or_else(|_| b"[]".to_vec());
-        return json_response(200, bytes);
-    }
-
-    if path == "/api/bookmarks/add" && method == Method::POST {
-        #[derive(Deserialize)]
-        struct AddBookmarkReq {
-            url: String,
-            #[serde(default)]
-            title: String,
-        }
-        if req.body().len() > 8192 {
-            return json_response(413, br#"{"ok":false,"error":"payload too large"}"#.to_vec());
-        }
-        let Ok(parsed) = serde_json::from_slice::<AddBookmarkReq>(req.body()) else {
-            return json_response(400, br#"{"ok":false,"error":"invalid json"}"#.to_vec());
-        };
-        return match storage.upsert_bookmark(parsed.url.trim(), parsed.title.trim(), None) {
-            Ok(()) => {
-                let _ = proxy.send_event(AppEvent::BookmarksChanged);
-                json_response(200, br#"{"ok":true}"#.to_vec())
-            }
-            Err(err) => json_response(
-                400,
-                serde_json::json!({ "ok": false, "error": err })
-                    .to_string()
-                    .into_bytes(),
-            ),
-        };
-    }
-
-    if path == "/api/bookmarks/delete" && method == Method::POST {
-        #[derive(Deserialize)]
-        struct DelBookmarkReq {
-            id: i64,
-        }
-        let Ok(parsed) = serde_json::from_slice::<DelBookmarkReq>(req.body()) else {
-            return json_response(400, br#"{"ok":false,"error":"invalid json"}"#.to_vec());
-        };
-        if storage.delete_bookmark(parsed.id) {
-            let _ = proxy.send_event(AppEvent::BookmarksChanged);
-            return json_response(200, br#"{"ok":true}"#.to_vec());
-        }
-        return json_response(404, br#"{"ok":false,"error":"not found"}"#.to_vec());
-    }
-
     if path == "/api/clear-data" && method == Method::POST {
         storage.clear_history();
         let _ = proxy.send_event(AppEvent::ClearBrowsingData);
@@ -5672,7 +5660,6 @@ fn serve_internal_page(
         (true, "/settings") => (200, SETTINGS_HTML),
         (true, "/history") => (200, HISTORY_HTML),
         (true, "/downloads") => (200, DOWNLOADS_HTML),
-        (true, "/bookmarks") => (200, BOOKMARKS_HTML),
         (true, "/extensions") => (200, EXTENSIONS_HTML),
         _ => (
             404,
@@ -6182,6 +6169,29 @@ fn push_overlay_state(
         None
     };
 
+    let bookmarks_overlay = if ui_state.bookmarks_overlay_open {
+        let items = env
+            .storage
+            .list_bookmarks()
+            .into_iter()
+            .map(|b| {
+                let host = host_from_url(&b.url);
+                BookmarkOverlayItem {
+                    id: b.id,
+                    url: b.url,
+                    title: b.title,
+                    host,
+                    favicon: b.favicon,
+                    created_at: b.created_at,
+                    last_visited: b.last_visited,
+                }
+            })
+            .collect();
+        Some(BookmarksOverlayPayload { items })
+    } else {
+        None
+    };
+
     let state = OverlayState {
         is_private: env.is_effective_private(),
         theme: theme_str(theme),
@@ -6190,6 +6200,7 @@ fn push_overlay_state(
         context_menu: ui_state.context_menu.clone(),
         group_editor: ui_state.group_editor.clone(),
         snap_menu: ui_state.snap_menu.clone(),
+        bookmarks_overlay,
         suggestions: ui_state.suggestions.clone(),
         shield_panel,
         find_bar,
@@ -6805,18 +6816,6 @@ fn refresh_downloads_tabs(tabs: &TabManager) {
         {
             let _ = wv.evaluate_script(
                 "window.__lumenRefreshDownloads && window.__lumenRefreshDownloads();",
-            );
-        }
-    }
-}
-
-fn refresh_bookmarks_tabs(tabs: &TabManager) {
-    for tab in tabs.tabs() {
-        if normalize_internal_url(&tab.url) == INTERNAL_BOOKMARKS_URL
-            && let Some(wv) = tab.webview.as_ref()
-        {
-            let _ = wv.evaluate_script(
-                "window.__lumenRefreshBookmarks && window.__lumenRefreshBookmarks();",
             );
         }
     }

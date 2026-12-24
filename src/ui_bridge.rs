@@ -33,6 +33,8 @@ pub enum UiCommand {
     CancelDownload { id: DownloadId },
     ToggleBookmark,
     OpenBookmarks,
+    OpenBookmarkUrl { url: String },
+    DeleteBookmark { id: i64 },
     FindQuery { query: String, forward: bool },
     CloseFindBar,
     ZoomReset,
@@ -320,6 +322,24 @@ pub struct FrameStatsPayload {
     pub recent_ms: Vec<f64>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookmarkOverlayItem {
+    pub id: i64,
+    pub url: String,
+    pub title: String,
+    pub host: String,
+    pub favicon: Option<String>,
+    pub created_at: i64,
+    pub last_visited: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookmarksOverlayPayload {
+    pub items: Vec<BookmarkOverlayItem>,
+}
+
 /// Overlay state pushed to the transparent overlay WebView.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -331,6 +351,7 @@ pub struct OverlayState {
     pub context_menu: Option<ContextMenuPayload>,
     pub group_editor: Option<GroupEditorPayload>,
     pub snap_menu: Option<WindowSnapMenuPayload>,
+    pub bookmarks_overlay: Option<BookmarksOverlayPayload>,
     pub suggestions: Option<Vec<SuggestionItem>>,
     pub shield_panel: Option<ShieldPanelPayload>,
     pub find_bar: Option<FindBarPayload>,

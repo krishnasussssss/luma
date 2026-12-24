@@ -98,6 +98,7 @@ pub struct BookmarkEntry {
     pub title: String,
     pub favicon: Option<String>,
     pub created_at: i64,
+    pub last_visited: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -600,7 +601,11 @@ impl StorageService {
             return Vec::new();
         };
         let Ok(mut stmt) = conn.prepare(
-            "SELECT id, url, title, favicon, created_at FROM bookmarks ORDER BY created_at DESC, id DESC LIMIT 500",
+            "SELECT b.id, b.url, b.title, b.favicon, b.created_at, h.last_visited
+             FROM bookmarks b
+             LEFT JOIN history h ON h.url = b.url
+             ORDER BY b.created_at DESC, b.id DESC
+             LIMIT 500",
         ) else {
             return Vec::new();
         };
@@ -611,6 +616,7 @@ impl StorageService {
                 title: row.get(2)?,
                 favicon: row.get(3)?,
                 created_at: row.get(4)?,
+                last_visited: row.get(5)?,
             })
         })
         .map(|rows| rows.filter_map(Result::ok).collect())

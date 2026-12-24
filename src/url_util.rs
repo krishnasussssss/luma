@@ -6,7 +6,6 @@ pub const INTERNAL_ADBLOCK_TEST_URL: &str = "lumen://localhost/adblock-test";
 pub const INTERNAL_SETTINGS_URL: &str = "lumen://localhost/settings";
 pub const INTERNAL_HISTORY_URL: &str = "lumen://localhost/history";
 pub const INTERNAL_DOWNLOADS_URL: &str = "lumen://localhost/downloads";
-pub const INTERNAL_BOOKMARKS_URL: &str = "lumen://localhost/bookmarks";
 pub const INTERNAL_EXTENSIONS_URL: &str = "lumen://localhost/extensions";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -66,12 +65,6 @@ pub fn resolve_omnibox_input(raw: &str, engine: SearchEngine) -> Option<String> 
         || lower == INTERNAL_DOWNLOADS_URL
     {
         return Some(INTERNAL_DOWNLOADS_URL.to_string());
-    }
-    if lower == "lumen://bookmarks"
-        || lower == "lumen://bookmarks/"
-        || lower == INTERNAL_BOOKMARKS_URL
-    {
-        return Some(INTERNAL_BOOKMARKS_URL.to_string());
     }
     if lower == "lumen://extensions"
         || lower == "lumen://extensions/"
