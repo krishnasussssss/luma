@@ -336,13 +336,11 @@ mod imp {
         let mut seed = Sha256::new();
         seed.update(now.to_le_bytes());
         seed.update(std::process::id().to_le_bytes());
-        let mut counter = 0u64;
-        for chunk in buf.chunks_mut(32) {
+        for (counter, chunk) in buf.chunks_mut(32).enumerate() {
             let mut h = seed.clone();
-            h.update(counter.to_le_bytes());
+            h.update((counter as u64).to_le_bytes());
             let digest = h.finalize();
             chunk.copy_from_slice(&digest[..chunk.len()]);
-            counter += 1;
         }
         Ok(())
     }

@@ -246,7 +246,7 @@ impl TabManager {
                 .enumerate()
                 .filter(|(i, t)| *i != from_idx && t.group_id == Some(group_id) && !t.is_pinned)
                 .map(|(i, _)| i)
-                .last();
+                .next_back();
             if let Some(last_idx) = last_member {
                 let tab = self.tabs.remove(from_idx);
                 let target = if from_idx < last_idx {
