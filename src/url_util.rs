@@ -200,6 +200,71 @@ pub fn is_secure_url(raw_url: &str) -> bool {
         || lower.starts_with("https://lumen.localhost/")
 }
 
+/// Strips common marketing/tracking query parameters from top-level `http`/`https` URLs
+/// while preserving auth, payment, mail, and functional query parameters.
+pub fn strip_tracking_query_params(raw_url: &str) -> String {
+    let Ok(mut parsed) = Url::parse(raw_url.trim()) else {
+        return raw_url.to_string();
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return raw_url.to_string();
+    }
+    if let Some(host) = parsed.host_str() {
+        let h = host.to_ascii_lowercase();
+        if h == "lumen.localhost"
+            || h == "accounts.google.com"
+            || h == "mail.google.com"
+            || h.ends_with(".mail.google.com")
+        {
+            return raw_url.to_string();
+        }
+    }
+    if parsed.query().is_none() {
+        return raw_url.to_string();
+    }
+
+    let pairs: Vec<(String, String)> = parsed
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    let kept: Vec<(String, String)> = pairs
+        .into_iter()
+        .filter(|(k, _)| !is_tracking_param(k))
+        .collect();
+
+    if kept.is_empty() {
+        parsed.set_query(None);
+    } else {
+        let mut ser = parsed.query_pairs_mut();
+        ser.clear();
+        for (k, v) in kept {
+            ser.append_pair(&k, &v);
+        }
+    }
+    parsed.to_string()
+}
+
+fn is_tracking_param(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.starts_with("utm_")
+        || matches!(
+            lower.as_str(),
+            "fbclid"
+                | "gclid"
+                | "dclid"
+                | "msclkid"
+                | "yclid"
+                | "mc_cid"
+                | "mc_eid"
+                | "igshid"
+                | "_ga"
+                | "_gl"
+                | "vero_id"
+                | "oly_anon_id"
+                | "oly_enc_id"
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,6 +349,28 @@ mod tests {
         assert_eq!(
             display_url("https://example.com/"),
             ("https://example.com/".to_string(), false)
+        );
+    }
+
+    #[test]
+    fn strips_tracking_params_without_breaking_functional_or_auth_urls() {
+        assert_eq!(
+            strip_tracking_query_params(
+                "https://example.com/article?id=42&utm_source=news&utm_medium=email&fbclid=abc"
+            ),
+            "https://example.com/article?id=42"
+        );
+        assert_eq!(
+            strip_tracking_query_params("https://example.com/?gclid=123&utm_campaign=xmas"),
+            "https://example.com/"
+        );
+        assert_eq!(
+            strip_tracking_query_params("https://accounts.google.com/o/oauth2?utm_source=keep&state=1"),
+            "https://accounts.google.com/o/oauth2?utm_source=keep&state=1"
+        );
+        assert_eq!(
+            strip_tracking_query_params("https://example.com/search?q=lumen"),
+            "https://example.com/search?q=lumen"
         );
     }
 }

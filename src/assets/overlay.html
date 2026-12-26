@@ -2520,7 +2520,10 @@
           spEngineStatus.textContent = `Cached (${panel.loadedLists} lists) · ${panel.lastError}`;
           spUpdateBtn.disabled = false;
         } else if (panel.engineReady) {
-          spEngineStatus.textContent = `Active (${panel.loadedLists} lists loaded)`;
+          const savedSuffix = panel.totalBlocked > 0
+            ? ` · ${panel.totalBlocked} session (~${Math.round(panel.estSavedKb)} KB saved)`
+            : "";
+          spEngineStatus.textContent = `Active (${panel.loadedLists} lists loaded)${savedSuffix}`;
           spUpdateBtn.disabled = false;
         } else {
           spEngineStatus.textContent = "Initializing engine…";

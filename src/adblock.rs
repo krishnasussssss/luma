@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ureq::Agent;
@@ -158,6 +158,12 @@ pub enum NetworkDecision {
     Redirect { data_url: String },
 }
 
+const MAX_DECISION_CACHE_ENTRIES: usize = 4_096;
+const EST_KB_PER_BLOCKED_REQ: u64 = 18;
+const EST_MS_PER_BLOCKED_REQ: u64 = 12;
+
+type DecisionCache = Arc<RwLock<HashMap<(String, String, String), NetworkDecision>>>;
+
 pub struct AdblockService {
     base_dir: PathBuf,
     engine: Arc<RwLock<Arc<Engine>>>,
@@ -166,6 +172,8 @@ pub struct AdblockService {
     engine_ready: Arc<AtomicBool>,
     updating: Arc<AtomicBool>,
     loaded_lists: Arc<RwLock<usize>>,
+    decision_cache: DecisionCache,
+    blocked_total: Arc<AtomicU64>,
 }
 
 impl AdblockService {
@@ -186,6 +194,23 @@ impl AdblockService {
             engine_ready: Arc::new(AtomicBool::new(false)),
             updating: Arc::new(AtomicBool::new(false)),
             loaded_lists: Arc::new(RwLock::new(0)),
+            decision_cache: Arc::new(RwLock::new(HashMap::new())),
+            blocked_total: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    pub fn stats(&self) -> (u64, u64, u64) {
+        let blocked = self.blocked_total.load(Ordering::Relaxed);
+        (
+            blocked,
+            blocked.saturating_mul(EST_KB_PER_BLOCKED_REQ),
+            blocked.saturating_mul(EST_MS_PER_BLOCKED_REQ),
+        )
+    }
+
+    fn clear_decision_cache(&self) {
+        if let Ok(mut c) = self.decision_cache.write() {
+            c.clear();
         }
     }
 
@@ -198,6 +223,7 @@ impl AdblockService {
         let ready_flag = Arc::clone(&self.engine_ready);
         let updating_flag = Arc::clone(&self.updating);
         let loaded_lock = Arc::clone(&self.loaded_lists);
+        let cache_lock = Arc::clone(&self.decision_cache);
         let cb = Arc::clone(&on_change);
 
         std::thread::spawn(move || {
@@ -209,6 +235,9 @@ impl AdblockService {
                     if let Ok(mut w) = engine_lock.write() {
                         *w = Arc::new(cached);
                     }
+                    if let Ok(mut dc) = cache_lock.write() {
+                        dc.clear();
+                    }
                     let count = count_existing_lists(&base_dir);
                     if let Ok(mut lc) = loaded_lock.write() {
                         *lc = count;
@@ -218,6 +247,9 @@ impl AdblockService {
                 }
             }
 
+            // Defer network list freshness check so cold-start first paint stays instant.
+            std::thread::sleep(Duration::from_secs(3));
+
             let mut had_err = run_refresh(
                 &base_dir,
                 &engine_lock,
@@ -226,6 +258,7 @@ impl AdblockService {
                 &ready_flag,
                 &updating_flag,
                 &loaded_lock,
+                &cache_lock,
                 false,
                 &cb,
             );
@@ -242,6 +275,7 @@ impl AdblockService {
                     &ready_flag,
                     &updating_flag,
                     &loaded_lock,
+                    &cache_lock,
                     false,
                     &cb,
                 );
@@ -257,6 +291,7 @@ impl AdblockService {
         let ready_flag = Arc::clone(&self.engine_ready);
         let updating_flag = Arc::clone(&self.updating);
         let loaded_lock = Arc::clone(&self.loaded_lists);
+        let cache_lock = Arc::clone(&self.decision_cache);
 
         std::thread::spawn(move || {
             run_refresh(
@@ -267,6 +302,7 @@ impl AdblockService {
                 &ready_flag,
                 &updating_flag,
                 &loaded_lock,
+                &cache_lock,
                 true,
                 &on_change,
             );
@@ -284,9 +320,17 @@ impl AdblockService {
         let rebuild_lock = Arc::clone(&self.rebuild_lock);
         let ready_flag = Arc::clone(&self.engine_ready);
         let loaded_lock = Arc::clone(&self.loaded_lists);
+        let cache_lock = Arc::clone(&self.decision_cache);
 
         std::thread::spawn(move || {
-            rebuild_and_cache_engine(&base_dir, &engine_lock, &rebuild_lock, &ready_flag, &loaded_lock);
+            rebuild_and_cache_engine(
+                &base_dir,
+                &engine_lock,
+                &rebuild_lock,
+                &ready_flag,
+                &loaded_lock,
+                &cache_lock,
+            );
             on_change();
         });
     }
@@ -296,6 +340,7 @@ impl AdblockService {
             st.global_enabled = enabled;
             let _ = save_state(&self.base_dir.join("state.json"), &st);
         }
+        self.clear_decision_cache();
     }
 
     pub fn set_site_enabled(&self, host: &str, enabled: bool) {
@@ -311,6 +356,7 @@ impl AdblockService {
             }
             let _ = save_state(&self.base_dir.join("state.json"), &st);
         }
+        self.clear_decision_cache();
     }
 
     pub fn is_enabled_for_host(&self, host: &str) -> bool {
@@ -381,7 +427,30 @@ impl AdblockService {
             return NetworkDecision::Allow;
         }
         if crate::youtube::is_youtube_host(page_host) && is_youtube_ad_request(&req_host, url) {
+            self.blocked_total.fetch_add(1, Ordering::Relaxed);
             return NetworkDecision::Block;
+        }
+        let page_norm = page_host.to_ascii_lowercase();
+        let is_first_party = req_host == page_norm
+            || req_host.ends_with(&format!(".{page_norm}"))
+            || page_norm.ends_with(&format!(".{req_host}"));
+        let cache_key = if !req_host.is_empty()
+            && !is_first_party
+            && !crate::youtube::is_youtube_host(&req_host)
+            && matches!(request_type, "script" | "image" | "stylesheet" | "font" | "sub_frame")
+        {
+            Some((page_norm, req_host.clone(), request_type.to_string()))
+        } else {
+            None
+        };
+        if let Some(ref key) = cache_key
+            && let Ok(dc) = self.decision_cache.read()
+            && let Some(cached) = dc.get(key)
+        {
+            if matches!(cached, NetworkDecision::Block | NetworkDecision::Redirect { .. }) {
+                self.blocked_total.fetch_add(1, Ordering::Relaxed);
+            }
+            return cached.clone();
         }
         let Ok(req) = Request::new(url, source_url, request_type, method) else {
             return NetworkDecision::Allow;
@@ -390,17 +459,28 @@ impl AdblockService {
             return NetworkDecision::Allow;
         };
         let result = guard.check_network_request(&req);
-        if let Some(ref redirect) = result.redirect
-            && redirect.starts_with("data:") {
-                return NetworkDecision::Redirect {
-                    data_url: redirect.clone(),
-                };
+        let decision = if let Some(ref redirect) = result.redirect
+            && redirect.starts_with("data:")
+        {
+            self.blocked_total.fetch_add(1, Ordering::Relaxed);
+            NetworkDecision::Redirect {
+                data_url: redirect.clone(),
             }
-        if result.should_block() {
+        } else if result.should_block() {
+            self.blocked_total.fetch_add(1, Ordering::Relaxed);
             NetworkDecision::Block
         } else {
             NetworkDecision::Allow
+        };
+        if let Some(key) = cache_key
+            && let Ok(mut dc) = self.decision_cache.write()
+        {
+            if dc.len() >= MAX_DECISION_CACHE_ENTRIES {
+                dc.clear();
+            }
+            dc.insert(key, decision.clone());
         }
+        decision
     }
 
     pub fn cosmetic_for_url(&self, url: &str, page_host: &str) -> Option<(UrlSpecificResources, String)> {
@@ -542,6 +622,7 @@ fn run_refresh(
     ready_flag: &Arc<AtomicBool>,
     updating_flag: &Arc<AtomicBool>,
     loaded_lock: &Arc<RwLock<usize>>,
+    cache_lock: &DecisionCache,
     force: bool,
     on_change: &Arc<dyn Fn() + Send + Sync>,
 ) -> bool {
@@ -608,7 +689,14 @@ fn run_refresh(
     }
 
     if downloaded_any || !ready_flag.load(Ordering::Acquire) {
-        rebuild_and_cache_engine(base_dir, engine_lock, rebuild_lock, ready_flag, loaded_lock);
+        rebuild_and_cache_engine(
+            base_dir,
+            engine_lock,
+            rebuild_lock,
+            ready_flag,
+            loaded_lock,
+            cache_lock,
+        );
     }
 
     updating_flag.store(false, Ordering::Release);
@@ -672,6 +760,7 @@ fn rebuild_and_cache_engine(
     rebuild_lock: &Arc<Mutex<()>>,
     ready_flag: &Arc<AtomicBool>,
     loaded_lock: &Arc<RwLock<usize>>,
+    cache_lock: &DecisionCache,
 ) {
     let _guard = match rebuild_lock.lock() {
         Ok(g) => g,
@@ -724,6 +813,9 @@ fn rebuild_and_cache_engine(
 
     if let Ok(mut w) = engine_lock.write() {
         *w = Arc::new(new_engine);
+    }
+    if let Ok(mut dc) = cache_lock.write() {
+        dc.clear();
     }
     if let Ok(mut lc) = loaded_lock.write() {
         *lc = loaded;
@@ -919,6 +1011,59 @@ mod tests {
                 "main_frame",
                 "GET",
                 "gmail.com",
+            ),
+            NetworkDecision::Allow
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fast_decision_cache_hits_and_clears_on_toggle() {
+        let dir = std::env::temp_dir().join(format!("lumen-adb-cache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let svc = AdblockService::new(dir.clone());
+        let engine = Engine::new_with_list_text("||tracker.example^");
+        if let Ok(mut w) = svc.engine.write() {
+            *w = Arc::new(engine);
+        }
+        assert_eq!(
+            svc.check_network(
+                "https://tracker.example/pixel.js",
+                "https://news.example/",
+                "script",
+                "GET",
+                "news.example",
+            ),
+            NetworkDecision::Block
+        );
+        assert_eq!(
+            svc.decision_cache.read().map(|c| c.len()).unwrap_or(0),
+            1
+        );
+        // Second call serves from cache and increments blocked stats.
+        assert_eq!(
+            svc.check_network(
+                "https://tracker.example/pixel.js",
+                "https://news.example/",
+                "script",
+                "GET",
+                "news.example",
+            ),
+            NetworkDecision::Block
+        );
+        assert_eq!(svc.stats().0, 2);
+        svc.set_site_enabled("news.example", false);
+        assert_eq!(
+            svc.decision_cache.read().map(|c| c.len()).unwrap_or(99),
+            0
+        );
+        assert_eq!(
+            svc.check_network(
+                "https://tracker.example/pixel.js",
+                "https://news.example/",
+                "script",
+                "GET",
+                "news.example",
             ),
             NetworkDecision::Allow
         );

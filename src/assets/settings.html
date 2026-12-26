@@ -98,8 +98,8 @@
     }
     html[data-hyper-glass="true"]:not(.reduce-transparency) .card {
       background: rgba(255, 255, 255, 0.56);
-      backdrop-filter: blur(26px) saturate(185%);
-      -webkit-backdrop-filter: blur(26px) saturate(185%);
+      backdrop-filter: blur(var(--glass-blur, 12px)) saturate(185%);
+      -webkit-backdrop-filter: blur(var(--glass-blur, 12px)) saturate(185%);
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 10px 30px rgba(0, 0, 0, 0.12);
     }
     html[data-hyper-glass="true"][data-theme="dark"]:not(.reduce-transparency) .card {
@@ -112,6 +112,61 @@
         box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 12px 34px rgba(0, 0, 0, 0.42);
       }
     }
+    .card { border-radius: var(--radius, 12px); }
+    .cos-preview {
+      margin: 12px 16px 4px;
+      border-radius: var(--radius, 12px);
+      border: 1px solid var(--sep);
+      background: var(--bg);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      overflow: hidden;
+    }
+    .cos-preview-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: calc(var(--radius, 12px) * 0.7);
+      background: var(--surface);
+      box-shadow: var(--shadow);
+    }
+    .cos-dot { width: 8px; height: 8px; border-radius: 50%; }
+    .cos-pill { flex: 1; height: 10px; border-radius: 999px; background: var(--subtle); position: relative; overflow: hidden; }
+    .cos-pill::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 38%; background: var(--accent); opacity: 0.78; border-radius: 999px; }
+    .cos-preview-note { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; }
+    .range-wrap { display: flex; align-items: center; gap: 8px; }
+    .range-val { font-size: 11.5px; color: var(--muted); min-width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
+    .accent-wrap { display: flex; align-items: center; gap: 8px; }
+    .accent-wrap input[type="color"] { width: 32px; height: 28px; padding: 0; border: 1px solid var(--sep); border-radius: 8px; background: transparent; cursor: pointer; }
+    /* Lazy-loading skeleton shimmer placeholders */
+    .lumen-skel-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 16px;
+      border-top: 1px solid var(--sep);
+    }
+    .lumen-skel-row:first-child { border-top: none; }
+    .lumen-skel {
+      position: relative;
+      overflow: hidden;
+      border-radius: 6px;
+      background: var(--subtle);
+    }
+    .lumen-skel::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      transform: translateX(-100%);
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), transparent);
+      animation: lumen-skel-shimmer 1.25s infinite;
+    }
+    html.reduce-motion .lumen-skel::after { animation: none; display: none; }
+    @media (prefers-reduced-motion: reduce) { .lumen-skel::after { animation: none; display: none; } }
+    @keyframes lumen-skel-shimmer { 100% { transform: translateX(100%); } }
     .exp-badge {
       display: inline-block;
       margin-left: 6px;
@@ -780,6 +835,75 @@
       </div>
       <div class="row">
         <div>
+          <div>Hyper Glass Blur</div>
+          <div class="row-desc">Dial blur intensity to balance look vs. GPU load</div>
+        </div>
+        <div class="range-wrap">
+          <input type="range" id="s-glass-blur" min="8" max="28" step="1" />
+          <span class="range-val" id="s-glass-blur-val">12px</span>
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <div>Custom Accent Color</div>
+          <div class="row-desc">Overrides the active palette accent (ignored in Private mode)</div>
+        </div>
+        <div class="accent-wrap">
+          <input type="color" id="s-custom-accent" value="#0A84FF" aria-label="Custom accent color" />
+          <button type="button" class="btn" id="btn-accent-reset">Reset</button>
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <div>UI Density</div>
+          <div class="row-desc">Adjusts toolbar and sidebar spacing</div>
+        </div>
+        <select id="s-density">
+          <option value="compact">Compact</option>
+          <option value="default">Default</option>
+          <option value="comfy">Comfy</option>
+        </select>
+      </div>
+      <div class="row">
+        <div>
+          <div>Corner Roundness</div>
+          <div class="row-desc">Controls card and surface corner radius</div>
+        </div>
+        <div class="range-wrap">
+          <input type="range" id="s-corner-radius" min="6" max="18" step="1" />
+          <span class="range-val" id="s-corner-radius-val">12px</span>
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <div>New Tab Wallpaper</div>
+          <div class="row-desc">Background gradient on new tabs (isolated in Private mode)</div>
+        </div>
+        <select id="s-wallpaper">
+          <option value="default">Minimal</option>
+          <option value="palette">Match Active Palette</option>
+          <option value="aurora">Aurora</option>
+          <option value="sunset">Sunset</option>
+          <option value="midnight">Midnight</option>
+          <option value="matcha">Matcha</option>
+          <option value="sakura">Sakura</option>
+          <option value="cyber">Cyber</option>
+        </select>
+      </div>
+      <div class="cos-preview" aria-hidden="true">
+        <div class="cos-preview-bar">
+          <span class="cos-dot" style="background:#FF5F57"></span>
+          <span class="cos-dot" style="background:#FEBC2E"></span>
+          <span class="cos-dot" style="background:#28C840"></span>
+          <span class="cos-pill"></span>
+        </div>
+        <div class="cos-preview-note">
+          <span>Live Chrome Preview</span>
+          <span id="cos-preview-meta">Default · 12px · Blur 12px</span>
+        </div>
+      </div>
+      <div class="row">
+        <div>
           <div>Reduce Motion</div>
           <div class="row-desc">Disable UI spring transitions</div>
         </div>
@@ -824,6 +948,20 @@
           <div class="row-desc">Allows links you click to open as new tabs</div>
         </div>
         <input type="checkbox" id="s-popups" />
+      </div>
+      <div class="row">
+        <div>
+          <div>Strip URL Tracking Parameters</div>
+          <div class="row-desc">Removes <code>utm_*</code>, <code>fbclid</code>, <code>gclid</code>, and similar trackers from navigations</div>
+        </div>
+        <input type="checkbox" id="s-strip-tracking" />
+      </div>
+      <div class="row">
+        <div>
+          <div>Aggressive Memory Saver</div>
+          <div class="row-desc">Halves the idle background tab sleep timer for low-RAM systems</div>
+        </div>
+        <input type="checkbox" id="s-aggressive-mem" />
       </div>
       <div class="row">
         <div>
@@ -1221,8 +1359,15 @@
           settings.theme = document.getElementById("s-theme").value;
           applyThemeAttr(settings.theme);
           settings.themePalette = selectedPalette;
+          settings.customAccent = customAccentVal;
+          settings.uiDensity = document.getElementById("s-density").value;
+          settings.cornerRadius = Math.max(6, Math.min(18, Number(document.getElementById("s-corner-radius").value) || 12));
+          settings.glassBlurPx = Math.max(8, Math.min(28, Number(document.getElementById("s-glass-blur").value) || 12));
+          settings.newtabWallpaper = document.getElementById("s-wallpaper").value;
           settings.hyperGlass = hyperGlassChk.checked;
           settings.savePasswords = document.getElementById("s-save-passwords").checked;
+          settings.stripTrackingParams = document.getElementById("s-strip-tracking").checked;
+          settings.aggressiveMemorySaver = document.getElementById("s-aggressive-mem").checked;
           settings.tabLayout = selectedLayout;
           settings.windowControlsPosition = selectedWc;
           settings.reduceMotion = valToOptBool(document.getElementById("s-reduce-motion").value);
@@ -1267,10 +1412,23 @@
           document.getElementById("s-theme").value = settings.theme || "system";
           applyThemeAttr(settings.theme || "system");
           syncPalettePicker(settings.themePalette || "default");
+          customAccentVal = (typeof settings.customAccent === "string" && /^#[0-9a-f]{6}$/i.test(settings.customAccent)) ? settings.customAccent.toUpperCase() : null;
+          document.getElementById("s-custom-accent").value = customAccentVal || "#0A84FF";
+          document.getElementById("s-density").value = settings.uiDensity || "default";
+          const rad = Math.max(6, Math.min(18, Number(settings.cornerRadius) || 12));
+          document.getElementById("s-corner-radius").value = String(rad);
+          document.getElementById("s-corner-radius-val").textContent = rad + "px";
+          const blur = Math.max(8, Math.min(28, Number(settings.glassBlurPx) || 12));
+          document.getElementById("s-glass-blur").value = String(blur);
+          document.getElementById("s-glass-blur-val").textContent = blur + "px";
+          document.getElementById("s-wallpaper").value = settings.newtabWallpaper || "default";
           const hg = Boolean(settings.hyperGlass);
           hyperGlassChk.checked = hg;
           applyHyperGlassAttr(hg);
+          applyCosmeticsLive();
           document.getElementById("s-save-passwords").checked = settings.savePasswords !== false;
+          document.getElementById("s-strip-tracking").checked = settings.stripTrackingParams !== false;
+          document.getElementById("s-aggressive-mem").checked = Boolean(settings.aggressiveMemorySaver);
           syncLayoutPicker(settings.tabLayout || "vertical");
           syncWcPicker(settings.windowControlsPosition || "left");
           document.getElementById("s-reduce-motion").value = optBoolToVal(settings.reduceMotion);
@@ -1286,7 +1444,45 @@
         }
       }
 
-      ["s-engine", "s-online-sug", "s-theme", "s-save-passwords", "s-reduce-motion", "s-reduce-trans", "s-sleep-min", "s-restore", "s-popups"].forEach((id) => {
+      let customAccentVal = null;
+      function applyCosmeticsLive() {
+        const rad = Math.max(6, Math.min(18, Number(document.getElementById("s-corner-radius").value) || 12));
+        const blur = Math.max(8, Math.min(28, Number(document.getElementById("s-glass-blur").value) || 12));
+        const dens = document.getElementById("s-density").value || "default";
+        document.documentElement.style.setProperty("--radius", rad + "px");
+        document.documentElement.style.setProperty("--glass-blur", blur + "px");
+        document.getElementById("s-corner-radius-val").textContent = rad + "px";
+        document.getElementById("s-glass-blur-val").textContent = blur + "px";
+        document.getElementById("s-glass-blur").disabled = !hyperGlassChk.checked;
+        if (customAccentVal && document.documentElement.getAttribute("data-private") !== "true") {
+          document.documentElement.style.setProperty("--accent", customAccentVal);
+        } else {
+          document.documentElement.style.removeProperty("--accent");
+        }
+        const meta = document.getElementById("cos-preview-meta");
+        if (meta) {
+          meta.textContent = `${dens[0].toUpperCase() + dens.slice(1)} · ${rad}px · Blur ${blur}px`;
+        }
+      }
+
+      document.getElementById("s-custom-accent").addEventListener("input", (e) => {
+        customAccentVal = String(e.target.value || "").toUpperCase();
+        applyCosmeticsLive();
+      });
+      document.getElementById("s-custom-accent").addEventListener("change", saveSettings);
+      document.getElementById("btn-accent-reset").addEventListener("click", () => {
+        customAccentVal = null;
+        applyCosmeticsLive();
+        saveSettings();
+      });
+      document.getElementById("s-corner-radius").addEventListener("input", applyCosmeticsLive);
+      document.getElementById("s-corner-radius").addEventListener("change", saveSettings);
+      document.getElementById("s-glass-blur").addEventListener("input", applyCosmeticsLive);
+      document.getElementById("s-glass-blur").addEventListener("change", saveSettings);
+      document.getElementById("s-density").addEventListener("change", () => { applyCosmeticsLive(); saveSettings(); });
+      document.getElementById("s-wallpaper").addEventListener("change", saveSettings);
+
+      ["s-engine", "s-online-sug", "s-theme", "s-save-passwords", "s-strip-tracking", "s-aggressive-mem", "s-reduce-motion", "s-reduce-trans", "s-sleep-min", "s-restore", "s-popups"].forEach((id) => {
         document.getElementById(id).addEventListener("change", saveSettings);
       });
 
@@ -1731,10 +1927,62 @@
         }
       });
 
+      function renderSkeletonRows(el, count) {
+        if (!el) return;
+        el.replaceChildren();
+        for (let i = 0; i < count; i++) {
+          const row = document.createElement("div");
+          row.className = "lumen-skel-row";
+          const a = document.createElement("div");
+          a.className = "lumen-skel";
+          a.style.width = "26px";
+          a.style.height = "26px";
+          a.style.borderRadius = "8px";
+          const mid = document.createElement("div");
+          mid.style.flex = "1";
+          mid.style.display = "flex";
+          mid.style.flexDirection = "column";
+          mid.style.gap = "6px";
+          const l1 = document.createElement("div");
+          l1.className = "lumen-skel";
+          l1.style.height = "11px";
+          l1.style.width = (48 + (i % 3) * 14) + "%";
+          const l2 = document.createElement("div");
+          l2.className = "lumen-skel";
+          l2.style.height = "9px";
+          l2.style.width = (32 + (i % 2) * 18) + "%";
+          mid.appendChild(l1);
+          mid.appendChild(l2);
+          row.appendChild(a);
+          row.appendChild(mid);
+          el.appendChild(row);
+        }
+      }
+
+      renderSkeletonRows(document.getElementById("pw-list"), 3);
+      renderSkeletonRows(document.getElementById("h-list"), 4);
+      renderSkeletonRows(document.getElementById("p-list"), 2);
+
+      function lazyLoad(el, loader) {
+        if (!el || typeof IntersectionObserver !== "function") {
+          setTimeout(loader, 60);
+          return;
+        }
+        let fired = false;
+        const obs = new IntersectionObserver((entries) => {
+          if (!fired && entries.some((e) => e.isIntersecting)) {
+            fired = true;
+            obs.disconnect();
+            loader();
+          }
+        }, { rootMargin: "220px" });
+        obs.observe(el);
+      }
+
       load();
-      loadHistory();
-      loadPasswords();
-      loadProfiles();
+      lazyLoad(document.getElementById("h-list"), loadHistory);
+      lazyLoad(document.getElementById("pw-list"), loadPasswords);
+      lazyLoad(document.getElementById("p-list"), loadProfiles);
 
       async function loadProfiles() {
         try {

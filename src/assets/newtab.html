@@ -44,6 +44,20 @@
       --shadow-focus: 0 0 0 3px rgba(213, 176, 176, 0.34), 0 4px 18px rgba(10, 12, 32, 0.52);
     }
 
+    html:not([data-private="true"])[data-wallpaper="aurora"] { --bg: radial-gradient(circle at 20% 20%, #BAE6FD 0%, #EDE9FE 48%, #FCE7F3 100%); }
+    html:not([data-private="true"])[data-wallpaper="sunset"] { --bg: radial-gradient(circle at 18% 82%, #FED7AA 0%, #FBCFE8 55%, #FDE68A 100%); }
+    html:not([data-private="true"])[data-wallpaper="midnight"] { --bg: radial-gradient(circle at 25% 20%, #312E81 0%, #1E293B 55%, #0F172A 100%); --text: #F8FAFC; --muted: #94A3B8; --surface: rgba(30, 41, 59, 0.78); }
+    html:not([data-private="true"])[data-wallpaper="matcha"] { --bg: radial-gradient(circle at 80% 20%, #99F6E4 0%, #ECFCCB 100%); }
+    html:not([data-private="true"])[data-wallpaper="sakura"] { --bg: radial-gradient(circle at 22% 22%, #FECDD3 0%, #E9D5FF 100%); }
+    html:not([data-private="true"])[data-wallpaper="cyber"] { --bg: radial-gradient(circle at 75% 25%, #A5F3FC 0%, #C7D2FE 100%); }
+    @media (prefers-color-scheme: dark) {
+      html:not([data-private="true"])[data-wallpaper="aurora"] { --bg: radial-gradient(circle at 20% 20%, #0C2D48 0%, #1F143B 50%, #2B122A 100%); }
+      html:not([data-private="true"])[data-wallpaper="sunset"] { --bg: radial-gradient(circle at 18% 82%, #3B1A0D 0%, #331327 60%, #1E1320 100%); }
+      html:not([data-private="true"])[data-wallpaper="matcha"] { --bg: radial-gradient(circle at 80% 20%, #0B2F2D 0%, #1A2B10 100%); }
+      html:not([data-private="true"])[data-wallpaper="sakura"] { --bg: radial-gradient(circle at 22% 22%, #36131E 0%, #221330 100%); }
+      html:not([data-private="true"])[data-wallpaper="cyber"] { --bg: radial-gradient(circle at 75% 25%, #082B36 0%, #181B3E 100%); }
+    }
+
     * { box-sizing: border-box; }
 
     html, body {
@@ -406,6 +420,20 @@
           dataLoaded = true;
         })
         .catch(() => { dataLoaded = true; });
+
+      fetch("/api/settings")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((s) => {
+          if (!s || document.documentElement.getAttribute("data-private") === "true") return;
+          const wp = s.newtabWallpaper === "palette" ? (s.themePalette || "default") : (s.newtabWallpaper || "default");
+          if (wp && wp !== "default") {
+            document.documentElement.setAttribute("data-wallpaper", wp);
+          }
+          if (typeof s.customAccent === "string" && /^#[0-9a-f]{6}$/i.test(s.customAccent)) {
+            document.documentElement.style.setProperty("--accent", s.customAccent);
+          }
+        })
+        .catch(() => {});
 
       form.addEventListener("submit", async (e) => {
         e.preventDefault();

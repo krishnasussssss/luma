@@ -32,6 +32,42 @@ pub enum WindowControlsPosition {
     Right,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UiDensity {
+    Compact,
+    #[default]
+    Default,
+    Comfy,
+}
+
+impl UiDensity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UiDensity::Compact => "compact",
+            UiDensity::Default => "default",
+            UiDensity::Comfy => "comfy",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GlobalChromeLayout {
+    pub tab_layout: TabLayout,
+    pub window_controls_position: WindowControlsPosition,
+}
+
+fn global_chrome_layout_path(base_dir: &Path) -> PathBuf {
+    if let Some(parent) = base_dir.parent()
+        && parent.file_name().and_then(|n| n.to_str()) == Some("profiles")
+        && let Some(root) = parent.parent()
+    {
+        return root.join("chrome_layout.json");
+    }
+    base_dir.join("chrome_layout.json")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FavoriteEntry {
@@ -45,10 +81,17 @@ pub struct BrowserSettings {
     pub search_engine: SearchEngine,
     pub online_suggestions: bool,
     pub tab_sleep_minutes: u64,
+    pub aggressive_memory_saver: bool,
     pub restore_session: bool,
     pub block_popups: bool,
+    pub strip_tracking_params: bool,
     pub theme: ThemePreference,
     pub theme_palette: String,
+    pub custom_accent: Option<String>,
+    pub ui_density: UiDensity,
+    pub corner_radius: u8,
+    pub glass_blur_px: u8,
+    pub newtab_wallpaper: String,
     pub hyper_glass: bool,
     pub save_passwords: bool,
     pub tab_layout: TabLayout,
@@ -64,10 +107,17 @@ impl Default for BrowserSettings {
             search_engine: SearchEngine::DuckDuckGo,
             online_suggestions: false,
             tab_sleep_minutes: 10,
+            aggressive_memory_saver: false,
             restore_session: true,
             block_popups: false,
+            strip_tracking_params: true,
             theme: ThemePreference::System,
             theme_palette: "default".to_string(),
+            custom_accent: None,
+            ui_density: UiDensity::Default,
+            corner_radius: 12,
+            glass_blur_px: 12,
+            newtab_wallpaper: "default".to_string(),
             hyper_glass: false,
             save_passwords: true,
             tab_layout: TabLayout::Vertical,
@@ -138,6 +188,7 @@ pub struct SavedSessionTab {
 pub struct StorageService {
     conn: Mutex<Connection>,
     settings_path: PathBuf,
+    chrome_layout_path: PathBuf,
     vault_key: Option<[u8; 32]>,
     vault_error: Option<String>,
     is_private: bool,
@@ -241,9 +292,11 @@ impl StorageService {
             }
         };
 
+        let chrome_layout_path = global_chrome_layout_path(&base_dir);
         Ok(Self {
             conn: Mutex::new(conn),
             settings_path,
+            chrome_layout_path,
             vault_key,
             vault_error,
             is_private,
@@ -251,25 +304,35 @@ impl StorageService {
     }
 
     pub fn load_settings(&self) -> BrowserSettings {
-        let Ok(raw) = fs::read_to_string(&self.settings_path) else {
-            return BrowserSettings::default();
-        };
-        let mut parsed: BrowserSettings = match serde_json::from_str(&raw) {
-            Ok(s) => s,
-            Err(_) => {
-                if !self.is_private {
-                    let bak = self.settings_path.with_extension("json.bak");
-                    let _ = fs::rename(&self.settings_path, &bak);
+        let mut parsed: BrowserSettings = match fs::read_to_string(&self.settings_path) {
+            Ok(raw) => match serde_json::from_str(&raw) {
+                Ok(s) => s,
+                Err(_) => {
+                    if !self.is_private {
+                        let bak = self.settings_path.with_extension("json.bak");
+                        let _ = fs::rename(&self.settings_path, &bak);
+                    }
+                    BrowserSettings::default()
                 }
-                return BrowserSettings::default();
-            }
+            },
+            Err(_) => BrowserSettings::default(),
         };
+        if let Ok(raw_layout) = fs::read_to_string(&self.chrome_layout_path)
+            && let Ok(layout) = serde_json::from_str::<GlobalChromeLayout>(&raw_layout)
+        {
+            parsed.tab_layout = layout.tab_layout;
+            parsed.window_controls_position = layout.window_controls_position;
+        }
         parsed
             .favorites
             .retain(|f| is_recordable_url(f.url.trim()));
         parsed.favorites.truncate(8);
         parsed.tab_sleep_minutes = parsed.tab_sleep_minutes.clamp(1, 240);
         parsed.theme_palette = normalize_theme_palette(&parsed.theme_palette).to_string();
+        parsed.custom_accent = parsed.custom_accent.as_deref().and_then(normalize_hex_color);
+        parsed.corner_radius = parsed.corner_radius.clamp(6, 18);
+        parsed.glass_blur_px = parsed.glass_blur_px.clamp(8, 28);
+        parsed.newtab_wallpaper = normalize_wallpaper(&parsed.newtab_wallpaper).to_string();
         parsed
     }
 
@@ -284,10 +347,22 @@ impl StorageService {
         clean.favorites.truncate(8);
         clean.tab_sleep_minutes = clean.tab_sleep_minutes.clamp(1, 240);
         clean.theme_palette = normalize_theme_palette(&clean.theme_palette).to_string();
+        clean.custom_accent = clean.custom_accent.as_deref().and_then(normalize_hex_color);
+        clean.corner_radius = clean.corner_radius.clamp(6, 18);
+        clean.glass_blur_px = clean.glass_blur_px.clamp(8, 28);
+        clean.newtab_wallpaper = normalize_wallpaper(&clean.newtab_wallpaper).to_string();
         let json = serde_json::to_string_pretty(&clean)
             .map_err(|e| format!("Settings serialize error: {e}"))?;
         write_atomic(&self.settings_path, json.as_bytes())
-            .map_err(|e| format!("Settings write error: {e}"))
+            .map_err(|e| format!("Settings write error: {e}"))?;
+        let layout = GlobalChromeLayout {
+            tab_layout: clean.tab_layout.clone(),
+            window_controls_position: clean.window_controls_position.clone(),
+        };
+        if let Ok(layout_json) = serde_json::to_string_pretty(&layout) {
+            let _ = write_atomic(&self.chrome_layout_path, layout_json.as_bytes());
+        }
+        Ok(())
     }
 
     pub fn record_visit(&self, url: &str, title: &str) {
@@ -949,6 +1024,29 @@ fn is_recordable_url(url: &str) -> bool {
     })
 }
 
+pub fn normalize_hex_color(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let hex = trimmed.strip_prefix('#')?;
+    if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(format!("#{}", hex.to_ascii_uppercase()))
+    } else {
+        None
+    }
+}
+
+pub fn normalize_wallpaper(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "palette" => "palette",
+        "aurora" => "aurora",
+        "sunset" => "sunset",
+        "midnight" => "midnight",
+        "matcha" => "matcha",
+        "sakura" => "sakura",
+        "cyber" => "cyber",
+        _ => "default",
+    }
+}
+
 fn escape_like_pattern(q: &str) -> String {
     let mut out = String::with_capacity(q.len());
     for ch in q.chars() {
@@ -1006,6 +1104,29 @@ mod tests {
 
         svc.set_permission("meet.example.com", "camera", true);
         assert_eq!(svc.get_permission("meet.example.com", "camera"), Some(true));
+
+        assert_eq!(normalize_hex_color("#0a84ff"), Some("#0A84FF".to_string()));
+        assert_eq!(normalize_hex_color("red"), None);
+        assert_eq!(normalize_hex_color("#12345"), None);
+        assert_eq!(normalize_wallpaper("Aurora"), "aurora");
+        assert_eq!(normalize_wallpaper("evil://x"), "default");
+        assert_eq!(UiDensity::Compact.as_str(), "compact");
+
+        // Verify global chrome layout sync across default and secondary profiles.
+        let root_dir = std::env::temp_dir().join(format!("lumen-chrome-sync-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root_dir);
+        let prof_a = StorageService::open(root_dir.clone(), false).expect("open root profile");
+        let prof_b = StorageService::open(root_dir.join("profiles").join("work"), false)
+            .expect("open secondary profile");
+        let mut s_a = prof_a.load_settings();
+        s_a.tab_layout = TabLayout::Horizontal;
+        s_a.window_controls_position = WindowControlsPosition::Right;
+        prof_a.save_settings(&s_a).expect("save profile a");
+
+        let s_b = prof_b.load_settings();
+        assert_eq!(s_b.tab_layout, TabLayout::Horizontal);
+        assert_eq!(s_b.window_controls_position, WindowControlsPosition::Right);
+        let _ = fs::remove_dir_all(&root_dir);
 
         let session = vec![SavedSessionTab {
             url: "https://example.com/".to_string(),

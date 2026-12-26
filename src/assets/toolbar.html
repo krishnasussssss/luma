@@ -82,18 +82,41 @@
     html:not([data-private="true"])[data-palette="cyber"][data-theme="dark"] { --accent: #22D3EE; --bg-chrome: linear-gradient(110deg, #08242C 0%, #171A38 100%); }
 
     /* Experimental Hyper Glass UI */
-    html[data-hyper-glass="true"]:not(.reduce-transparency) body,
-    html[data-hyper-glass="true"]:not(.reduce-transparency) #toolbar,
-    html[data-hyper-glass="true"]:not(.reduce-transparency) #htab-bar,
-    html[data-hyper-glass="true"]:not(.reduce-transparency) #htab-strip {
-      backdrop-filter: blur(28px) saturate(190%);
-      -webkit-backdrop-filter: blur(28px) saturate(190%);
+    /* Keep backdrop-filter off #toolbar so .traffic-lights position:fixed stays viewport-anchored. */
+    html[data-hyper-glass="true"]:not(.reduce-transparency) body {
+      backdrop-filter: blur(var(--glass-blur, 12px)) saturate(185%);
+      -webkit-backdrop-filter: blur(var(--glass-blur, 12px)) saturate(185%);
     }
     html[data-hyper-glass="true"]:not(.reduce-transparency) .address-wrap {
       background: rgba(255, 255, 255, 0.36);
       border: 1px solid rgba(255, 255, 255, 0.45);
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 6px 20px rgba(0, 0, 0, 0.10);
-      backdrop-filter: blur(22px) saturate(180%);
+      backdrop-filter: blur(var(--glass-blur, 12px)) saturate(175%);
+    }
+    html[data-density="compact"] .address-wrap { height: 28px; }
+    html[data-density="comfy"] .address-wrap { height: 34px; }
+    html[data-loading="true"]::after {
+      content: "";
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 2px;
+      background: linear-gradient(90deg, transparent, var(--accent), transparent);
+      background-size: 40% 100%;
+      background-repeat: no-repeat;
+      animation: lumen-nav-shimmer 1.1s ease-in-out infinite;
+      pointer-events: none;
+      z-index: 999;
+    }
+    html.reduce-motion[data-loading="true"]::after {
+      animation: none;
+      background: var(--accent);
+      opacity: 0.65;
+    }
+    @keyframes lumen-nav-shimmer {
+      0% { background-position: -45% 0; }
+      100% { background-position: 145% 0; }
     }
     html[data-hyper-glass="true"][data-theme="dark"]:not(.reduce-transparency) .address-wrap {
       background: rgba(255, 255, 255, 0.08);
@@ -2038,8 +2061,19 @@
         }
         document.documentElement.setAttribute("data-theme", state.theme || "system");
         document.documentElement.setAttribute("data-palette", state.themePalette || "default");
+        document.documentElement.setAttribute("data-density", state.uiDensity || "default");
         document.documentElement.setAttribute("data-hyper-glass", state.hyperGlass ? "true" : "false");
+        document.documentElement.setAttribute("data-loading", state.isLoading ? "true" : "false");
         document.documentElement.setAttribute("data-private", state.isPrivate ? "true" : "false");
+        const blurPx = Math.max(8, Math.min(28, Number(state.glassBlurPx) || 12));
+        document.documentElement.style.setProperty("--glass-blur", blurPx + "px");
+        const radPx = Math.max(6, Math.min(18, Number(state.cornerRadius) || 12));
+        document.documentElement.style.setProperty("--radius", radPx + "px");
+        if (!state.isPrivate && typeof state.customAccent === "string" && /^#[0-9a-f]{6}$/i.test(state.customAccent)) {
+          document.documentElement.style.setProperty("--accent", state.customAccent);
+        } else {
+          document.documentElement.style.removeProperty("--accent");
+        }
         document.documentElement.classList.toggle("reduce-motion", Boolean(state.reduceMotion));
         document.documentElement.classList.toggle("reduce-transparency", Boolean(state.reduceTransparency));
 

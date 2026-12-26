@@ -1689,6 +1689,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if ui_state.horizontal_tabs {
                         ui_state.sidebar_hovered = false;
                     }
+                    // Keep tab layout and window controls position synced across all cached profiles.
+                    for rt in env.inactive_profiles.values_mut() {
+                        rt.settings.tab_layout = new_settings.tab_layout.clone();
+                        rt.settings.window_controls_position =
+                            new_settings.window_controls_position.clone();
+                    }
                     env.settings = new_settings;
                     current_theme = resolve_effective_theme(os_theme, &env.settings.theme, env.is_effective_private());
                     let acc = resolve_accessibility(platform.as_ref(), &env.settings);
@@ -1893,7 +1899,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
                 AppEvent::SleepTick => {
-                    let timeout = Duration::from_secs(env.settings.tab_sleep_minutes.saturating_mul(60));
+                    let base_secs = env.settings.tab_sleep_minutes.saturating_mul(60);
+                    let effective_secs = if env.settings.aggressive_memory_saver {
+                        (base_secs / 2).max(60)
+                    } else {
+                        base_secs
+                    };
+                    let timeout = Duration::from_secs(effective_secs);
                     let candidates = tabs.sleep_candidates(Instant::now(), timeout);
                     let pid = env.active_profile_id.clone();
                     for id in candidates {
@@ -2070,7 +2082,12 @@ fn handle_ui_command(
             ui_state.shield_panel_open = false;
             ui_state.profile_wheel_open = false;
             set_background_blur(tabs, sidebar_wv, false);
-            if let Some(target) = resolve_omnibox_input(&input, env.settings.search_engine) {
+            if let Some(raw_target) = resolve_omnibox_input(&input, env.settings.search_engine) {
+                let target = if env.settings.strip_tracking_params {
+                    crate::url_util::strip_tracking_query_params(&raw_target)
+                } else {
+                    raw_target
+                };
                 let tab = tabs.active_tab_mut();
                 tab.omnibox_draft = None;
                 tab.url = target.clone();
@@ -4113,6 +4130,8 @@ fn switch_active_profile(
         }
     }
 
+    let shared_tab_layout = env.settings.tab_layout.clone();
+    let shared_win_controls = env.settings.window_controls_position.clone();
     let outgoing_id = env.active_profile_id.clone();
     let placeholder_tabs = TabManager::new(INTERNAL_NEWTAB_URL.to_string());
     let outgoing_tabs = std::mem::replace(tabs, placeholder_tabs);
@@ -4154,6 +4173,14 @@ fn switch_active_profile(
         env.settings = settings;
         env.block_popups = block_popups;
         *tabs = incoming_tabs;
+    }
+
+    // Enforce global tab layout & window controls position across every profile switch.
+    env.settings.tab_layout = shared_tab_layout;
+    env.settings.window_controls_position = shared_win_controls;
+    ui_state.horizontal_tabs = is_horizontal_tabs(&env.settings);
+    if ui_state.horizontal_tabs {
+        ui_state.sidebar_hovered = false;
     }
 
     if let Ok(mut mgr) = env.profiles.lock() {
@@ -5341,6 +5368,14 @@ fn serve_internal_page(
                 parsed.tab_sleep_minutes = parsed.tab_sleep_minutes.clamp(1, 240);
                 parsed.theme_palette =
                     crate::storage::normalize_theme_palette(&parsed.theme_palette).to_string();
+                parsed.custom_accent = parsed
+                    .custom_accent
+                    .as_deref()
+                    .and_then(crate::storage::normalize_hex_color);
+                parsed.corner_radius = parsed.corner_radius.clamp(6, 18);
+                parsed.glass_blur_px = parsed.glass_blur_px.clamp(8, 28);
+                parsed.newtab_wallpaper =
+                    crate::storage::normalize_wallpaper(&parsed.newtab_wallpaper).to_string();
                 if let Err(err) = storage.save_settings(&parsed) {
                     return json_response(
                         500,
@@ -6353,6 +6388,10 @@ fn push_toolbar_state(
         profile_name,
         theme: theme_str(theme),
         theme_palette: env.settings.theme_palette.clone(),
+        custom_accent: env.settings.custom_accent.clone(),
+        ui_density: env.settings.ui_density.as_str(),
+        corner_radius: env.settings.corner_radius,
+        glass_blur_px: env.settings.glass_blur_px,
         hyper_glass: env.settings.hyper_glass,
         reduce_motion: acc.reduce_motion,
         reduce_transparency: acc.reduce_transparency,
@@ -6438,6 +6477,10 @@ fn push_sidebar_state(
         is_private: env.is_effective_private(),
         theme: theme_str(theme),
         theme_palette: env.settings.theme_palette.clone(),
+        custom_accent: env.settings.custom_accent.clone(),
+        ui_density: env.settings.ui_density.as_str(),
+        corner_radius: env.settings.corner_radius,
+        glass_blur_px: env.settings.glass_blur_px,
         hyper_glass: env.settings.hyper_glass,
         reduce_motion: acc.reduce_motion,
         reduce_transparency: acc.reduce_transparency,
@@ -6486,6 +6529,9 @@ fn push_overlay_state(
             last_error: status.last_error,
             loaded_lists: status.loaded_lists,
             custom_rules: status.custom_rules,
+            total_blocked: env.adblock.stats().0,
+            est_saved_kb: env.adblock.stats().1,
+            est_saved_ms: env.adblock.stats().2,
             lists: FILTER_LISTS
                 .iter()
                 .map(|m| ShieldListInfo {
