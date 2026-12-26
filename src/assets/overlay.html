@@ -1098,16 +1098,18 @@
       justify-content: center;
       gap: 18px;
       padding: 24px;
-      background: rgba(242, 244, 248, 0.72);
-      backdrop-filter: blur(26px) saturate(1.25);
-      -webkit-backdrop-filter: blur(26px) saturate(1.25);
+      background: rgba(242, 244, 248, 0.80);
+      backdrop-filter: blur(12px) saturate(1.18);
+      -webkit-backdrop-filter: blur(12px) saturate(1.18);
       opacity: 0;
-      transition: opacity 200ms var(--spring);
+      will-change: opacity;
+      contain: layout style;
+      transition: opacity 180ms var(--spring);
       z-index: 40;
     }
 
     html[data-theme="dark"] #profile-wheel {
-      background: rgba(18, 18, 22, 0.76);
+      background: rgba(18, 18, 22, 0.84);
     }
 
     #profile-wheel.open {
@@ -1144,14 +1146,16 @@
 
     .pt-orb {
       position: absolute;
-      width: 440px;
-      height: 440px;
+      width: 560px;
+      height: 560px;
       border-radius: 50%;
-      filter: blur(64px);
-      opacity: 0.42;
+      opacity: 0.34;
       pointer-events: none;
+      -webkit-mask-image: radial-gradient(circle, rgba(0,0,0,1) 0%, rgba(0,0,0,0.45) 42%, rgba(0,0,0,0) 70%);
+      mask-image: radial-gradient(circle, rgba(0,0,0,1) 0%, rgba(0,0,0,0.45) 42%, rgba(0,0,0,0) 70%);
+      will-change: transform;
       transform: translate3d(0, 0, 0) scale(0.95);
-      transition: transform 260ms var(--spring);
+      transition: transform 240ms var(--spring);
     }
 
     #profile-transition.active .pt-orb {
@@ -1238,10 +1242,12 @@
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      box-shadow: 0 22px 48px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.30);
+      box-shadow: 0 14px 28px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.30);
       border: 1px solid rgba(255, 255, 255, 0.22);
       transform-style: preserve-3d;
       backface-visibility: hidden;
+      -webkit-backface-visibility: hidden;
+      contain: layout style paint;
       will-change: transform, opacity;
       user-select: none;
       overflow: hidden;
@@ -1249,7 +1255,7 @@
     }
 
     .pw-card.is-center {
-      box-shadow: 0 26px 60px rgba(0, 0, 0, 0.44), 0 0 0 2px rgba(255, 255, 255, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.38);
+      box-shadow: 0 18px 36px rgba(0, 0, 0, 0.36), 0 0 0 2px rgba(255, 255, 255, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.38);
     }
 
     .pw-card.pw-create-card {
@@ -2688,10 +2694,10 @@
       function pwStepFrame(now) {
         pwRaf = 0;
         if (!pwData || !profileWheel.classList.contains("open")) return;
-        const frameDt = pwLastTs ? Math.min(0.05, Math.max(0.001, (now - pwLastTs) / 1000)) : 0.008;
+        const frameDt = pwLastTs ? Math.min(0.033, Math.max(0.001, (now - pwLastTs) / 1000)) : 0.008;
         pwLastTs = now;
 
-        const steps = Math.max(1, Math.ceil(frameDt / 0.004));
+        const steps = Math.max(1, Math.min(4, Math.ceil(frameDt / 0.008)));
         const subDt = frameDt / steps;
         const decay = Math.exp(-15 * subDt);
         for (let s = 0; s < steps; s++) {
@@ -2710,19 +2716,35 @@
         const centerChanged = centerIdx !== pwLastCenterIdx;
         pwLastCenterIdx = centerIdx;
         for (let i = 0; i < n; i++) {
+          const card = pwCards[i];
           const delta = i - pwScroll;
-          const theta = delta * 0.44;
           const absD = Math.abs(delta);
+          if (absD > 3.4) {
+            if (card.__pwVis !== false) {
+              card.__pwVis = false;
+              card.style.visibility = "hidden";
+              card.style.opacity = "0";
+            }
+            continue;
+          }
+          if (card.__pwVis === false) {
+            card.__pwVis = true;
+            card.style.visibility = "visible";
+          }
+          const theta = delta * 0.44;
           const tx = Math.sin(theta) * 410;
           const tz = (Math.cos(theta) - 1) * 320 + Math.max(0, 1 - absD) * 42;
           const ry = (-theta * 180 / Math.PI) * 0.82;
           const scale = Math.max(0.70, 1 - absD * 0.085);
-          const stretchX = 1 + Math.min(0.09, Math.abs(pwVel) * 0.016);
+          const stretchX = 1 + Math.min(0.08, Math.abs(pwVel) * 0.014);
           const opacity = Math.max(0, 1 - absD * 0.27);
-          const card = pwCards[i];
-          card.style.transform = `translate3d(${tx.toFixed(2)}px, 0px, ${tz.toFixed(2)}px) rotateY(${ry.toFixed(2)}deg) scale(${(scale * stretchX).toFixed(4)}, ${scale.toFixed(4)})`;
-          card.style.opacity = opacity.toFixed(3);
-          card.style.zIndex = String(100 - Math.round(absD * 10));
+          card.style.transform = `translate3d(${tx.toFixed(1)}px, 0px, ${tz.toFixed(1)}px) rotateY(${ry.toFixed(2)}deg) scale(${(scale * stretchX).toFixed(3)}, ${scale.toFixed(3)})`;
+          card.style.opacity = opacity.toFixed(2);
+          const nextZ = 100 - Math.round(absD * 10);
+          if (card.__pwZ !== nextZ) {
+            card.__pwZ = nextZ;
+            card.style.zIndex = String(nextZ);
+          }
           if (centerChanged) {
             card.classList.toggle("is-center", i === centerIdx);
           }

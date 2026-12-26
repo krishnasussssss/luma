@@ -132,7 +132,7 @@ const PROBE_DIRTY_AND_SCROLL_JS: &str = r#"(function(){
       if ((eds[j].innerText || '').trim().length > 0) { dirty = true; break; }
     }
   }
-  return { dirty: dirty, x: window.scrollX || 0, y: window.scrollY || 0 };
+  return JSON.stringify({ dirty: dirty, x: window.scrollX || 0, y: window.scrollY || 0 });
 })()"#;
 
 const COLLECT_CLASSES_IDS_JS: &str = r#"(function(){
@@ -286,11 +286,24 @@ enum AppEvent {
     FlushUi,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Default, Deserialize, PartialEq)]
 struct SleepProbe {
     dirty: bool,
     x: f64,
     y: f64,
+}
+
+fn parse_sleep_probe(raw: &str) -> SleepProbe {
+    let trimmed = raw.trim();
+    if let Ok(p) = serde_json::from_str::<SleepProbe>(trimmed) {
+        return p;
+    }
+    if let Ok(inner) = serde_json::from_str::<String>(trimmed)
+        && let Ok(p) = serde_json::from_str::<SleepProbe>(&inner)
+    {
+        return p;
+    }
+    SleepProbe::default()
 }
 
 #[derive(Deserialize)]
@@ -697,7 +710,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let sleep_proxy = proxy.clone();
     std::thread::spawn(move || {
         loop {
-            std::thread::sleep(Duration::from_secs(60));
+            std::thread::sleep(Duration::from_secs(15));
             if sleep_proxy.send_event(AppEvent::SleepTick).is_err() {
                 break;
             }
@@ -1917,9 +1930,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if profile_id != env.active_profile_id || tabs.is_tab_visible(tab_id) {
                         return;
                     }
-                    let Ok(probe) = serde_json::from_str::<SleepProbe>(&raw_json) else {
-                        return;
-                    };
+                    let probe = parse_sleep_probe(&raw_json);
                     if probe.dirty {
                         return;
                     }
@@ -4455,7 +4466,12 @@ fn switch_active_webview(
         hide.push(pair_l);
         hide.push(pair_r);
     }
-    if split_pair.is_none() && needs_create_active && let Some(cover) = cover {
+    let is_next_new_tab = tabs.tab(next_id).is_some_and(|t| t.is_new_tab());
+    let defer_reveal = cfg!(target_os = "windows")
+        && split_pair.is_none()
+        && needs_create_active
+        && !is_next_new_tab;
+    if defer_reveal && let Some(cover) = cover {
         // Stay on top until the new page has loaded.
         platform.bring_to_front(cover);
         let cover_id = on_screen.filter(|&id| id != next_id);
@@ -7305,6 +7321,28 @@ mod tests {
     #[test]
     fn suggestions_agent_builds_with_native_tls() {
         let _agent = build_suggestions_agent();
+    }
+
+    #[test]
+    fn parses_sleep_probe_variants() {
+        assert_eq!(
+            parse_sleep_probe(r#"{"dirty":true,"x":12.5,"y":300.0}"#),
+            SleepProbe {
+                dirty: true,
+                x: 12.5,
+                y: 300.0
+            }
+        );
+        assert_eq!(
+            parse_sleep_probe(r#""{\"dirty\":false,\"x\":0,\"y\":42}""#),
+            SleepProbe {
+                dirty: false,
+                x: 0.0,
+                y: 42.0
+            }
+        );
+        assert_eq!(parse_sleep_probe("null"), SleepProbe::default());
+        assert_eq!(parse_sleep_probe(""), SleepProbe::default());
     }
 
     #[test]
