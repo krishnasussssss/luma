@@ -81,7 +81,10 @@ pub fn resolve_omnibox_input(raw: &str, engine: SearchEngine) -> Option<String> 
     // Explicit scheme provided by the user.
     if (trimmed.contains("://") || lower == "about:blank")
         && let Ok(parsed) = Url::parse(trimmed)
-        && matches!(parsed.scheme(), "http" | "https" | "about" | "file" | "lumen")
+        && matches!(
+            parsed.scheme(),
+            "http" | "https" | "about" | "file" | "lumen" | "chrome-extension" | "extension"
+        )
     {
         return Some(parsed.to_string());
     }
@@ -198,6 +201,21 @@ pub fn is_secure_url(raw_url: &str) -> bool {
         || lower.starts_with("lumen://")
         || lower.starts_with("http://lumen.localhost/")
         || lower.starts_with("https://lumen.localhost/")
+}
+
+/// Validates that a URL from an extension or IPC message uses a safe navigation scheme.
+pub fn is_safe_navigation_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 8192 || trimmed.chars().any(char::is_control) {
+        return false;
+    }
+    let Ok(parsed) = Url::parse(trimmed) else {
+        return false;
+    };
+    matches!(
+        parsed.scheme(),
+        "http" | "https" | "chrome-extension" | "extension" | "lumen" | "about"
+    )
 }
 
 /// Strips common marketing/tracking query parameters from top-level `http`/`https` URLs

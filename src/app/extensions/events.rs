@@ -1,7 +1,8 @@
 //! App event-loop handling for extension operations.
 
 use super::api::{self, ApiContext};
-use super::registry::{self, Prepared, Record, Registry};
+use super::manifest::inspect_extension_dir;
+use super::registry::{self, Origin, Prepared, Record, Registry, resolve_extension_folder};
 use super::{ExtensionEvent, ProfileExtensions};
 use crate::app::{AppEvent, BrowserEnv};
 use crate::platform::{ExtensionInfo, PlatformBackend};
@@ -15,7 +16,7 @@ type ListCallback = Box<dyn FnOnce(Result<Vec<ExtensionInfo>, String>) + Send>;
 const NO_PAGE: &str =
     "No loaded page in this profile to apply the change to. Open one and try again.";
 
-/// Handles one [`ExtensionEvent`] on the UI thread. `tabs` are the active profile's.
+/// Handles stateless / background-list extension operations on the UI thread.
 pub(in crate::app) fn handle(
     event: ExtensionEvent,
     tabs: &TabManager,
@@ -58,10 +59,6 @@ pub(in crate::app) fn handle(
                 None => done(Err(NO_PAGE.to_string())),
             }
         }
-        // These need the window, so the app loop handles them itself.
-        ExtensionEvent::MenuReady { .. }
-        | ExtensionEvent::ArmPopup
-        | ExtensionEvent::ClosePopup => {}
         ExtensionEvent::StorePageInstall { profile_id, url } => {
             let is_private = env.is_private
                 || env
@@ -77,7 +74,6 @@ pub(in crate::app) fn handle(
                 profile_id: &profile_id,
                 is_private,
             };
-            // The extensions page shows progress, or why installing is not possible.
             let _ = api::start_store_install(&ctx, &url);
             let _ = env.proxy.send_event(AppEvent::OpenInNewTab {
                 profile_id,
@@ -109,6 +105,20 @@ pub(in crate::app) fn handle(
                 Some(wv) => platform.set_extension_enabled(wv, &id, enabled, done),
                 None => done(Err(NO_PAGE.to_string())),
             }
+        }
+        ExtensionEvent::Reload {
+            op_id,
+            profile_id,
+            id,
+        } => reload_extension(op_id, profile_id, &id, env, webview_of, platform),
+        ExtensionEvent::TogglePin { profile_id, id } => {
+            if let Some(dir) = super::profile_dir(&env.profiles, &profile_id) {
+                let mut reg = Registry::load(&dir);
+                let next = !reg.is_pinned(&id);
+                let _ = reg.set_pinned(&id, next);
+            }
+            send(&env.proxy, ExtensionEvent::StateDirty);
+            refresh_extensions_tabs(&profile_id, tabs, env);
         }
         ExtensionEvent::Remove {
             op_id,
@@ -161,6 +171,7 @@ pub(in crate::app) fn handle(
                 Err(err) => state.list_error = Some(err),
             });
             refresh_extensions_tabs(&profile_id, tabs, env);
+            send(&env.proxy, ExtensionEvent::StateDirty);
         }
         ExtensionEvent::OpDone {
             op_id,
@@ -178,7 +189,24 @@ pub(in crate::app) fn handle(
                 );
             }
             refresh_extensions_tabs(&profile_id, tabs, env);
+            send(&env.proxy, ExtensionEvent::StateDirty);
         }
+        // Handled directly inside the main window event loop (needs window/tabs/sidepanel).
+        ExtensionEvent::MenuReady { .. }
+        | ExtensionEvent::ActivateExtension { .. }
+        | ExtensionEvent::OpenSidePanel { .. }
+        | ExtensionEvent::CloseSidePanel
+        | ExtensionEvent::OpenOptions { .. }
+        | ExtensionEvent::RunCommand { .. }
+        | ExtensionEvent::ArmPopup
+        | ExtensionEvent::ClosePopup
+        | ExtensionEvent::StateDirty
+        | ExtensionEvent::BrowseInstall { .. }
+        | ExtensionEvent::DocRpc { .. }
+        | ExtensionEvent::DocRpcReply { .. }
+        | ExtensionEvent::BridgeRpc { .. }
+        | ExtensionEvent::AuthRedirect { .. }
+        | ExtensionEvent::AuthFailed { .. } => {}
     }
 }
 
@@ -197,7 +225,6 @@ fn finish(env: &BrowserEnv, op_id: u64, profile_id: String, result: Result<(), S
     );
 }
 
-/// Builds the callback that posts a toggle result back to the app loop.
 fn op_done(
     env: &BrowserEnv,
     op_id: u64,
@@ -216,7 +243,68 @@ fn op_done(
     })
 }
 
-/// Loads a prepared folder. Nothing is removed before the new version has loaded.
+fn reload_extension<'a>(
+    op_id: u64,
+    profile_id: String,
+    id: &str,
+    env: &BrowserEnv,
+    webview_of: impl Fn(&str) -> Option<&'a WebView>,
+    platform: &dyn PlatformBackend,
+) {
+    let Some(dir) = super::profile_dir(&env.profiles, &profile_id) else {
+        finish(env, op_id, profile_id, Err("Profile unavailable".to_string()));
+        return;
+    };
+    let reg = Registry::load(&dir);
+    let Some(folder) = resolve_extension_folder(&reg, id) else {
+        finish(
+            env,
+            op_id,
+            profile_id,
+            Err("Extension folder not found on disk".to_string()),
+        );
+        return;
+    };
+    let origin = reg
+        .find(id)
+        .map(|r| r.origin.clone())
+        .unwrap_or_else(|| Origin::Folder(folder.clone()));
+    if origin.is_managed()
+        && let Some(meta) = inspect_extension_dir(&folder)
+    {
+        super::bridge::stage_sw_bridge_in_folder(&folder, &meta);
+    }
+    let prepared = match registry::in_place(dir, folder, origin) {
+        Ok(p) => p,
+        Err(e) => {
+            finish(env, op_id, profile_id, Err(e));
+            return;
+        }
+    };
+    let Some(wv) = webview_of(&profile_id) else {
+        finish(env, op_id, profile_id, Err(NO_PAGE.to_string()));
+        return;
+    };
+    let path_str = prepared.folder.to_string_lossy().into_owned();
+    let p = env.proxy.clone();
+    let id_owned = id.to_ascii_lowercase();
+    platform.remove_extension(
+        wv,
+        &id_owned,
+        Box::new(move |_rm_res| {
+            send(
+                &p,
+                ExtensionEvent::Install {
+                    op_id,
+                    profile_id,
+                    prepared,
+                },
+            );
+        }),
+    );
+    let _ = path_str;
+}
+
 fn install<'a>(
     op_id: u64,
     profile_id: String,
@@ -281,11 +369,9 @@ fn record_install(
     let Some(old) = Registry::load(&dir).upsert(record)? else {
         return Ok(());
     };
-    // With the same ID, WebView2 may still be using the old folder, so it is kept
-    // until the extension is removed. A different ID means a second registration.
-    if old.id != new_id
+    if !old.id.eq_ignore_ascii_case(&new_id)
         && old.folder != new_folder
-        && matches!(old.origin, super::registry::Origin::Store(_))
+        && old.origin.is_managed()
         && let Some(wv) = webview
     {
         let folder = old.folder;
@@ -330,8 +416,7 @@ fn profile_tabs<'a>(
     }
 }
 
-/// Any loaded WebView of the profile: it is only used to reach the WebView2 profile.
-fn profile_webview<'a>(
+pub(in crate::app) fn profile_webview<'a>(
     profile_id: &str,
     active_tabs: &'a TabManager,
     env: &'a BrowserEnv,
@@ -343,18 +428,15 @@ fn profile_webview<'a>(
         .or_else(|| tabs.tabs().iter().find_map(|tab| tab.webview.as_ref()))
 }
 
-/// Asks the profile's open `lumen://extensions` tabs to re-fetch the extension list.
 fn refresh_extensions_tabs(profile_id: &str, active_tabs: &TabManager, env: &BrowserEnv) {
     let Some(tabs) = profile_tabs(profile_id, active_tabs, env) else {
         return;
     };
     for tab in tabs.tabs() {
-        if normalize_internal_url(&tab.url) == INTERNAL_EXTENSIONS_URL
-            && let Some(wv) = tab.webview.as_ref()
+        if normalize_internal_url(&tab.url).eq_ignore_ascii_case(INTERNAL_EXTENSIONS_URL)
+            && let Some(wv) = &tab.webview
         {
-            let _ = wv.evaluate_script(
-                "window.__lumenRefreshExtensions && window.__lumenRefreshExtensions();",
-            );
+            let _ = wv.evaluate_script("window.__refreshExtensions && window.__refreshExtensions();");
         }
     }
 }

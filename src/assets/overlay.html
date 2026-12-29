@@ -462,8 +462,7 @@
       max-width: 168px;
       padding: 4px 9px;
       border-radius: 999px;
-      background: rgba(0, 0, 0, 0.24);
-      backdrop-filter: blur(8px);
+      background: rgba(0, 0, 0, 0.28);
       font-size: 10.5px;
       font-weight: 600;
       letter-spacing: 0.02em;
@@ -506,8 +505,7 @@
       width: 78px;
       height: 78px;
       border-radius: 22px;
-      background: rgba(255, 255, 255, 0.20);
-      backdrop-filter: blur(12px);
+      background: rgba(255, 255, 255, 0.22);
       border: 1px solid rgba(255, 255, 255, 0.28);
       box-shadow: 0 10px 26px rgba(0, 0, 0, 0.22);
       display: flex;
@@ -539,8 +537,7 @@
       gap: 4px;
       padding: 11px 12px;
       border-radius: 14px;
-      background: rgba(0, 0, 0, 0.24);
-      backdrop-filter: blur(10px);
+      background: rgba(0, 0, 0, 0.28);
     }
 
     .bmo-title {
@@ -1471,6 +1468,85 @@
 
     .hud-bar.over { background: #FF5F57; }
 
+    /* Universal Command Palette (Ctrl+K / Cmd+K) */
+    #cmd-palette {
+      position: fixed;
+      top: 14%;
+      left: 50%;
+      transform: translate3d(-50%, -8px, 0) scale(0.97);
+      width: min(580px, calc(100vw - 32px));
+      border-radius: 16px;
+      background: var(--panel);
+      box-shadow: 0 28px 64px rgba(0, 0, 0, 0.36), 0 0 0 1px var(--separator);
+      backdrop-filter: blur(26px) saturate(1.3);
+      -webkit-backdrop-filter: blur(26px) saturate(1.3);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      opacity: 0;
+      pointer-events: none;
+      z-index: 75;
+      transition: transform 150ms var(--spring), opacity 130ms ease;
+    }
+    #cmd-palette.open {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translate3d(-50%, 0, 0) scale(1);
+    }
+    #cmd-input {
+      width: 100%;
+      padding: 14px 16px;
+      border: none;
+      border-bottom: 1px solid var(--separator);
+      background: transparent;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 14.5px;
+      outline: none;
+    }
+    #cmd-list {
+      max-height: 360px;
+      overflow-y: auto;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .cmd-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 11px;
+      border-radius: 10px;
+      border: none;
+      background: transparent;
+      color: var(--text);
+      font-family: inherit;
+      text-align: left;
+      cursor: pointer;
+      width: 100%;
+    }
+    .cmd-item:hover,
+    .cmd-item.active {
+      background: var(--surface-subtle);
+    }
+    .cmd-item.active {
+      box-shadow: inset 2px 0 0 var(--accent);
+    }
+    .cmd-left { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+    .cmd-title { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cmd-sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cmd-tag {
+      flex-shrink: 0;
+      font-size: 10.5px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--surface-subtle);
+      color: var(--muted);
+      font-weight: 600;
+    }
+
     html.reduce-motion *,
     html.reduce-motion *::before,
     html.reduce-motion *::after {
@@ -1483,6 +1559,140 @@
         animation-duration: 0.01ms !important;
       }
     }
+
+    /* Extensions Hub popover (frosted glass, anchored top-right) */
+    #ext-hub {
+      position: fixed;
+      top: 52px;
+      right: 12px;
+      width: 344px;
+      max-height: calc(100vh - 76px);
+      display: none;
+      flex-direction: column;
+      border-radius: 14px;
+      background: rgba(18, 22, 30, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow: 0 22px 64px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      backdrop-filter: blur(22px) saturate(1.4);
+      -webkit-backdrop-filter: blur(22px) saturate(1.4);
+      color: var(--text, #e8edf5);
+      overflow: hidden;
+      z-index: 60;
+      pointer-events: auto;
+    }
+    html[data-theme="light"] #ext-hub {
+      background: rgba(248, 250, 253, 0.94);
+      border-color: rgba(15, 23, 42, 0.12);
+      color: #0f172a;
+      box-shadow: 0 20px 56px rgba(15, 23, 42, 0.22);
+    }
+    #ext-hub.open { display: flex; }
+    .eh-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 14px 10px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    html[data-theme="light"] .eh-head { border-bottom-color: rgba(15, 23, 42, 0.08); }
+    .eh-title { font-size: 13px; font-weight: 600; letter-spacing: -0.01em; }
+    .eh-count { font-size: 11px; opacity: 0.6; margin-left: 6px; font-weight: 500; }
+    .eh-list {
+      overflow-y: auto;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      max-height: 360px;
+    }
+    .eh-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 8px;
+      border-radius: 9px;
+      transition: background 120ms ease;
+    }
+    .eh-row:hover { background: rgba(255, 255, 255, 0.07); }
+    html[data-theme="light"] .eh-row:hover { background: rgba(15, 23, 42, 0.05); }
+    .eh-main {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      flex: 1 1 auto;
+      min-width: 0;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      text-align: left;
+      padding: 0;
+      cursor: pointer;
+      font: inherit;
+    }
+    .eh-main:disabled { opacity: 0.45; cursor: default; }
+    .eh-icon {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      flex: 0 0 24px;
+      display: grid;
+      place-items: center;
+      background: rgba(255, 255, 255, 0.08);
+      font-size: 11px;
+      font-weight: 600;
+      overflow: hidden;
+      position: relative;
+    }
+    .eh-icon img { width: 20px; height: 20px; object-fit: contain; display: block; }
+    .eh-meta { min-width: 0; flex: 1 1 auto; }
+    .eh-name {
+      font-size: 12.5px;
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .eh-sub {
+      font-size: 10.5px;
+      opacity: 0.58;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .eh-badge {
+      display: inline-block;
+      margin-left: 5px;
+      padding: 1px 4px;
+      border-radius: 4px;
+      font-size: 9.5px;
+      font-weight: 700;
+      vertical-align: middle;
+    }
+    .eh-actions { display: flex; align-items: center; gap: 3px; flex: 0 0 auto; }
+    .eh-btn {
+      width: 24px;
+      height: 24px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: inherit;
+      opacity: 0.65;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      padding: 0;
+    }
+    .eh-btn:hover { opacity: 1; background: rgba(255, 255, 255, 0.12); }
+    html[data-theme="light"] .eh-btn:hover { background: rgba(15, 23, 42, 0.08); }
+    .eh-btn.active { opacity: 1; color: #38bdf8; }
+    .eh-empty { padding: 22px 14px; text-align: center; font-size: 12px; opacity: 0.62; line-height: 1.45; }
+    .eh-foot {
+      padding: 8px 10px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      display: flex;
+      gap: 6px;
+    }
+    html[data-theme="light"] .eh-foot { border-top-color: rgba(15, 23, 42, 0.08); }
   </style>
 </head>
 <body>
@@ -1510,6 +1720,14 @@
         <div class="sp-sub">Block trackers &amp; ads on this host</div>
       </div>
       <button class="toggle on" id="sp-toggle-site" aria-label="Toggle site protection"></button>
+    </div>
+
+    <div class="sp-row">
+      <div>
+        <div class="sp-label">Force Dark Mode</div>
+        <div class="sp-sub">Adaptive dark theme for light sites (Ctrl+Alt+D)</div>
+      </div>
+      <button class="toggle" id="sp-toggle-dark" aria-label="Toggle force dark mode"></button>
     </div>
 
     <div class="sp-row">
@@ -1563,6 +1781,25 @@
       <span class="hud-k" id="hud-budget-label">≤ 16.7ms</span><span class="hud-v" id="hud-budget">—</span>
     </div>
     <div class="hud-bars" id="hud-bars"></div>
+  </div>
+
+  <section id="cmd-palette" role="dialog" aria-modal="true" aria-label="Command Palette">
+    <input id="cmd-input" type="text" placeholder="Type a command, tab, bookmark, workspace, or URL…" spellcheck="false" autocomplete="off" />
+    <div id="cmd-list" role="listbox"></div>
+  </section>
+
+  <section id="ext-hub" role="dialog" aria-label="Extensions">
+    <div class="eh-head">
+      <div><span class="eh-title">Extensions</span><span class="eh-count" id="eh-count"></span></div>
+      <button class="eh-btn" id="eh-close" type="button" title="Close" aria-label="Close">
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </div>
+    <div class="eh-list" id="eh-list"></div>
+    <div class="eh-foot">
+      <button class="sp-btn primary" id="eh-manage" type="button" style="flex:1 1 auto;">Manage Extensions</button>
+    </div>
+  </section>
   </div>
 
   <section id="profile-wheel" aria-label="Profile Switcher">
@@ -1833,9 +2070,23 @@
           const offset = i - bmoScroll;
           const abs = Math.abs(offset);
           if (abs > 3.6) {
-            card.style.opacity = "0";
-            card.style.pointerEvents = "none";
+            if (card.__bmoVis !== false) {
+              card.__bmoVis = false;
+              card.style.visibility = "hidden";
+              card.style.opacity = "0";
+              card.style.pointerEvents = "none";
+            }
             return;
+          }
+          if (card.__bmoVis !== true) {
+            card.__bmoVis = true;
+            card.style.visibility = "visible";
+          }
+          if (!card.__bmoColorLoaded && card.__bmoItem && card.__bmoItem.favicon) {
+            card.__bmoColorLoaded = true;
+            bmoExtractFaviconColor(card.__bmoItem.favicon, card.__bmoItem.host, (grad) => {
+              card.style.background = grad;
+            });
           }
           const tx = offset * 208;
           const tz = -Math.min(abs * 130, 340);
@@ -1844,7 +2095,11 @@
           const opacity = Math.max(0, 1 - Math.max(0, abs - 0.15) * 0.28);
           card.style.transform = `translate3d(${tx}px, 0, ${tz}px) rotateY(${rotY}deg) scale(${scale})`;
           card.style.opacity = opacity.toFixed(3);
-          card.style.zIndex = String(100 - Math.round(abs * 10));
+          const nextZ = 100 - Math.round(abs * 10);
+          if (card.__bmoZ !== nextZ) {
+            card.__bmoZ = nextZ;
+            card.style.zIndex = String(nextZ);
+          }
           card.style.pointerEvents = abs < 2.8 ? "auto" : "none";
           card.classList.toggle("is-center", i === centerIdx);
         });
@@ -1896,11 +2151,7 @@
           const card = document.createElement("div");
           card.className = "bmo-card";
           card.style.background = bmoBrandGradient(item.host);
-          if (item.favicon) {
-            bmoExtractFaviconColor(item.favicon, item.host, (grad) => {
-              card.style.background = grad;
-            });
-          }
+          card.__bmoItem = item;
 
           const top = document.createElement("div");
           top.className = "bmo-card-top";
@@ -2498,6 +2749,8 @@
         }
         shieldPanel.classList.add("open");
         spToggleGlobal.classList.toggle("on", Boolean(panel.globalEnabled));
+        const spDarkBtn = document.getElementById("sp-toggle-dark");
+        if (spDarkBtn) spDarkBtn.classList.toggle("on", Boolean(panel.forceDark));
 
         if (panel.siteHost && panel.siteHost !== "lumen.localhost") {
           spSiteRow.style.display = "flex";
@@ -2608,8 +2861,12 @@
       updLater.addEventListener("click", () => send({ type: "dismiss_update_banner" }));
       updRestart.addEventListener("click", () => send({ type: "restart_to_update" }));
       dlToastDismiss.addEventListener("click", () => send({ type: "dismiss_download_toast" }));
+      document.getElementById("sp-toggle-dark")?.addEventListener("click", () => {
+        send({ type: "toggle_force_dark" });
+      });
+
       dlToastOpen.addEventListener("click", () => {
-        send({ type: "open_downloads" });
+        send({ type: "toggle_downloads_panel" });
         send({ type: "dismiss_download_toast" });
       });
 
@@ -3131,6 +3388,316 @@
         snapMenuEl.classList.add("open");
       }
 
+      const cmdPalette = document.getElementById("cmd-palette");
+      const cmdInput = document.getElementById("cmd-input");
+      const cmdList = document.getElementById("cmd-list");
+      let cmdOpen = false;
+      let cmdPayload = null;
+      let cmdRows = [];
+      let cmdActiveIdx = 0;
+
+      function buildCmdRows(q) {
+        if (!cmdPayload) return [];
+        const needle = (q || "").trim().toLowerCase();
+        const items = [];
+        const actions = [
+          { title: "Reader Mode", sub: "Distraction-free article view (Ctrl+Alt+R)", tag: "Action", run: () => send({ type: "toggle_reader_mode" }) },
+          { title: "Capture Page Screenshot", sub: "Save viewport PNG to Downloads (Ctrl+Shift+S)", tag: "Action", run: () => send({ type: "capture_screenshot" }) },
+          { title: cmdPayload.forceDark ? "Disable Force Dark Mode" : "Enable Force Dark Mode", sub: "Adaptive dark styling on this tab (Ctrl+Alt+D)", tag: "Action", run: () => send({ type: "toggle_force_dark" }) },
+          { title: "Toggle Split View", sub: "Browse two pages side-by-side", tag: "Action", run: () => send({ type: "toggle_split_view" }) },
+          { title: "New Tab", sub: "Open a blank tab (Ctrl+T)", tag: "Action", run: () => send({ type: "new_tab", url: null }) },
+          { title: "Bookmarks Book", sub: "Open 3D bookmarks gallery", tag: "Action", run: () => send({ type: "open_bookmarks" }) },
+          { title: "Toggle Adblock Shield", sub: "Manage site protection & rules", tag: "Action", run: () => send({ type: "toggle_shield_panel" }) },
+          { title: "Downloads", sub: "Open Downloads vault (Ctrl+J)", tag: "Page", run: () => send({ type: "toggle_downloads_panel" }) },
+          { title: "History", sub: "Browse visited pages (Ctrl+H)", tag: "Page", run: () => send({ type: "open_history" }) },
+          { title: "Settings", sub: "Themes, Hyper Glass, Passwords & Importer (Ctrl+,)", tag: "Page", run: () => send({ type: "open_settings" }) },
+          { title: "Extensions", sub: "Manage Edge & Chrome extensions", tag: "Page", run: () => send({ type: "open_extensions" }) },
+          { title: "New Private Window", sub: "Isolated session with zero disk persistence", tag: "Action", run: () => send({ type: "open_private_window" }) },
+        ];
+        actions.forEach((a) => items.push(a));
+        (cmdPayload.tabs || []).forEach((t) => {
+          items.push({
+            title: t.title || t.hostLabel || "Tab",
+            sub: t.hostLabel || (t.isNewTab ? "New Tab" : "Open tab"),
+            tag: "Switch Tab",
+            run: () => send({ type: "select_tab", id: t.id })
+          });
+        });
+        (cmdPayload.profiles || []).forEach((p) => {
+          if (!p.isActive) {
+            items.push({
+              title: `Switch to ${p.name}`,
+              sub: p.subtitle || "Workspace profile",
+              tag: "Profile",
+              run: () => send({ type: "switch_profile", id: p.id })
+            });
+          }
+        });
+        (cmdPayload.bookmarks || []).forEach((b) => {
+          items.push({
+            title: b.title || b.host || b.url,
+            sub: b.url,
+            tag: "Bookmark",
+            run: () => send({ type: "open_bookmark_url", url: b.url })
+          });
+        });
+        (cmdPayload.extensions || []).forEach((ext) => {
+          if (!ext.enabled) return;
+          items.push({
+            title: ext.name || ext.title || ext.id,
+            sub: ext.hasSidePanel ? "Open extension or side panel" : (ext.hasPopup ? "Open extension popup" : "Run extension action"),
+            tag: "Extension",
+            run: () => send({ type: "activate_extension", id: ext.id })
+          });
+          if (ext.hasSidePanel) {
+            items.push({
+              title: `${ext.name} — Side Panel`,
+              sub: "Open docked extension side panel",
+              tag: "Panel",
+              run: () => send({ type: "open_extension_side_panel", id: ext.id })
+            });
+          }
+          if (ext.hasOptions) {
+            items.push({
+              title: `${ext.name} — Options`,
+              sub: "Open extension settings page",
+              tag: "Ext Opts",
+              run: () => send({ type: "open_extension_options", id: ext.id })
+            });
+          }
+        });
+        const filtered = needle
+          ? items.filter((it) => `${it.title} ${it.sub} ${it.tag}`.toLowerCase().includes(needle))
+          : items;
+        const out = filtered.slice(0, 12);
+        if (needle) {
+          out.push({
+            title: `Open or Search "${q.trim()}"`,
+            sub: "Navigate directly in active tab",
+            tag: "Go",
+            run: () => send({ type: "navigate", input: q.trim() })
+          });
+        }
+        return out;
+      }
+
+      function renderCmdList() {
+        cmdRows = buildCmdRows(cmdInput.value);
+        cmdActiveIdx = Math.max(0, Math.min(cmdActiveIdx, Math.max(0, cmdRows.length - 1)));
+        cmdList.replaceChildren();
+        cmdRows.forEach((row, idx) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "cmd-item" + (idx === cmdActiveIdx ? " active" : "");
+          const left = document.createElement("div");
+          left.className = "cmd-left";
+          const t = document.createElement("div");
+          t.className = "cmd-title";
+          t.textContent = row.title;
+          const s = document.createElement("div");
+          s.className = "cmd-sub";
+          s.textContent = row.sub;
+          left.appendChild(t);
+          left.appendChild(s);
+          const tag = document.createElement("span");
+          tag.className = "cmd-tag";
+          tag.textContent = row.tag;
+          btn.appendChild(left);
+          btn.appendChild(tag);
+          btn.addEventListener("click", () => {
+            send({ type: "dismiss_overlay" });
+            row.run();
+          });
+          cmdList.appendChild(btn);
+        });
+      }
+
+      function renderCommandPalette(cp) {
+        cmdPayload = cp || null;
+        const nextOpen = Boolean(cp);
+        const openedNow = nextOpen && !cmdOpen;
+        cmdOpen = nextOpen;
+        cmdPalette.classList.toggle("open", nextOpen);
+        if (!nextOpen) return;
+        if (openedNow) {
+          cmdInput.value = "";
+          cmdActiveIdx = 0;
+          requestAnimationFrame(() => cmdInput.focus());
+        }
+        renderCmdList();
+      }
+
+      cmdInput.addEventListener("input", () => {
+        cmdActiveIdx = 0;
+        renderCmdList();
+      });
+      cmdInput.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          send({ type: "dismiss_overlay" });
+        } else if (e.key === "ArrowDown") {
+          e.preventDefault();
+          if (cmdRows.length) {
+            cmdActiveIdx = (cmdActiveIdx + 1) % cmdRows.length;
+            renderCmdList();
+          }
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          if (cmdRows.length) {
+            cmdActiveIdx = (cmdActiveIdx - 1 + cmdRows.length) % cmdRows.length;
+            renderCmdList();
+          }
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          const chosen = cmdRows[cmdActiveIdx];
+          if (chosen) {
+            send({ type: "dismiss_overlay" });
+            chosen.run();
+          }
+        }
+      });
+
+      const extHub = document.getElementById("ext-hub");
+      const extHubList = document.getElementById("eh-list");
+      const extHubCount = document.getElementById("eh-count");
+      document.getElementById("eh-close")?.addEventListener("click", () => send({ type: "dismiss_overlay" }));
+      document.getElementById("eh-manage")?.addEventListener("click", () => {
+        send({ type: "dismiss_overlay" });
+        send({ type: "open_extensions" });
+      });
+
+      function ehSvg(d) {
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("viewBox", "0 0 16 16");
+        svg.setAttribute("width", "13");
+        svg.setAttribute("height", "13");
+        svg.setAttribute("fill", "none");
+        svg.setAttribute("stroke", "currentColor");
+        svg.setAttribute("stroke-width", "1.45");
+        svg.setAttribute("stroke-linecap", "round");
+        svg.setAttribute("stroke-linejoin", "round");
+        const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        p.setAttribute("d", d);
+        svg.appendChild(p);
+        return svg;
+      }
+
+      function renderExtensionsHub(items) {
+        const open = Array.isArray(items);
+        extHub.classList.toggle("open", open);
+        if (!open) return;
+        extHubCount.textContent = items.length ? `(${items.length})` : "";
+        extHubList.replaceChildren();
+        if (!items.length) {
+          const empty = document.createElement("div");
+          empty.className = "eh-empty";
+          empty.textContent = "No extensions installed yet. Open Manage Extensions to install from the Chrome Web Store, Edge Add-ons, .crx/.zip, or unpacked folder.";
+          extHubList.appendChild(empty);
+          return;
+        }
+        items.forEach((ext) => {
+          const row = document.createElement("div");
+          row.className = "eh-row";
+
+          const main = document.createElement("button");
+          main.type = "button";
+          main.className = "eh-main";
+          main.disabled = !ext.enabled;
+          main.title = ext.title || ext.name || ext.id;
+          main.addEventListener("click", () => {
+            send({ type: "dismiss_overlay" });
+            send({ type: "activate_extension", id: ext.id });
+          });
+
+          const icon = document.createElement("div");
+          icon.className = "eh-icon";
+          if (ext.icon && /^data:image\/(png|jpeg|webp|gif|svg\+xml);base64,/i.test(ext.icon)) {
+            const img = document.createElement("img");
+            img.src = ext.icon;
+            img.alt = "";
+            icon.appendChild(img);
+          } else {
+            icon.textContent = (ext.name || "?").slice(0, 1).toUpperCase();
+          }
+
+          const meta = document.createElement("div");
+          meta.className = "eh-meta";
+          const name = document.createElement("div");
+          name.className = "eh-name";
+          name.textContent = ext.name || ext.id;
+          if (ext.badgeText) {
+            const b = document.createElement("span");
+            b.className = "eh-badge";
+            b.textContent = String(ext.badgeText).slice(0, 4);
+            b.style.background = ext.badgeBgColor || "#3b82f6";
+            b.style.color = ext.badgeTextColor || "#ffffff";
+            name.appendChild(b);
+          }
+          const sub = document.createElement("div");
+          sub.className = "eh-sub";
+          const parts = [];
+          if (!ext.enabled) parts.push("Disabled");
+          else if (ext.sidePanelActive) parts.push("Side panel open");
+          else if (ext.hasSidePanel) parts.push("Side panel");
+          else if (ext.hasPopup) parts.push("Popup");
+          else if (ext.hasAction) parts.push("Action");
+          else parts.push("Background");
+          if (ext.pinned) parts.push("Pinned");
+          sub.textContent = parts.join(" · ");
+          meta.appendChild(name);
+          meta.appendChild(sub);
+
+          main.appendChild(icon);
+          main.appendChild(meta);
+          row.appendChild(main);
+
+          const actions = document.createElement("div");
+          actions.className = "eh-actions";
+
+          if (ext.hasSidePanel && ext.enabled) {
+            const spBtn = document.createElement("button");
+            spBtn.type = "button";
+            spBtn.className = "eh-btn" + (ext.sidePanelActive ? " active" : "");
+            spBtn.title = ext.sidePanelActive ? "Close side panel" : "Open in side panel";
+            spBtn.appendChild(ehSvg("M2.5 3h11v10h-11zM9.5 3v10"));
+            spBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              send({ type: "dismiss_overlay" });
+              send(ext.sidePanelActive ? { type: "close_extension_side_panel" } : { type: "open_extension_side_panel", id: ext.id });
+            });
+            actions.appendChild(spBtn);
+          }
+
+          if (ext.hasOptions && ext.enabled) {
+            const optBtn = document.createElement("button");
+            optBtn.type = "button";
+            optBtn.className = "eh-btn";
+            optBtn.title = "Extension options";
+            optBtn.appendChild(ehSvg("M8 5.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4zM8 2v1.4M8 12.6V14M2 8h1.4M12.6 8H14M3.7 3.7l1 1M11.3 11.3l1 1M12.3 3.7l-1 1M4.7 11.3l-1 1"));
+            optBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              send({ type: "dismiss_overlay" });
+              send({ type: "open_extension_options", id: ext.id });
+            });
+            actions.appendChild(optBtn);
+          }
+
+          const pinBtn = document.createElement("button");
+          pinBtn.type = "button";
+          pinBtn.className = "eh-btn" + (ext.pinned ? " active" : "");
+          pinBtn.title = ext.pinned ? "Unpin from toolbar" : "Pin to toolbar";
+          pinBtn.appendChild(ehSvg("M5.5 2.5h5l-.6 4 2.1 2v1.2H4V8.5l2.1-2zM8 9.7V14"));
+          pinBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            send({ type: "toggle_extension_pin", id: ext.id });
+          });
+          actions.appendChild(pinBtn);
+
+          row.appendChild(actions);
+          extHubList.appendChild(row);
+        });
+      }
+
       window.__lumenApplyOverlay = function (state) {
         document.documentElement.setAttribute("data-theme", state.theme);
         document.documentElement.setAttribute("data-private", state.isPrivate ? "true" : "false");
@@ -3142,6 +3709,8 @@
           Boolean(state.groupEditor) ||
           Boolean(state.snapMenu) ||
           Boolean(state.bookmarksOverlay) ||
+          Boolean(state.commandPalette) ||
+          Boolean(state.extensionsHub) ||
           Boolean(state.shieldPanel) ||
           Boolean(state.permissionPrompt) ||
           Boolean(state.profileWheel) ||
@@ -3152,6 +3721,8 @@
         renderGroupEditor(state.groupEditor);
         renderSnapMenu(state.snapMenu);
         renderBookmarksOverlay(state.bookmarksOverlay);
+        renderCommandPalette(state.commandPalette);
+        renderExtensionsHub(state.extensionsHub);
         renderSuggestions(state.suggestions);
         renderShieldPanel(state.shieldPanel);
         renderFindBar(state.findBar);

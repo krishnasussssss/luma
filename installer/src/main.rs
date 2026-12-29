@@ -973,7 +973,8 @@ mod tests {
 
     #[test]
     fn version_matches_cargo_package() {
-        assert_eq!(APP_VERSION, "0.3.9");
+        assert_eq!(APP_VERSION, env!("CARGO_PKG_VERSION"));
+        assert!(!APP_VERSION.is_empty());
     }
 
     #[test]

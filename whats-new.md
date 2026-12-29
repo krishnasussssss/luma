@@ -1,16 +1,46 @@
-# What's New in Lumen Browser — From v0.1.0 to v0.3.13 (Christmas Update)
+# What's New in Lumen Browser — From v0.1.0 to V1.0.0 beta
 
-This document traces Lumen Browser's evolution from its first release to **v0.3.13 — Christmas Update**: what was added, how the architecture improved, and what was intentionally removed to keep Lumen fast, clean, and distraction-free.
+This document traces Lumen Browser's evolution from its first release to **V1.0.0 beta (`v1.0.0-beta`)**: what was added, how the architecture improved, and what was intentionally removed to keep Lumen fast, clean, and distraction-free.
 
 ---
 
 ## The Journey at a Glance
 
-Lumen started as a lightweight, single-layout Rust desktop browser (`tao` + `wry` + WebView2) focused on a frosted vertical sidebar and built-in ad-blocking. Over twelve major releases, it evolved into a cross-platform (Windows + macOS), extension-capable, multi-profile browser with Split View, Tab Groups, flexible Horizontal/Vertical layouts, curated Themes & experimental Hyper Glass UI, an encrypted Password Vault, a translucent 3D Bookmark Book overlay, and strict local-first security.
+Lumen started as a lightweight, single-layout Rust desktop browser (`tao` + `wry` + WebView2) focused on a frosted vertical sidebar and built-in ad-blocking. By **V1.0.0 beta**, it has evolved into a cross-platform (Windows + macOS), multi-profile browser with a rewritten Chromium (MV3 & MV2) extension engine, docked Side Panel, Extensions Hub, Split View, Tab Groups, flexible Horizontal/Vertical layouts, curated Themes & frosted Hyper Glass UI, an encrypted Password Vault, a translucent 3D Bookmark Book overlay, and strict local-first security.
 
 ---
 
-## Latest Release: v0.3.13 — Christmas Update 🎄
+## Latest Release: V1.0.0 beta (`v1.0.0-beta`)
+
+### Rewritten Chromium Extension Engine (MV3 & MV2)
+- **Isolated UI Chrome:** Moved Lumen's `toolbar`, `sidebar`, and `overlay` WebViews into a dedicated `lumen_ui_chrome` profile so internal UI tabs never pollute `chrome.tabs.query` or extension contexts.
+- **Full Chromium API Bridge (`127.0.0.1` Loopback + Document IPC):** Authenticated loopback HTTP RPC server (random 256-bit per-launch token, `X-Lumen-Ext-Token`, `Origin` validation) plus `chrome-extension://` `WebMessageReceived` IPC covering:
+  - `chrome.tabs.*` (merged native + Lumen tab IDs, create/update/remove/reload/duplicate/captureVisibleTab)
+  - `chrome.windows.*` (including secondary native popup windows via `windows.create` and `windows.onRemoved`)
+  - `chrome.action` / `chrome.browserAction` / `chrome.pageAction` (live badges, colors, titles, icons, popups, `onClicked`)
+  - `chrome.sidePanel` (dockable `380px` right-hand WebView host synced across resize and fullscreen)
+  - `chrome.scripting` + legacy MV2 `tabs.executeScript` / `tabs.insertCSS` fallback scoped by host permissions and `activeTab` grants
+  - `chrome.commands`, `chrome.runtime.openOptionsPage`, `chrome.runtime.getContexts(SIDE_PANEL)`, MV2 `chrome.extension` compatibility aliases, and global `browser.*` Promise wrapper
+- **MV2 Extension Support:** Added `ExtensionManifestV2Unsupported,ExtensionManifestV2Disabled` to `--disable-features` (while retained by WebView2) and extended Lumen's managed background bridge injection to MV2 `background.page` and `background.scripts`. User-owned unpacked `Origin::Folder` directories are never modified on disk.
+- **`chrome.identity` OAuth2:** Added `getRedirectURL`, `launchWebAuthFlow` (real native popup window intercepting `https://<ext_id>.chromiumapp.org/*` redirects), `getAuthToken` (using `manifest.oauth2` with expiring in-memory token caching), `removeCachedAuthToken`, `clearAllCachedAuthTokens`, `getProfileUserInfo`, `getAccounts`, and `onSignInChanged`.
+- **`chrome.cast` Non-Chrome Compatibility Surface:** Added the `chrome.cast` namespace (enums, constructors, `media.*`, `initialize`, `requestSession`) so extensions probing Cast do not crash with `TypeError`. Reports `isAvailable: false` / `ReceiverAvailability.UNAVAILABLE` honestly because Google's proprietary Cast hardware stack is not included in non-Chrome WebView2 builds.
+- **Redesigned Extensions UI & Installers:** Added toolbar `#pinned-extensions` bar with live badges/icons, `#ext-sp-chip` Side Panel chip, frosted `#ext-hub` popover, Command Palette extension entries, redesigned `lumen://extensions` page with MV2/MV3 badges, native Win32 folder/package pickers, `.crx`/`.zip` package install with wrapper-folder unwrapping, drag-and-drop install, JSONC/BOM/`_locales` (`__MSG_*__`) manifest parsing, and persistent pin state.
+
+### UI, Stability & Version Rename
+- **Official `V1.0.0 beta` Release:** Promoted from `1.0.0-beta.unreleased` (`unreleased V1.0.0 beta`) to official `1.0.0-beta` (`V1.0.0 beta`).
+- **Hyper Glass Frosted UI Polish:** Refined layered frost glass effects across browser chrome and overlays while keeping private mode and Reduce Transparency accessible.
+- **WebView2 `HRESULT(0x8007139F)` Fix:** Standardized `apply_windows_env_options` across every WebView builder sharing `web_context` to prevent environment option mismatch crashes on startup.
+- **Performance & Dead-Code Cleanup:** Ongoing dead-code removal, build cache trimming, and optimization across adblock, storage, YouTube shielding, and chrome UI.
+
+### Known Platform Notes
+- **Google Cast hardware streaming** requires Google's proprietary Media Router component not shipped in WebView2.
+- **Chrome Sync account identity** (`getProfileUserInfo` / `getAccounts`) returns empty values; interactive OAuth2 works when `manifest.oauth2.client_id` is configured for the extension's redirect URI.
+- **MV2 lifetime** depends on the installed WebView2 runtime retaining MV2 implementation code.
+- **macOS (`WKWebView`)** does not execute Windows WebView2 binary/MV3 extensions natively.
+
+---
+
+## Previous Highlight: v0.3.13 — Christmas Update 🎄
 
 ### Added & Improved
 - **Theme Color Palettes (Solid & Gradient):** Choose from **Default**, **6 solid palettes** (*Ocean*, *Emerald*, *Rose*, *Amber*, *Violet*, *Graphite*), and **6 gradient palettes** (*Aurora*, *Sunset*, *Midnight*, *Matcha*, *Sakura*, *Cyber*) in `lumen://settings`. Themes sync live across the toolbar, sidebar, and settings—while keeping **Private Mode** strictly isolated for contrast and privacy.

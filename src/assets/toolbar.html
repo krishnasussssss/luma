@@ -81,17 +81,75 @@
     html:not([data-private="true"])[data-palette="cyber"] { --accent: #06B6D4; --bg-chrome: linear-gradient(110deg, #CFFAFE 0%, #E0E7FF 100%); }
     html:not([data-private="true"])[data-palette="cyber"][data-theme="dark"] { --accent: #22D3EE; --bg-chrome: linear-gradient(110deg, #08242C 0%, #171A38 100%); }
 
-    /* Experimental Hyper Glass UI */
+    /* Experimental Hyper Glass UI — Detailed Frosted Glass */
     /* Keep backdrop-filter off #toolbar so .traffic-lights position:fixed stays viewport-anchored. */
+    html[data-hyper-glass="true"]:not(.reduce-transparency) {
+      --bg-chrome: linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, rgba(242, 246, 252, 0.58) 100%);
+      --separator: rgba(0, 0, 0, 0.11);
+    }
+    html[data-hyper-glass="true"][data-theme="dark"]:not(.reduce-transparency) {
+      --bg-chrome: linear-gradient(180deg, rgba(40, 43, 54, 0.74) 0%, rgba(22, 24, 30, 0.62) 100%);
+      --separator: rgba(255, 255, 255, 0.13);
+    }
     html[data-hyper-glass="true"]:not(.reduce-transparency) body {
-      backdrop-filter: blur(var(--glass-blur, 12px)) saturate(185%);
-      -webkit-backdrop-filter: blur(var(--glass-blur, 12px)) saturate(185%);
+      backdrop-filter: blur(var(--glass-blur, 12px)) saturate(185%) contrast(1.03);
+      -webkit-backdrop-filter: blur(var(--glass-blur, 12px)) saturate(185%) contrast(1.03);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+    }
+    html[data-hyper-glass="true"][data-theme="dark"]:not(.reduce-transparency) body {
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    }
+    /* Fine frosted micro-grain texture overlay */
+    html[data-hyper-glass="true"]:not(.reduce-transparency) body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 0;
+      opacity: 0.035;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+    }
+    html[data-hyper-glass="true"]:not(.reduce-transparency) #toolbar,
+    html[data-hyper-glass="true"]:not(.reduce-transparency) #htab-bar {
+      position: relative;
+      z-index: 1;
     }
     html[data-hyper-glass="true"]:not(.reduce-transparency) .address-wrap {
-      background: rgba(255, 255, 255, 0.36);
-      border: 1px solid rgba(255, 255, 255, 0.45);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 6px 20px rgba(0, 0, 0, 0.10);
-      backdrop-filter: blur(var(--glass-blur, 12px)) saturate(175%);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.56) 0%, rgba(255, 255, 255, 0.34) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.62);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.78), inset 0 -1px 0 rgba(0, 0, 0, 0.04), 0 4px 16px rgba(0, 0, 0, 0.09);
+      backdrop-filter: blur(var(--glass-blur, 12px)) saturate(180%);
+    }
+    html[data-hyper-glass="true"]:not(.reduce-transparency) .address-wrap.focused {
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.84) 0%, rgba(255, 255, 255, 0.68) 100%);
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 26%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    }
+    html[data-hyper-glass="true"][data-theme="dark"]:not(.reduce-transparency) .address-wrap {
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.06) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(0, 0, 0, 0.25), 0 6px 20px rgba(0, 0, 0, 0.36);
+    }
+    html[data-hyper-glass="true"][data-theme="dark"]:not(.reduce-transparency) .address-wrap.focused {
+      background: linear-gradient(180deg, rgba(46, 49, 60, 0.88) 0%, rgba(34, 36, 44, 0.84) 100%);
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 32%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+    }
+    html[data-hyper-glass="true"]:not(.reduce-transparency) .icon-btn:hover,
+    html[data-hyper-glass="true"]:not(.reduce-transparency) .htab.active {
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0.36) 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 0 0 0.5px rgba(255, 255, 255, 0.55), 0 4px 14px rgba(0, 0, 0, 0.10);
+    }
+    html[data-hyper-glass="true"][data-theme="dark"]:not(.reduce-transparency) .icon-btn:hover,
+    html[data-hyper-glass="true"][data-theme="dark"]:not(.reduce-transparency) .htab.active {
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0.09) 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 0 0 0.5px rgba(255, 255, 255, 0.16), 0 6px 18px rgba(0, 0, 0, 0.34);
+    }
+    html[data-hyper-glass="true"]:not(.reduce-transparency) .htab:hover:not(.active) {
+      background: rgba(255, 255, 255, 0.24);
+    }
+    html[data-hyper-glass="true"][data-theme="dark"]:not(.reduce-transparency) .htab:hover:not(.active) {
+      background: rgba(255, 255, 255, 0.07);
     }
     html[data-density="compact"] .address-wrap { height: 28px; }
     html[data-density="comfy"] .address-wrap { height: 34px; }
@@ -118,20 +176,8 @@
       0% { background-position: -45% 0; }
       100% { background-position: 145% 0; }
     }
-    html[data-hyper-glass="true"][data-theme="dark"]:not(.reduce-transparency) .address-wrap {
-      background: rgba(255, 255, 255, 0.08);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 8px 24px rgba(0, 0, 0, 0.36);
-    }
-    html[data-hyper-glass="true"]:not(.reduce-transparency) .icon-btn:hover,
-    html[data-hyper-glass="true"]:not(.reduce-transparency) .htab.active {
-      background: rgba(255, 255, 255, 0.32);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 4px 14px rgba(0, 0, 0, 0.12);
-    }
-    html[data-hyper-glass="true"][data-theme="dark"]:not(.reduce-transparency) .icon-btn:hover,
-    html[data-hyper-glass="true"][data-theme="dark"]:not(.reduce-transparency) .htab.active {
-      background: rgba(255, 255, 255, 0.13);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 6px 18px rgba(0, 0, 0, 0.34);
+    .address-wrap {
+      border-radius: calc(var(--radius, 12px) - 2px);
     }
 
     * {
@@ -470,6 +516,128 @@
     .bm-btn.bookmarked svg {
       fill: #F59E0B;
       stroke: #F59E0B;
+    }
+
+    #pinned-extensions {
+      display: none;
+      align-items: center;
+      gap: 4px;
+    }
+
+    #pinned-extensions.visible {
+      display: inline-flex;
+    }
+
+    .ext-pin-btn {
+      position: relative;
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      border: 1px solid var(--separator);
+      background: var(--surface-subtle);
+      color: var(--text);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      flex-shrink: 0;
+      transition: transform 160ms var(--spring), background-color 140ms ease, border-color 140ms ease;
+    }
+
+    .ext-pin-btn:hover {
+      background: var(--surface);
+      transform: translateY(-0.5px) scale(1.06);
+      box-shadow: var(--shadow-field);
+    }
+
+    .ext-pin-btn:active {
+      transform: scale(0.92);
+    }
+
+    .ext-pin-btn img {
+      width: 16px;
+      height: 16px;
+      border-radius: 4px;
+      object-fit: contain;
+      pointer-events: none;
+    }
+
+    .ext-pin-fallback {
+      width: 18px;
+      height: 18px;
+      border-radius: 5px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 10px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+    }
+
+    .ext-pin-badge {
+      position: absolute;
+      right: -1px;
+      bottom: -1px;
+      min-width: 13px;
+      height: 13px;
+      padding: 0 3px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 8.5px;
+      font-weight: 700;
+      line-height: 13px;
+      text-align: center;
+      display: none;
+      pointer-events: none;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.32);
+    }
+
+    .ext-pin-badge.visible {
+      display: block;
+    }
+
+    .ext-sp-chip {
+      display: none;
+      align-items: center;
+      gap: 5px;
+      height: 28px;
+      max-width: 150px;
+      padding: 0 8px 0 10px;
+      border-radius: 8px;
+      border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--separator));
+      background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+      color: var(--text);
+      font-size: 11px;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+
+    .ext-sp-chip.visible {
+      display: inline-flex;
+    }
+
+    .ext-sp-chip span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .ext-sp-close {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      padding: 0 2px;
+      font-size: 14px;
+      line-height: 1;
+    }
+
+    .ext-sp-close:hover {
+      color: var(--text);
     }
 
     .dl-btn:hover {
@@ -1303,14 +1471,37 @@
           <svg viewBox="0 0 16 16"><path d="M4 2.5h8a1 1 0 0 1 1 1v10l-5-2.8L3 13.5v-10a1 1 0 0 1 1-1z"/></svg>
           <span class="dl-badge" id="bm-badge">0</span>
         </button>
+        <button class="bm-btn" id="btn-reader" title="Reader Mode (Ctrl+Alt+R)" aria-label="Toggle Reader Mode">
+          <svg viewBox="0 0 16 16">
+            <path d="M2.5 3.5h4.2a1.8 1.8 0 0 1 1.3.6 1.8 1.8 0 0 1 1.3-.6h4.2v9H9.3a1.8 1.8 0 0 0-1.3.6 1.8 1.8 0 0 0-1.3-.6H2.5v-9z"/>
+            <path d="M8 4.1v9"/>
+          </svg>
+        </button>
+        <button class="bm-btn" id="btn-shot" title="Capture Screenshot (Ctrl+Shift+S)" aria-label="Capture page screenshot">
+          <svg viewBox="0 0 16 16">
+            <rect x="2.2" y="3.5" width="11.6" height="9" rx="1.8"/>
+            <circle cx="8" cy="8" r="2.1"/>
+          </svg>
+        </button>
+        <button class="bm-btn" id="btn-cmd" title="Command Palette (Ctrl+K)" aria-label="Open Command Palette">
+          <svg viewBox="0 0 16 16">
+            <path d="M4.5 5.5L7.5 8l-3 2.5M8.5 10.5h3"/>
+          </svg>
+        </button>
         <button class="bm-btn" id="btn-pip" title="Picture-in-Picture" aria-label="Toggle Picture-in-Picture">
           <svg viewBox="0 0 16 16">
             <rect x="1.8" y="3" width="12.4" height="10" rx="1.8"/>
             <rect x="7.6" y="7.4" width="5.2" height="4.2" rx="1" fill="currentColor" stroke="none"/>
           </svg>
         </button>
+        <div id="pinned-extensions" aria-label="Pinned extensions"></div>
+        <div class="ext-sp-chip" id="ext-sp-chip">
+          <span id="ext-sp-title">Side Panel</span>
+          <button class="ext-sp-close" id="ext-sp-close" type="button" title="Close Side Panel" aria-label="Close Side Panel">×</button>
+        </div>
         <button class="bm-btn" id="btn-extensions" title="Extensions" aria-label="Extensions">
           <svg viewBox="0 0 16 16"><path d="M6.2 3.2a1.4 1.4 0 1 1 2.8 0v1h2.5a1 1 0 0 1 1 1v2.5h-1a1.4 1.4 0 1 0 0 2.8h1V13a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5.2a1 1 0 0 1 1-1h2.7v-1z"/></svg>
+          <span class="dl-badge" id="ext-badge">0</span>
         </button>
       </div>
       <span class="pill-badge private" id="private-pill">Private</span>
@@ -1376,9 +1567,22 @@
       const btnBookmarks = document.getElementById("btn-bookmarks");
       const btnPip = document.getElementById("btn-pip");
       const btnExtensions = document.getElementById("btn-extensions");
+      const extBadge = document.getElementById("ext-badge");
+      const pinnedExtensionsEl = document.getElementById("pinned-extensions");
+      const extSpChip = document.getElementById("ext-sp-chip");
+      const extSpTitle = document.getElementById("ext-sp-title");
+      const extSpClose = document.getElementById("ext-sp-close");
       const btnImageSearch = document.getElementById("btn-image-search");
       const imageSearchFile = document.getElementById("image-search-file");
       const bmBadge = document.getElementById("bm-badge");
+      let lastPinnedExtFp = "";
+
+      if (extSpClose) {
+        extSpClose.addEventListener("click", (e) => {
+          e.stopPropagation();
+          send({ type: "close_extension_side_panel" });
+        });
+      }
       const iconReload = document.getElementById("icon-reload");
       const iconStop = document.getElementById("icon-stop");
       const lockIcon = document.getElementById("lock-icon");
@@ -1404,6 +1608,7 @@
       let lastProfileKey = "";
       let transitionRaf = 0;
       let transitionGen = 0;
+      let currentFrameHudVisible = false;
 
       function send(cmd) {
         if (window.ipc && typeof window.ipc.postMessage === "function") {
@@ -1411,8 +1616,9 @@
         }
       }
 
-      // Measure frame timings only during active transitions (zero overlapping loops).
+      // Measure frame timings only when Frame HUD is visible.
       function measureTransition(durationMs) {
+        if (!currentFrameHudVisible) return;
         if (transitionRaf) {
           cancelAnimationFrame(transitionRaf);
           transitionRaf = 0;
@@ -1470,6 +1676,9 @@
       btnDownloads.addEventListener("click", () => send({ type: "toggle_downloads_panel" }));
       btnBookmark.addEventListener("click", () => send({ type: "toggle_bookmark" }));
       btnBookmarks.addEventListener("click", () => send({ type: "open_bookmarks" }));
+      document.getElementById("btn-reader").addEventListener("click", () => send({ type: "toggle_reader_mode" }));
+      document.getElementById("btn-shot").addEventListener("click", () => send({ type: "capture_screenshot" }));
+      document.getElementById("btn-cmd").addEventListener("click", () => send({ type: "open_command_palette" }));
       btnPip.addEventListener("click", () => send({ type: "toggle_picture_in_picture" }));
       btnExtensions.addEventListener("click", () => send({ type: "open_extensions_menu" }));
 
@@ -1575,11 +1784,6 @@
       btnHtabHistory.addEventListener("click", () => send({ type: "open_history" }));
       btnHtabSettings.addEventListener("click", () => send({ type: "open_settings" }));
 
-      const htabBar = document.getElementById("htab-bar");
-      htabBar.addEventListener("mousedown", (e) => {
-        if (e.button !== 0) return;
-        // Handled by chromeShell unified drag/double-click listener.
-      });
       htabStrip.addEventListener("wheel", (e) => {
         if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
           htabStrip.scrollLeft += e.deltaY;
@@ -1818,7 +2022,7 @@
         if (fp === lastHtabFp) return;
         lastHtabFp = fp;
 
-        const orderKey = `${groupList.map((g) => `${g.id}:${g.name}:${g.color}:${g.collapsed ? 1 : 0}`).join(",")}|${tabs.map((t) => `${t.id}:${t.isPinned ? 1 : 0}:${t.isNewTab ? 1 : 0}:${t.groupId || 0}:${t.favicon ? t.favicon.length : 0}:${t.blockedCount || 0}:${t.shieldActive ? 1 : 0}`).join(",")}`;
+        const orderKey = `${groupList.map((g) => `${g.id}:${g.name}:${g.color}:${g.collapsed ? 1 : 0}`).join(",")}|${tabs.map((t) => `${t.id}:${t.isPinned ? 1 : 0}:${t.isNewTab ? 1 : 0}:${t.groupId || 0}:${t.favicon ? t.favicon.length : 0}`).join(",")}`;
         if (orderKey === lastHtabOrderKey) {
           const nodes = htabStrip.querySelectorAll(".htab");
           const visibleTabs = tabs.filter((t) => !(t.groupId && t.groupCollapsed && !t.isActive));
@@ -2050,6 +2254,7 @@
       };
 
       window.__lumenApplyToolbar = function (state) {
+        currentFrameHudVisible = Boolean(state.frameHudVisible);
         const layout = state.tabLayout === "horizontal" ? "horizontal" : "vertical";
         document.documentElement.setAttribute("data-layout", layout);
         const winControls = state.windowControlsPosition === "right" ? "right" : "left";
@@ -2167,6 +2372,52 @@
 
         btnPip.classList.toggle("playing", Boolean(state.isPlayingAudio));
         btnPip.title = state.isPlayingAudio ? "Picture-in-Picture (media playing)" : "Picture-in-Picture";
+
+        const spTitle = state.sidePanelTitle || "";
+        if (extSpChip && extSpTitle) {
+          extSpChip.classList.toggle("visible", Boolean(spTitle));
+          if (spTitle) extSpTitle.textContent = spTitle;
+        }
+        const pinnedExts = Array.isArray(state.pinnedExtensions) ? state.pinnedExtensions : [];
+        const extFp = JSON.stringify(pinnedExts.map((x) => [x.id, x.title, x.badgeText, x.badgeBgColor, Boolean(x.icon)]));
+        if (pinnedExtensionsEl && extFp !== lastPinnedExtFp) {
+          lastPinnedExtFp = extFp;
+          pinnedExtensionsEl.classList.toggle("visible", pinnedExts.length > 0);
+          pinnedExtensionsEl.replaceChildren();
+          pinnedExts.forEach((ext) => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "ext-pin-btn";
+            btn.title = ext.title || ext.name || ext.id;
+            btn.setAttribute("aria-label", btn.title);
+            if (ext.icon) {
+              const img = document.createElement("img");
+              img.src = ext.icon;
+              img.alt = "";
+              btn.appendChild(img);
+            } else {
+              const fb = document.createElement("span");
+              fb.className = "ext-pin-fallback";
+              fb.textContent = (ext.name || "E").trim().charAt(0).toUpperCase();
+              btn.appendChild(fb);
+            }
+            const bdg = document.createElement("span");
+            bdg.className = "ext-pin-badge" + (ext.badgeText ? " visible" : "");
+            if (ext.badgeText) {
+              bdg.textContent = ext.badgeText;
+              if (ext.badgeBgColor) bdg.style.background = ext.badgeBgColor;
+              if (ext.badgeTextColor) bdg.style.color = ext.badgeTextColor;
+            }
+            btn.appendChild(bdg);
+            btn.addEventListener("click", () => send({ type: "activate_extension", id: ext.id }));
+            pinnedExtensionsEl.appendChild(btn);
+          });
+        }
+        if (extBadge) {
+          const extCnt = typeof state.extensionCount === "number" ? state.extensionCount : 0;
+          extBadge.classList.toggle("visible", extCnt > 0 && pinnedExts.length === 0);
+          if (extCnt > 0) extBadge.textContent = String(extCnt > 99 ? "99+" : extCnt);
+        }
 
         const splitActive = Boolean(state.splitActive);
         btnSplit.classList.toggle("active", splitActive);

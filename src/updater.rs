@@ -90,15 +90,32 @@ pub fn is_unreleased_or_demo_version(raw: &str) -> bool {
         || lower.contains("+dev")
 }
 
-/// Formats a version for display: `unreleased V0.x.xx` for unreleased/demo builds,
-/// and `V0.x.xx` for official releases.
+/// Formats a version for display: `unreleased V1.0.0 beta` / `unreleased V0.x.xx` for
+/// unreleased/demo builds, and `V1.0.0 beta` / `V0.x.xx` for official releases.
 pub fn display_version(raw: &str) -> String {
     let trimmed = raw.trim().trim_start_matches(['v', 'V']);
-    let core = trimmed.split(['-', '+']).next().unwrap_or(trimmed).trim();
-    if is_unreleased_or_demo_version(raw) {
-        format!("unreleased V{core}")
-    } else {
+    let without_meta = trimmed.split('+').next().unwrap_or(trimmed).trim();
+    let (core, tag) = match without_meta.split_once('-') {
+        Some((c, rest)) => (c.trim(), rest.trim()),
+        None => (without_meta, ""),
+    };
+    let clean_tag: Vec<&str> = tag
+        .split(['-', '.', '_'])
+        .filter(|part| {
+            let p = part.trim();
+            !p.is_empty() && !p.eq_ignore_ascii_case("unreleased")
+        })
+        .collect();
+    let formatted = if clean_tag.is_empty() {
         format!("V{core}")
+    } else {
+        format!("V{core} {}", clean_tag.join(" "))
+    };
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() || lower.contains("unreleased") || lower.contains("demo") {
+        format!("unreleased {formatted}")
+    } else {
+        formatted
     }
 }
 
@@ -451,8 +468,11 @@ mod tests {
 
     #[test]
     fn formats_display_version_for_unreleased_and_official() {
+        assert_eq!(display_version("1.0.0-beta.unreleased"), "unreleased V1.0.0 beta");
+        assert_eq!(display_version("1.0.0-beta"), "V1.0.0 beta");
         assert_eq!(display_version("0.3.13-unreleased"), "unreleased V0.3.13");
         assert_eq!(display_version("v0.3.13-unreleased"), "unreleased V0.3.13");
+        assert_eq!(display_version("1.0.0"), "V1.0.0");
         assert_eq!(display_version("0.3.13"), "V0.3.13");
         assert_eq!(display_version("v0.3.13"), "V0.3.13");
     }

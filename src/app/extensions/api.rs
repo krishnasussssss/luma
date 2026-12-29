@@ -1,15 +1,12 @@
 //! `/api/extensions*` endpoints served to `lumen://localhost/extensions`.
-//!
-//! The caller (`serve_internal_page`) has already checked the request origin and token.
-//! Mutating endpoints return an `opId`; the page then reads that operation's result
-//! from `GET /api/extensions`.
 
-use super::registry::{self, Origin, Registry};
+use super::manifest::{inspect_extension_dir, is_crx_id_segment};
+use super::registry::{self, Origin, Registry, resolve_extension_folder};
 use super::store::{
-    download_and_unpack_edge_crx, extension_launch_url, extract_edge_extension_id,
-    is_crx_id_segment, is_safe_extension_page,
+    download_and_unpack_edge_crx, extract_edge_extension_id, unpack_package_bytes,
+    unpack_package_file,
 };
-use super::{ExtensionCacheState, ExtensionEvent};
+use super::{BrowseKind, ExtensionCacheState, ExtensionEvent};
 use crate::app::{AppEvent, json_response};
 use crate::profiles::ProfileManager;
 use serde::Deserialize;
@@ -20,12 +17,12 @@ use std::sync::{Arc, Mutex};
 use tao::event_loop::EventLoopProxy;
 use wry::http::{Method, Request, Response};
 
-const MAX_BODY_BYTES: usize = 4096;
+const MAX_BODY_BYTES: usize = 8192;
+const MAX_UPLOAD_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PATH_CHARS: usize = 1024;
 
 type ApiResponse = Response<Cow<'static, [u8]>>;
 
-/// What the endpoints need to know about the profile whose page is asking.
 pub(in crate::app) struct ApiContext<'a> {
     pub cache: &'a Arc<Mutex<ExtensionCacheState>>,
     pub profiles: &'a Arc<Mutex<ProfileManager>>,
@@ -34,7 +31,6 @@ pub(in crate::app) struct ApiContext<'a> {
     pub is_private: bool,
 }
 
-/// Returns `Some(response)` when `path` is an extensions endpoint, `None` otherwise.
 pub(in crate::app) fn handle(
     req: &Request<Vec<u8>>,
     path: &str,
@@ -48,19 +44,26 @@ pub(in crate::app) fn handle(
     }
     let response = match (method, path) {
         (&Method::GET, "/api/extensions") => list(req, ctx),
-        (&Method::POST, "/api/extensions/install") => install_folder(req, ctx),
+        (&Method::POST, "/api/extensions/install") => install_folder_or_file(req, ctx),
         (&Method::POST, "/api/extensions/install-edge") => install_from_store(req, ctx),
+        (&Method::POST, "/api/extensions/install-package") => install_uploaded_package(req, ctx),
+        (&Method::POST, "/api/extensions/browse-folder") => browse(ctx, BrowseKind::Folder),
+        (&Method::POST, "/api/extensions/browse-package") => browse(ctx, BrowseKind::Package),
         (&Method::POST, "/api/extensions/toggle") => toggle(req, ctx),
+        (&Method::POST, "/api/extensions/reload") => reload(req, ctx),
+        (&Method::POST, "/api/extensions/pin") => toggle_pin(req, ctx),
+        (&Method::POST, "/api/extensions/open") => open_action(req, ctx),
+        (&Method::POST, "/api/extensions/open-side-panel") => open_side_panel(req, ctx),
+        (&Method::POST, "/api/extensions/update-all") => update_all(ctx),
         (&Method::POST, "/api/extensions/remove") => remove(req, ctx),
         _ => return None,
     };
     Some(response.unwrap_or_else(|error| error))
 }
 
-/// Why extensions cannot be used here, if they cannot.
 fn unavailable(ctx: &ApiContext) -> Option<&'static str> {
     if !cfg!(target_os = "windows") {
-        Some("Extensions are only supported on Windows")
+        Some("Native Chromium extensions are currently active on Windows")
     } else if ctx.is_private {
         Some("Extensions are turned off in private profiles")
     } else {
@@ -81,11 +84,18 @@ fn error_response(status: u16, message: &str) -> ApiResponse {
     )
 }
 
-fn parse_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, (u16, &'static str)> {
-    if body.len() > MAX_BODY_BYTES {
+fn parse_body_limit<T: DeserializeOwned>(
+    body: &[u8],
+    limit: usize,
+) -> Result<T, (u16, &'static str)> {
+    if body.len() > limit {
         return Err((413, "payload too large"));
     }
     serde_json::from_slice(body).map_err(|_| (400, "invalid json"))
+}
+
+fn parse_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, (u16, &'static str)> {
+    parse_body_limit(body, MAX_BODY_BYTES)
 }
 
 fn read_body<T: DeserializeOwned>(req: &Request<Vec<u8>>) -> Result<T, ApiResponse> {
@@ -102,8 +112,10 @@ fn started(op_id: u64) -> ApiResponse {
     json_response(200, body.to_string().into_bytes())
 }
 
-/// Registers a pending operation on `target`. A request for something already in
-/// progress is answered with the running operation's ID.
+fn ok_json() -> ApiResponse {
+    json_response(200, br#"{"ok":true}"#.to_vec())
+}
+
 fn begin_op(ctx: &ApiContext, target: &str) -> Result<u64, ApiResponse> {
     let mut cache = ctx
         .cache
@@ -140,24 +152,45 @@ fn list(req: &Request<Vec<u8>>, ctx: &ApiContext) -> Result<ApiResponse, ApiResp
         .items
         .iter()
         .map(|ext| {
+            let folder = resolve_extension_folder(&registry, &ext.id);
+            let meta = folder.as_deref().and_then(inspect_extension_dir);
+            let rec = registry.find(&ext.id);
+
             let launch_url = if is_crx_id_segment(&ext.id) {
-                match registry.find(&ext.id) {
-                    Some(record) => record
-                        .page
-                        .as_deref()
-                        .and_then(is_safe_extension_page)
-                        .map(|page| format!("chrome-extension://{}/{page}", ext.id.to_ascii_lowercase())),
-                    // Installed before the registry existed.
-                    None => extension_launch_url(&ext.id),
-                }
+                meta.as_ref()
+                    .and_then(|m| m.openable_page())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        rec.and_then(|r| r.page.as_deref())
+                            .and_then(super::manifest::is_safe_extension_page)
+                    })
+                    .map(|page| format!("chrome-extension://{}/{page}", ext.id.to_ascii_lowercase()))
             } else {
                 None
             };
+
+            let name = meta
+                .as_ref()
+                .map(|m| m.name.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| ext.name.clone());
+
             serde_json::json!({
-                "id": ext.id,
-                "name": ext.name,
+                "id": ext.id.to_ascii_lowercase(),
+                "name": name,
+                "description": meta.as_ref().map(|m| m.description.as_str()).unwrap_or(""),
+                "version": meta.as_ref().map(|m| m.version.as_str()).or_else(|| rec.map(|r| r.version.as_str())).unwrap_or(""),
+                "manifestVersion": meta.as_ref().map(|m| m.manifest_version).unwrap_or(3),
+                "source": rec.map(|r| r.origin.label()).unwrap_or("Profile"),
                 "enabled": ext.enabled,
+                "pinned": registry.is_pinned(&ext.id),
+                "icon": meta.as_ref().and_then(|m| m.icon_data_url.clone()),
                 "launchUrl": launch_url,
+                "hasPopup": meta.as_ref().is_some_and(|m| m.popup_page.is_some()),
+                "hasSidePanel": meta.as_ref().is_some_and(|m| m.side_panel_page.is_some()),
+                "hasOptions": meta.as_ref().is_some_and(|m| m.options_page.is_some()),
+                "commands": meta.as_ref().map(|m| &m.commands[..]).unwrap_or(&[]),
+                "permissions": meta.as_ref().map(|m| &m.permissions[..]).unwrap_or(&[]),
             })
         })
         .collect();
@@ -169,7 +202,6 @@ fn list(req: &Request<Vec<u8>>, ctx: &ApiContext) -> Result<ApiResponse, ApiResp
     Ok(json_response(200, body.to_string().into_bytes()))
 }
 
-/// Prepares the extension files off the UI thread, then asks the app to load them.
 fn prepare_in_background(
     ctx: &ApiContext,
     profile_dir: PathBuf,
@@ -196,50 +228,144 @@ fn prepare_in_background(
     });
 }
 
-fn install_folder(req: &Request<Vec<u8>>, ctx: &ApiContext) -> Result<ApiResponse, ApiResponse> {
-    #[derive(Deserialize)]
-    struct InstallReq {
-        path: String,
-    }
-    let parsed: InstallReq = read_body(req)?;
-    let path = parsed.path.trim().trim_matches('"');
+/// Starts installing either an unpacked folder OR a `.crx` / `.zip` file at `raw_path`.
+pub(in crate::app) fn start_local_path_install(
+    cache: &Arc<Mutex<ExtensionCacheState>>,
+    profiles: &Arc<Mutex<ProfileManager>>,
+    proxy: &EventLoopProxy<AppEvent>,
+    profile_id: &str,
+    raw_path: &str,
+) -> Result<u64, String> {
+    let path = raw_path.trim().trim_matches('"');
     if path.is_empty()
         || path.len() > MAX_PATH_CHARS
         || path.chars().any(char::is_control)
         || !Path::new(path).is_absolute()
     {
-        return Err(error_response(
-            400,
-            "Enter the full path of the extension folder",
-        ));
+        return Err("Enter the full path of an unpacked folder or .crx / .zip file".to_string());
     }
-    let dir = profile_dir(ctx)?;
+    let dir = super::profile_dir(profiles, profile_id)
+        .ok_or_else(|| "profile not found".to_string())?;
     let source = PathBuf::from(path);
+
+    if source.is_file() {
+        let ext_name = source
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        if !matches!(ext_name.as_str(), "crx" | "zip") {
+            return Err("Package file must be a .crx or .zip archive".to_string());
+        }
+        let canonical = source
+            .canonicalize()
+            .map_err(|_| "Cannot open package file".to_string())?;
+        let tag = canonical.to_string_lossy().to_ascii_lowercase();
+        let origin = Origin::Package(tag);
+        let op_id = cache
+            .lock()
+            .map_err(|_| "extension state unavailable".to_string())?
+            .profile(profile_id)
+            .begin_op(&origin.key())
+            .map_err(|running| running.to_string())?;
+        let proxy_c = proxy.clone();
+        let pid_c = profile_id.to_string();
+        std::thread::spawn(move || {
+            let event = match registry::prepare(&dir, origin, op_id, move |staging| {
+                unpack_package_file(&canonical, staging)
+            }) {
+                Ok(prepared) => ExtensionEvent::Install {
+                    op_id,
+                    profile_id: pid_c,
+                    prepared,
+                },
+                Err(err) => ExtensionEvent::OpDone {
+                    op_id,
+                    profile_id: pid_c,
+                    result: Err(err),
+                },
+            };
+            send(&proxy_c, event);
+        });
+        return Ok(op_id);
+    }
+
     if !source.join("manifest.json").is_file() {
-        return Err(error_response(
-            400,
-            "That folder does not contain manifest.json",
-        ));
+        return Err("That folder does not contain manifest.json".to_string());
     }
     let canonical = source
         .canonicalize()
-        .map_err(|_| error_response(400, "That folder cannot be opened"))?;
+        .map_err(|_| "That folder cannot be opened".to_string())?;
     let origin = Origin::Folder(canonical);
-    let op_id = begin_op(ctx, &origin.key())?;
-    let profile_id = ctx.profile_id.to_string();
+    let op_id = {
+        let mut g = cache
+            .lock()
+            .map_err(|_| "extension state unavailable".to_string())?;
+        g.profile(profile_id).begin_op(&origin.key()).unwrap_or_else(|r| r)
+    };
     let event = match registry::in_place(dir, source, origin) {
         Ok(prepared) => ExtensionEvent::Install {
             op_id,
-            profile_id,
+            profile_id: profile_id.to_string(),
             prepared,
         },
         Err(err) => ExtensionEvent::OpDone {
             op_id,
-            profile_id,
+            profile_id: profile_id.to_string(),
             result: Err(err),
         },
     };
-    send(ctx.proxy, event);
+    send(proxy, event);
+    Ok(op_id)
+}
+
+fn install_folder_or_file(
+    req: &Request<Vec<u8>>,
+    ctx: &ApiContext,
+) -> Result<ApiResponse, ApiResponse> {
+    #[derive(Deserialize)]
+    struct InstallReq {
+        path: String,
+    }
+    let parsed: InstallReq = read_body(req)?;
+    match start_local_path_install(
+        ctx.cache,
+        ctx.profiles,
+        ctx.proxy,
+        ctx.profile_id,
+        &parsed.path,
+    ) {
+        Ok(op_id) => Ok(started(op_id)),
+        Err(err) => Err(error_response(400, &err)),
+    }
+}
+
+fn install_uploaded_package(
+    req: &Request<Vec<u8>>,
+    ctx: &ApiContext,
+) -> Result<ApiResponse, ApiResponse> {
+    #[derive(Deserialize)]
+    struct UploadReq {
+        filename: String,
+        data: String,
+    }
+    let parsed: UploadReq = parse_body_limit(req.body(), MAX_UPLOAD_BODY_BYTES)
+        .map_err(|(s, m)| error_response(s, m))?;
+    let fname = parsed.filename.trim();
+    if fname.is_empty() || fname.len() > 256 || fname.chars().any(char::is_control) {
+        return Err(error_response(400, "Invalid package filename"));
+    }
+    let bytes = crate::crypto::base64_decode(parsed.data.trim())
+        .map_err(|_| error_response(400, "Invalid base64 package payload"))?;
+    if bytes.is_empty() || bytes.len() as u64 > super::store::MAX_PACKAGE_BYTES {
+        return Err(error_response(400, "Invalid package size"));
+    }
+    let dir = profile_dir(ctx)?;
+    let origin = Origin::Package(format!("upload:{}", fname.to_ascii_lowercase()));
+    let op_id = begin_op(ctx, &origin.key())?;
+    prepare_in_background(ctx, dir, origin, op_id, move |staging| {
+        unpack_package_bytes(&bytes, staging).map(|_| ())
+    });
     Ok(started(op_id))
 }
 
@@ -255,7 +381,6 @@ fn install_from_store(
     start_store_install(ctx, &parsed.target).map(started)
 }
 
-/// Starts downloading and installing from a store URL or ID, returning the operation ID.
 pub(super) fn start_store_install(ctx: &ApiContext, target: &str) -> Result<u64, ApiResponse> {
     if let Some(reason) = unavailable(ctx) {
         return Err(error_response(501, reason));
@@ -275,12 +400,28 @@ pub(super) fn start_store_install(ctx: &ApiContext, target: &str) -> Result<u64,
     Ok(op_id)
 }
 
+fn browse(ctx: &ApiContext, kind: BrowseKind) -> Result<ApiResponse, ApiResponse> {
+    send(
+        ctx.proxy,
+        ExtensionEvent::BrowseInstall {
+            profile_id: ctx.profile_id.to_string(),
+            kind,
+        },
+    );
+    Ok(ok_json())
+}
+
 fn parse_extension_id(raw: &str) -> Result<String, ApiResponse> {
     let trimmed = raw.trim();
     if !is_crx_id_segment(trimmed) {
         return Err(error_response(400, "invalid extension id"));
     }
     Ok(trimmed.to_ascii_lowercase())
+}
+
+#[derive(Deserialize)]
+struct IdReq {
+    id: String,
 }
 
 fn toggle(req: &Request<Vec<u8>>, ctx: &ApiContext) -> Result<ApiResponse, ApiResponse> {
@@ -304,12 +445,90 @@ fn toggle(req: &Request<Vec<u8>>, ctx: &ApiContext) -> Result<ApiResponse, ApiRe
     Ok(started(op_id))
 }
 
-fn remove(req: &Request<Vec<u8>>, ctx: &ApiContext) -> Result<ApiResponse, ApiResponse> {
-    #[derive(Deserialize)]
-    struct RemoveReq {
-        id: String,
+fn reload(req: &Request<Vec<u8>>, ctx: &ApiContext) -> Result<ApiResponse, ApiResponse> {
+    let parsed: IdReq = read_body(req)?;
+    let id = parse_extension_id(&parsed.id)?;
+    let op_id = begin_op(ctx, &format!("reload:{id}"))?;
+    send(
+        ctx.proxy,
+        ExtensionEvent::Reload {
+            op_id,
+            profile_id: ctx.profile_id.to_string(),
+            id,
+        },
+    );
+    Ok(started(op_id))
+}
+
+fn toggle_pin(req: &Request<Vec<u8>>, ctx: &ApiContext) -> Result<ApiResponse, ApiResponse> {
+    let parsed: IdReq = read_body(req)?;
+    let id = parse_extension_id(&parsed.id)?;
+    send(
+        ctx.proxy,
+        ExtensionEvent::TogglePin {
+            profile_id: ctx.profile_id.to_string(),
+            id,
+        },
+    );
+    Ok(ok_json())
+}
+
+fn open_action(req: &Request<Vec<u8>>, ctx: &ApiContext) -> Result<ApiResponse, ApiResponse> {
+    let parsed: IdReq = read_body(req)?;
+    let id = parse_extension_id(&parsed.id)?;
+    send(
+        ctx.proxy,
+        ExtensionEvent::ActivateExtension {
+            profile_id: ctx.profile_id.to_string(),
+            id,
+        },
+    );
+    Ok(ok_json())
+}
+
+fn open_side_panel(req: &Request<Vec<u8>>, ctx: &ApiContext) -> Result<ApiResponse, ApiResponse> {
+    let parsed: IdReq = read_body(req)?;
+    let id = parse_extension_id(&parsed.id)?;
+    send(
+        ctx.proxy,
+        ExtensionEvent::OpenSidePanel {
+            profile_id: ctx.profile_id.to_string(),
+            id,
+        },
+    );
+    Ok(ok_json())
+}
+
+fn update_all(ctx: &ApiContext) -> Result<ApiResponse, ApiResponse> {
+    let dir = profile_dir(ctx)?;
+    let reg = Registry::load(&dir);
+    let mut first_op = None;
+    for rec in reg.records {
+        if let Origin::Store(ext_id) = rec.origin
+            && let Ok(op_id) = begin_op(ctx, &format!("store-upd:{ext_id}"))
+        {
+            if first_op.is_none() {
+                first_op = Some(op_id);
+            }
+            prepare_in_background(
+                ctx,
+                dir.clone(),
+                Origin::Store(ext_id.clone()),
+                op_id,
+                move |staging| {
+                    download_and_unpack_edge_crx(&ext_id, super::store::Store::Chrome, staging)
+                },
+            );
+        }
     }
-    let parsed: RemoveReq = read_body(req)?;
+    match first_op {
+        Some(id) => Ok(started(id)),
+        None => Err(error_response(400, "No Store extensions to update")),
+    }
+}
+
+fn remove(req: &Request<Vec<u8>>, ctx: &ApiContext) -> Result<ApiResponse, ApiResponse> {
+    let parsed: IdReq = read_body(req)?;
     let id = parse_extension_id(&parsed.id)?;
     let op_id = begin_op(ctx, &format!("id:{id}"))?;
     send(

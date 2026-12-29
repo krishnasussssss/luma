@@ -88,7 +88,6 @@ pub fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
 #[cfg(target_os = "windows")]
 mod imp {
     use super::*;
-    use std::ptr::{null, null_mut};
     use windows::Win32::Foundation::{HLOCAL, LocalFree};
     use windows::Win32::Security::Cryptography::{
         BCRYPT_AES_ALGORITHM, BCRYPT_ALG_HANDLE, BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO,
@@ -269,7 +268,6 @@ mod imp {
             .map_err(|e| format!("BCryptEncrypt failed: {e}"))?;
         }
         ciphertext.truncate(out_len as usize);
-        let _ = (null::<u8>(), null_mut::<u8>());
         Ok((ciphertext, tag_buf))
     }
 
@@ -421,6 +419,21 @@ mod imp {
 }
 
 pub use imp::{aes_256_gcm_decrypt, dpapi_unprotect};
+
+/// Generates 32 cryptographically strong random bytes for session tokens/nonces.
+pub fn random_bytes_32() -> [u8; 32] {
+    let mut out = [0u8; 32];
+    imp::random_bytes(&mut out).expect("OS CSPRNG failed");
+    out
+}
+
+/// Constant-time byte slice equality check for bearer tokens and MAC tags.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
 
 /// Loads or creates the per-profile 256-bit vault master key (wrapped with Windows DPAPI).
 pub fn load_or_create_vault_key(base_dir: &Path, is_private: bool) -> Result<[u8; KEY_LEN], String> {

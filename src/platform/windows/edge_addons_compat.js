@@ -2,7 +2,7 @@
   try {
     if (location.protocol !== 'https:' || window.top !== window) return;
     var host = (location.hostname || '').toLowerCase();
-    if (host !== 'microsoftedge.microsoft.com' && host !== 'chromewebstore.google.com') return;
+    if (host !== 'microsoftedge.microsoft.com' && host !== 'chromewebstore.google.com' && host !== 'chrome.google.com') return;
 
     var rawUa = navigator.userAgent || '';
     var edgMatch = rawUa.match(/(?:Edg|Chrome)\/([\d.]+)/);

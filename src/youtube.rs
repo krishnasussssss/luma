@@ -1,10 +1,8 @@
-use crate::adblock::normalize_host;
 use serde::Deserialize;
 use std::sync::OnceLock;
 
 const RULES_JSON: &str = include_str!("youtube_rules.json");
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, Deserialize)]
 pub struct YouTubeRulesConfig {
     pub youtube_hosts: Vec<String>,
@@ -23,36 +21,44 @@ pub fn rules_config() -> &'static YouTubeRulesConfig {
 }
 
 pub fn is_youtube_host(host: &str) -> bool {
-    let norm = normalize_host(host);
+    let trimmed = host.trim();
+    let norm = if trimmed.len() >= 4 && trimmed.as_bytes()[..4].eq_ignore_ascii_case(b"www.") {
+        &trimmed[4..]
+    } else {
+        trimmed
+    };
     if norm.is_empty() {
         return false;
     }
-    rules_config()
-        .youtube_hosts
-        .iter()
-        .any(|h| norm == *h || norm.ends_with(&format!(".{h}")))
+    rules_config().youtube_hosts.iter().any(|h| {
+        norm.eq_ignore_ascii_case(h)
+            || (norm.len() > h.len()
+                && norm.as_bytes()[norm.len() - h.len() - 1] == b'.'
+                && norm.as_bytes()[norm.len() - h.len()..].eq_ignore_ascii_case(h.as_bytes()))
+    })
 }
 
 /// Builds the document-start YouTube script covering Layer 2 (JSON.parse/fetch/ytInitialPlayerResponse
 /// ad-field stripping across SPA navigations), Layer 3 (CSS hiding for banners/feed/sidebar ads),
 /// and Layer 4 (MutationObserver auto-mute/skip/seek fallback without polling).
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub fn build_youtube_document_start_script() -> String {
-    let cfg = rules_config();
-    let ad_fields_json = serde_json::to_string(&cfg.ad_fields).unwrap_or_else(|_| "[]".into());
-    let api_paths_json =
-        serde_json::to_string(&cfg.player_api_substrings).unwrap_or_else(|_| "[]".into());
-    let css_text = format!(
-        "{} {{ display: none !important; }}",
-        cfg.css_selectors.join(", ")
-    );
-    let css_json = serde_json::to_string(&css_text).unwrap_or_else(|_| "\"\"".into());
-    let player_sels_json =
-        serde_json::to_string(&cfg.player_selectors).unwrap_or_else(|_| "[]".into());
-    let skip_sels_json =
-        serde_json::to_string(&cfg.skip_button_selectors).unwrap_or_else(|_| "[]".into());
+pub fn build_youtube_document_start_script() -> &'static str {
+    static SCRIPT: OnceLock<String> = OnceLock::new();
+    SCRIPT.get_or_init(|| {
+        let cfg = rules_config();
+        let ad_fields_json = serde_json::to_string(&cfg.ad_fields).unwrap_or_else(|_| "[]".into());
+        let api_paths_json =
+            serde_json::to_string(&cfg.player_api_substrings).unwrap_or_else(|_| "[]".into());
+        let css_text = format!(
+            "{} {{ display: none !important; }}",
+            cfg.css_selectors.join(", ")
+        );
+        let css_json = serde_json::to_string(&css_text).unwrap_or_else(|_| "\"\"".into());
+        let player_sels_json =
+            serde_json::to_string(&cfg.player_selectors).unwrap_or_else(|_| "[]".into());
+        let skip_sels_json =
+            serde_json::to_string(&cfg.skip_button_selectors).unwrap_or_else(|_| "[]".into());
 
-    format!(
+        format!(
         r#"(function() {{
   if (window.__lumenYtInstalled) return;
   window.__lumenYtInstalled = true;
@@ -186,6 +192,7 @@ pub fn build_youtube_document_start_script() -> String {
         xhr.addEventListener('readystatechange', function() {{
           if (xhr.readyState !== 4) return;
           try {{
+            if (xhr.responseType && xhr.responseType !== '' && xhr.responseType !== 'text') return;
             var raw = xhr.responseText;
             if (!hasAdMarkers(raw)) return;
             var data = origParse(raw);
@@ -216,17 +223,25 @@ pub fn build_youtube_document_start_script() -> String {
   }}
 
   // Layer 4: Last-resort MutationObserver on the video player (mute + skip/seek, then restore).
+  var SKIP_SELECTOR = SKIP_SELS.join(', ');
   var savedPlayback = null;
   var playerObserver = null;
   var observedPlayer = null;
+  var observedVideo = null;
   var adPollTimer = 0;
 
+  function getPlayerVideo(player) {{
+    if (observedVideo && observedVideo.isConnected) return observedVideo;
+    observedVideo = player ? player.querySelector('video') : null;
+    return observedVideo;
+  }}
+
   function bindVideoListeners(player) {{
-    var videoEl = player && player.querySelector('video');
+    var videoEl = getPlayerVideo(player);
     if (videoEl && !videoEl.__lumenYtBound) {{
       videoEl.__lumenYtBound = true;
       ['loadedmetadata', 'durationchange', 'playing', 'timeupdate'].forEach(function(ev) {{
-        videoEl.addEventListener(ev, handlePlayerMutation, {{ passive: true }});
+        videoEl.addEventListener(ev, handleVideoEvent, {{ passive: true }});
       }});
     }}
   }}
@@ -246,51 +261,11 @@ pub fn build_youtube_document_start_script() -> String {
     return null;
   }}
 
-  function handlePlayerMutation() {{
-    var player = observedPlayer || findPlayer();
-    if (!player) return;
-    bindVideoListeners(player);
-    var video = player.querySelector('video');
-    if (!video) return;
-
-    var inAd = player.classList.contains('ad-showing')
-      || player.classList.contains('ad-interrupting')
-      || Boolean(player.querySelector('.ytp-ad-player-overlay, .ytp-ad-player-overlay-layout, .ytp-ad-preview-container'));
-    if (inAd) {{
-      if (!adPollTimer) {{
-        adPollTimer = setInterval(handlePlayerMutation, 200);
-      }}
-      if (!savedPlayback) {{
-        savedPlayback = {{
-          muted: video.muted,
-          volume: video.volume,
-          playbackRate: video.playbackRate
-        }};
-        logLayer('Layer 4 (Player)', 'ad detected -> muted & attempting skip');
-      }}
-      if (!video.muted) video.muted = true;
-
-      for (var i = 0; i < SKIP_SELS.length; i++) {{
-        var btn = player.querySelector(SKIP_SELS[i]);
-        if (btn && btn.offsetParent !== null) {{
-          btn.click();
-          logLayer('Layer 4 (Player)', 'clicked skip button');
-          return;
-        }}
-      }}
-
-      if (Number.isFinite(video.duration) && video.duration > 0.3 && video.currentTime < video.duration - 0.15) {{
-        try {{
-          video.currentTime = Math.max(0, video.duration - 0.05);
-          logLayer('Layer 4 (Player)', 'seeked to end of ad slot');
-        }} catch (_) {{}}
-      }}
-      try {{
-        if (video.playbackRate < 16) video.playbackRate = 16;
-      }} catch (_) {{}}
-    }} else {{
-      stopAdPoll();
-      if (savedPlayback) {{
+  function restorePlaybackIfNeeded(player) {{
+    stopAdPoll();
+    if (savedPlayback) {{
+      var video = getPlayerVideo(player);
+      if (video) {{
         try {{
           video.muted = savedPlayback.muted;
           if (Number.isFinite(savedPlayback.volume)) video.volume = savedPlayback.volume;
@@ -299,20 +274,124 @@ pub fn build_youtube_document_start_script() -> String {
           }}
           logLayer('Layer 4 (Player)', 'restored volume & playback speed');
         }} catch (_) {{}}
-        savedPlayback = null;
+      }}
+      savedPlayback = null;
+    }}
+  }}
+
+  function clickSkipButton(player) {{
+    if (!SKIP_SELECTOR) return false;
+    var btns = player.querySelectorAll(SKIP_SELECTOR);
+    for (var i = 0; i < btns.length; i++) {{
+      if (btns[i] && btns[i].offsetParent !== null) {{
+        btns[i].click();
+        logLayer('Layer 4 (Player)', 'clicked skip button');
+        return true;
       }}
     }}
+    return false;
+  }}
+
+  function handleAdActive(player) {{
+    var video = getPlayerVideo(player);
+    if (!video) return;
+    if (!adPollTimer) {{
+      adPollTimer = setInterval(function() {{ handlePlayerMutation(); }}, 200);
+    }}
+    if (!savedPlayback) {{
+      savedPlayback = {{
+        muted: video.muted,
+        volume: video.volume,
+        playbackRate: video.playbackRate
+      }};
+      logLayer('Layer 4 (Player)', 'ad detected -> muted & attempting skip');
+    }}
+    if (!video.muted) video.muted = true;
+
+    if (clickSkipButton(player)) return;
+
+    if (Number.isFinite(video.duration) && video.duration > 0.3 && video.currentTime < video.duration - 0.15) {{
+      try {{
+        video.currentTime = Math.max(0, video.duration - 0.05);
+        logLayer('Layer 4 (Player)', 'seeked to end of ad slot');
+      }} catch (_) {{}}
+    }}
+    try {{
+      if (video.playbackRate < 16) video.playbackRate = 16;
+    }} catch (_) {{}}
+  }}
+
+  function handleVideoEvent() {{
+    var player = observedPlayer;
+    if (!player) return;
+    if (!player.classList.contains('ad-showing') && !player.classList.contains('ad-interrupting')) {{
+      restorePlaybackIfNeeded(player);
+      return;
+    }}
+    handleAdActive(player);
+  }}
+
+  function mutationsMayContainAdOrSkip(mutations) {{
+    if (!Array.isArray(mutations)) return true;
+    for (var i = 0; i < mutations.length; i++) {{
+      var m = mutations[i];
+      if (m.type === 'childList' && m.addedNodes && m.addedNodes.length > 0) {{
+        for (var j = 0; j < m.addedNodes.length; j++) {{
+          var node = m.addedNodes[j];
+          if (node && node.nodeType === 1) {{
+            var cls = typeof node.className === 'string' ? node.className : '';
+            var id = node.id || '';
+            if (cls.indexOf('ytp-ad') !== -1 || cls.indexOf('skip') !== -1 || id.indexOf('skip') !== -1) {{
+              return true;
+            }}
+          }}
+        }}
+      }} else if (m.type === 'attributes' && m.target && m.target !== observedPlayer) {{
+        var tcls = typeof m.target.className === 'string' ? m.target.className : '';
+        if (tcls.indexOf('ytp-ad') !== -1 || tcls.indexOf('skip') !== -1) {{
+          return true;
+        }}
+      }}
+    }}
+    return false;
+  }}
+
+  function handlePlayerMutation(mutations) {{
+    var player = observedPlayer || findPlayer();
+    if (!player) return;
+    bindVideoListeners(player);
+    var hasAdClass = player.classList.contains('ad-showing')
+      || player.classList.contains('ad-interrupting');
+    if (hasAdClass) {{
+      handleAdActive(player);
+      return;
+    }}
+    if (!mutationsMayContainAdOrSkip(mutations)) {{
+      restorePlaybackIfNeeded(player);
+      return;
+    }}
+    var hasAdOverlay = Boolean(player.querySelector('.ytp-ad-player-overlay, .ytp-ad-player-overlay-layout, .ytp-ad-preview-container'));
+    if (hasAdOverlay) {{
+      handleAdActive(player);
+      return;
+    }}
+    if (player.id === 'movie_player' && clickSkipButton(player)) {{
+      return;
+    }}
+    restorePlaybackIfNeeded(player);
   }}
 
   function attachPlayerObserver() {{
     var player = findPlayer();
     if (!player) return false;
+    if (player !== observedPlayer) {{
+      observedVideo = null;
+      if (playerObserver) playerObserver.disconnect();
+      observedPlayer = player;
+      playerObserver = new MutationObserver(handlePlayerMutation);
+      playerObserver.observe(player, {{ attributes: true, attributeFilter: ['class'], childList: true, subtree: true }});
+    }}
     bindVideoListeners(player);
-    if (player === observedPlayer) return true;
-    if (playerObserver) playerObserver.disconnect();
-    observedPlayer = player;
-    playerObserver = new MutationObserver(handlePlayerMutation);
-    playerObserver.observe(player, {{ attributes: true, attributeFilter: ['class'], childList: true, subtree: true }});
     handlePlayerMutation();
     return true;
   }}
@@ -350,7 +429,8 @@ pub fn build_youtube_document_start_script() -> String {
     attachPlayerObserver();
   }}, true);
 }})();"#,
-    )
+        )
+    })
 }
 
 #[cfg(test)]

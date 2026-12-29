@@ -15,12 +15,13 @@ use crate::storage::{
 };
 use crate::tabs::{CloseResult, Tab, TabGroupId, TabId, TabManager};
 use crate::ui_bridge::{
-    BookmarkOverlayItem, BookmarksOverlayPayload, ContextMenuPayload, DownloadToastPayload,
-    FindBarPayload, FrameStatsPayload, GroupEditorPayload, OverlayState,
-    PermissionPromptPayload, ProfileCardPayload, ProfileTransitionPayload, ProfileWheelPayload,
-    ShieldListInfo, ShieldPanelPayload, SidebarState, SuggestionItem, TabGroupSnapshot,
-    TabSnapshot, ToolbarState, UiCommand, UpdateBannerPayload, WindowAction,
-    WindowSnapMenuPayload, WindowSnapPreset, parse_ui_command,
+    BookmarkOverlayItem, BookmarksOverlayPayload, CommandPalettePayload, ContextMenuPayload,
+    DownloadToastPayload, ExtensionToolbarItem, FindBarPayload, FrameStatsPayload,
+    GroupEditorPayload, OverlayState, PermissionPromptPayload, ProfileCardPayload,
+    ProfileTransitionPayload, ProfileWheelPayload, ShieldListInfo, ShieldPanelPayload,
+    SidebarState, SuggestionItem, TabGroupSnapshot, TabSnapshot, ToolbarState, UiCommand,
+    UpdateBannerPayload, WindowAction, WindowSnapMenuPayload, WindowSnapPreset,
+    parse_ui_command,
 };
 use crate::url_util::{
     INTERNAL_DOWNLOADS_URL, INTERNAL_EXTENSIONS_URL, INTERNAL_HISTORY_URL,
@@ -53,7 +54,7 @@ use tao::platform::windows::WindowBuilderExtWindows;
 #[cfg(target_os = "windows")]
 use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
 
-mod extensions;
+pub(crate) mod extensions;
 
 const PAGE_SWAP_DELAY: Duration = Duration::from_millis(150);
 const REVEAL_TIMEOUT: Duration = Duration::from_millis(1200);
@@ -73,7 +74,7 @@ const LUMEN_ICON_ICO: &[u8] = include_bytes!("assets/lumen.ico");
 
 #[cfg(target_os = "windows")]
 const LOW_RESOURCE_BROWSER_ARGS: &str = "\
---disable-features=msWebOOUI,msPdfOOUI,msEdgeShoppingAssist,msEdgeSidebarV2,Translate,OptimizationHints \
+--disable-features=msWebOOUI,msPdfOOUI,msEdgeShoppingAssist,msEdgeSidebarV2,Translate,OptimizationHints,ExtensionManifestV2Unsupported,ExtensionManifestV2Disabled \
 --enable-gpu-rasterization \
 --enable-zero-copy \
 --ignore-gpu-blocklist \
@@ -84,10 +85,96 @@ const LOW_RESOURCE_BROWSER_ARGS: &str = "\
 --disable-breakpad \
 --no-pings";
 
+/// Applies identical WebView2 environment options to every WebView sharing `web_context`
+/// so `CreateCoreWebView2EnvironmentWithOptions` never fails with `HRESULT(0x8007139F)`.
+#[cfg(target_os = "windows")]
+fn apply_windows_env_options(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
+    builder
+        .with_additional_browser_args(LOW_RESOURCE_BROWSER_ARGS)
+        .with_browser_extensions_enabled(true)
+}
+
 const TOOLBAR_HEIGHT_LOGICAL: f64 = 48.0;
 const TOOLBAR_HORIZONTAL_HEIGHT_LOGICAL: f64 = 86.0;
 const SIDEBAR_COLLAPSED_LOGICAL: f64 = 56.0;
 const SIDEBAR_EXPANDED_LOGICAL: f64 = 244.0;
+
+const READER_MODE_JS: &str = r#"(function(){
+  var existing = document.getElementById('__lumen-reader-overlay');
+  if (existing) { existing.remove(); document.documentElement.style.overflow = ''; return; }
+  var src = document.querySelector('article, main, [role="main"], .post-content, .article-body') || document.body;
+  if (!src) return;
+  var title = (document.querySelector('h1') && document.querySelector('h1').innerText) || document.title || 'Reader View';
+  var blocks = [];
+  src.querySelectorAll('h1, h2, h3, p, blockquote, pre, li').forEach(function(el) {
+    if (el.closest('nav, footer, header, aside, script, style')) return;
+    var txt = (el.innerText || '').trim();
+    if (txt.length < 2) return;
+    if (el.tagName === 'P' && txt.length < 20 && blocks.length > 0) return;
+    blocks.push({ tag: el.tagName.toLowerCase(), text: txt });
+  });
+  if (blocks.length === 0) return;
+  var words = blocks.reduce(function(acc, b) { return acc + b.text.split(/\s+/).length; }, 0);
+  var mins = Math.max(1, Math.round(words / 220));
+  var host = document.createElement('div');
+  host.id = '__lumen-reader-overlay';
+  host.style.cssText = 'position:fixed;inset:0;z-index:2147483647;overflow-y:auto;padding:48px 24px 96px;background:#FBF9F5;color:#1D1D1F;font-family:Georgia,serif;';
+  var bar = document.createElement('div');
+  bar.style.cssText = 'position:sticky;top:0;max-width:680px;margin:0 auto 28px;padding:10px 14px;border-radius:12px;background:rgba(128,128,128,0.12);backdrop-filter:blur(12px);display:flex;align-items:center;justify-content:space-between;gap:8px;font-family:-apple-system,system-ui,sans-serif;font-size:12.5px;';
+  var meta = document.createElement('span');
+  meta.textContent = mins + ' min read · ' + words + ' words';
+  var ctrls = document.createElement('div');
+  ctrls.style.cssText = 'display:flex;gap:6px;align-items:center;';
+  var fontPx = 18;
+  var article = document.createElement('article');
+  article.style.cssText = 'max-width:680px;margin:0 auto;font-size:' + fontPx + 'px;line-height:1.72;';
+  function mkBtn(lbl, fn) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = lbl;
+    b.style.cssText = 'padding:4px 10px;border-radius:7px;border:1px solid rgba(128,128,128,0.28);background:transparent;color:inherit;cursor:pointer;font-size:12px;';
+    b.addEventListener('click', fn);
+    return b;
+  }
+  ctrls.appendChild(mkBtn('A-', function() { fontPx = Math.max(14, fontPx - 2); article.style.fontSize = fontPx + 'px'; }));
+  ctrls.appendChild(mkBtn('A+', function() { fontPx = Math.min(28, fontPx + 2); article.style.fontSize = fontPx + 'px'; }));
+  ctrls.appendChild(mkBtn('Light', function() { host.style.background = '#FBF9F5'; host.style.color = '#1D1D1F'; }));
+  ctrls.appendChild(mkBtn('Sepia', function() { host.style.background = '#F4ECD8'; host.style.color = '#433422'; }));
+  ctrls.appendChild(mkBtn('Dark', function() { host.style.background = '#18191D'; host.style.color = '#E8E6E3'; }));
+  ctrls.appendChild(mkBtn('Exit', function() { host.remove(); document.documentElement.style.overflow = ''; }));
+  bar.appendChild(meta);
+  bar.appendChild(ctrls);
+  host.appendChild(bar);
+  var h = document.createElement('h1');
+  h.textContent = title;
+  h.style.cssText = 'font-size:2em;line-height:1.22;margin:0 0 24px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;';
+  article.appendChild(h);
+  blocks.slice(0, 600).forEach(function(b) {
+    var node = document.createElement(b.tag === 'li' ? 'p' : b.tag);
+    node.textContent = (b.tag === 'li' ? '• ' : '') + b.text;
+    node.style.margin = '0 0 1em';
+    if (b.tag === 'pre') node.style.cssText = 'padding:12px;border-radius:8px;background:rgba(128,128,128,0.12);overflow-x:auto;font-size:0.85em;';
+    if (b.tag === 'blockquote') node.style.cssText = 'border-left:3px solid #0A84FF;padding-left:14px;opacity:0.85;margin:1em 0;';
+    article.appendChild(node);
+  });
+  host.appendChild(article);
+  document.documentElement.style.overflow = 'hidden';
+  document.documentElement.appendChild(host);
+})();"#;
+
+const FORCE_DARK_APPLY_JS: &str = r#"(function(){
+  var id = '__lumen-force-dark-style';
+  if (document.getElementById(id)) return;
+  var st = document.createElement('style');
+  st.id = id;
+  st.textContent = 'html { filter: invert(0.92) hue-rotate(180deg) !important; background: #111 !important; } img, video, picture, canvas, svg, [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }';
+  (document.head || document.documentElement).appendChild(st);
+})();"#;
+
+const FORCE_DARK_REMOVE_JS: &str = r#"(function(){
+  var el = document.getElementById('__lumen-force-dark-style');
+  if (el) el.remove();
+})();"#;
 
 fn is_horizontal_tabs(settings: &BrowserSettings) -> bool {
     settings.tab_layout == TabLayout::Horizontal
@@ -153,7 +240,7 @@ const COLLECT_CLASSES_IDS_JS: &str = r#"(function(){
 })()"#;
 
 #[derive(Debug)]
-enum AppEvent {
+pub(crate) enum AppEvent {
     Ui(UiCommand),
     PageLoad {
         profile_id: String,
@@ -283,6 +370,12 @@ enum AppEvent {
     DismissDownloadToastIfSeq {
         seq: u64,
     },
+    ScreenshotSaved {
+        profile_id: String,
+        filename: String,
+        path: PathBuf,
+        error: Option<String>,
+    },
     FlushUi,
 }
 
@@ -318,6 +411,13 @@ struct AppUiState {
     group_editor: Option<GroupEditorPayload>,
     snap_menu: Option<WindowSnapMenuPayload>,
     bookmarks_overlay_open: bool,
+    command_palette_open: bool,
+    extensions_hub_open: bool,
+    side_panel_ext_id: Option<String>,
+    side_panel_title: Option<String>,
+    extension_items: Vec<ExtensionToolbarItem>,
+    force_dark: bool,
+    cached_os_acc: Option<SystemAccessibility>,
     suggestions: Option<Vec<SuggestionItem>>,
     selected_sug_idx: Option<usize>,
     shield_panel_open: bool,
@@ -362,6 +462,13 @@ impl AppUiState {
             group_editor: None,
             snap_menu: None,
             bookmarks_overlay_open: false,
+            command_palette_open: false,
+            extensions_hub_open: false,
+            side_panel_ext_id: None,
+            side_panel_title: None,
+            extension_items: Vec::new(),
+            force_dark: false,
+            cached_os_acc: None,
             suggestions: None,
             selected_sug_idx: None,
             shield_panel_open: false,
@@ -420,7 +527,7 @@ impl AppUiState {
     fn frame_stats(&self) -> FrameStatsPayload {
         let target_fps = self.target_fps.max(30.0);
         let budget_ms = 1000.0 / target_fps + 0.15;
-        if self.frame_samples.is_empty() {
+        if !self.frame_hud_visible || self.frame_samples.is_empty() {
             return FrameStatsPayload {
                 visible: self.frame_hud_visible,
                 avg_ms: 0.0,
@@ -462,11 +569,21 @@ impl AppUiState {
         }
     }
 
+    fn side_panel_width(&self) -> f64 {
+        if !self.is_fullscreen && self.side_panel_ext_id.is_some() {
+            extensions::sidepanel::SIDE_PANEL_WIDTH_LOGICAL
+        } else {
+            0.0
+        }
+    }
+
     fn has_modal_overlay(&self) -> bool {
         self.context_menu.is_some()
             || self.group_editor.is_some()
             || self.snap_menu.is_some()
             || self.bookmarks_overlay_open
+            || self.command_palette_open
+            || self.extensions_hub_open
             || self.shield_panel_open
             || !self.permission_queue.is_empty()
             || self.profile_wheel_open
@@ -599,13 +716,29 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let window = window_builder.build(&event_loop)?;
     let mut os_theme = window.theme();
     let mut current_theme = resolve_effective_theme(os_theme, &settings.theme, effective_private);
-    let accessibility = resolve_accessibility(platform.as_ref(), &settings);
-    platform.configure_window(&window, current_theme, accessibility.reduce_transparency);
+    let initial_os_acc = platform.system_accessibility();
+    let mut initial_acc = initial_os_acc;
+    if let Some(m) = settings.reduce_motion {
+        initial_acc.reduce_motion = m;
+    }
+    if let Some(t) = settings.reduce_transparency {
+        initial_acc.reduce_transparency = t;
+    }
+    platform.configure_window(&window, current_theme, initial_acc.reduce_transparency);
 
     let data_dir = webview_data_dir();
     let mut web_context = WebContext::new(Some(data_dir));
 
+    let _ = extensions::bridge::ensure_bridge_started(proxy.clone());
+    if !effective_private
+        && let Some(pdir) = extensions::profile_dir(&profiles, &active_profile_id)
+    {
+        extensions::registry::refresh_managed_sw_bridges(&pdir);
+    }
+
     let mut extension_popup = extensions::popup::ExtensionPopup::default();
+    let mut extension_side_panel = extensions::sidepanel::ExtensionSidePanel::default();
+    let mut ext_bridge_runtime = extensions::bridge::ExtensionBridgeRuntime::default();
     let mut tabs = TabManager::new(INTERNAL_NEWTAB_URL.to_string());
     if !effective_private && settings.restore_session {
         let saved = storage.load_session();
@@ -643,6 +776,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let mut ui_state = AppUiState::new();
+    ui_state.cached_os_acc = Some(initial_os_acc);
     ui_state.horizontal_tabs = is_horizontal_tabs(&env.settings);
     ui_state.target_fps = f64::from(platform.display_refresh_hz(&window).max(30));
     let initial_horizontal = ui_state.horizontal_tabs;
@@ -665,7 +799,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         &mut web_context,
         active_id,
         &initial_url,
-        page_rect(&window, false, initial_horizontal),
+        page_rect(&window, false, initial_horizontal, 0.0),
         current_theme,
         &env,
         platform.as_ref(),
@@ -722,7 +856,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let _ = upd_proxy.send_event(AppEvent::UpdateReady { version });
     });
 
-    event_loop.run(move |event, _, control_flow| {
+    if !effective_private {
+        let _ = proxy.send_event(AppEvent::Extension(extensions::ExtensionEvent::Sync {
+            profile_id: env.active_profile_id.clone(),
+        }));
+    }
+
+    event_loop.run(move |event, elwt, control_flow| {
         *control_flow = ControlFlow::Wait;
 
         match event {
@@ -739,21 +879,82 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Event::WindowEvent {
+                window_id,
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                if window_id != window.id() {
+                    let mut closed_wid = None;
+                    for (&wid, (w, _, _)) in &ext_bridge_runtime.popup_windows {
+                        if w.id() == window_id {
+                            closed_wid = Some(wid);
+                            break;
+                        }
+                    }
+                    if let Some(wid) = closed_wid
+                        && let Some((_, _, ext_id)) = ext_bridge_runtime.popup_windows.remove(&wid)
+                    {
+                        extensions::bridge::push_sw_event(
+                            &ext_id,
+                            "windows.onRemoved",
+                            serde_json::json!([wid]),
+                        );
+                    }
+                    let mut closed_auth = None;
+                    for (&wid, flow) in &ext_bridge_runtime.auth_windows {
+                        if flow.win.id() == window_id {
+                            closed_auth = Some(wid);
+                            break;
+                        }
+                    }
+                    if let Some(wid) = closed_auth {
+                        extensions::bridge::fail_auth_flow(
+                            &mut ext_bridge_runtime,
+                            wid,
+                            "The user did not approve access.",
+                        );
+                    }
+                    return;
+                }
                 persist_session(&env, &tabs);
+                env.storage.checkpoint_wal();
                 *control_flow = ControlFlow::Exit;
             }
             Event::WindowEvent {
+                window_id,
                 event: WindowEvent::Resized(size),
                 ..
             } => {
+                if window_id != window.id() {
+                    for (w, wv, _) in ext_bridge_runtime.popup_windows.values() {
+                        if w.id() == window_id && size.width > 0 && size.height > 0 {
+                            let _ = wv.set_bounds(Rect {
+                                position: PhysicalPosition::new(0, 0).into(),
+                                size: PhysicalSize::new(size.width, size.height).into(),
+                            });
+                        }
+                    }
+                    for flow in ext_bridge_runtime.auth_windows.values() {
+                        if flow.win.id() == window_id && size.width > 0 && size.height > 0 {
+                            let _ = flow.webview.set_bounds(Rect {
+                                position: PhysicalPosition::new(0, 0).into(),
+                                size: PhysicalSize::new(size.width, size.height).into(),
+                            });
+                        }
+                    }
+                    return;
+                }
                 if size.width == 0 || size.height == 0 {
                     platform.trim_process_memory();
                     return;
                 }
                 extension_popup.close();
+                extension_side_panel.sync_bounds(
+                    &window,
+                    ui_state.is_fullscreen,
+                    ui_state.horizontal_tabs,
+                    platform.as_ref(),
+                );
                 sync_all_bounds(
                     &window,
                     &tabs,
@@ -786,8 +987,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ..
             } => {
                 os_theme = new_theme;
+                ui_state.cached_os_acc = Some(platform.system_accessibility());
                 current_theme = resolve_effective_theme(os_theme, &env.settings.theme, env.is_effective_private());
-                let acc = resolve_accessibility(platform.as_ref(), &env.settings);
+                let acc = resolve_accessibility(platform.as_ref(), &ui_state, &env.settings);
                 platform.update_window_theme(&window, current_theme, acc.reduce_transparency);
                 #[cfg(target_os = "windows")]
                 for tab in tabs.tabs() {
@@ -1276,35 +1478,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         return;
                     }
-                    exit_fullscreen_and_reset_wheel(
-                        &window,
-                        &tabs,
-                        &mut ui_state,
-                        &toolbar_wv,
-                        &sidebar_wv,
-                        platform.as_ref(),
-                    );
-                    let prev_id = tabs.active_id();
-                    let new_id = tabs.new_tab(url, true);
-                    switch_active_webview(
+                    let _ = open_url_in_new_tab(
+                        &url,
+                        true,
                         &window,
                         &mut web_context,
                         &mut tabs,
-                        &ui_state,
-                        &env,
-                        Some(prev_id),
-                        new_id,
-                        &sidebar_wv,
-                        &overlay_wv,
-                        current_theme,
-                        platform.as_ref(),
-                    );
-                    persist_session(&env, &tabs);
-                    update_window_title(&window, tabs.active_tab(), env.active_profile_display_name().as_deref());
-                    push_all_ui(
-                        &tabs,
-                        &ui_state,
-                        &env,
+                        &mut ui_state,
+                        &mut env,
                         &toolbar_wv,
                         &sidebar_wv,
                         &overlay_wv,
@@ -1384,6 +1565,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                             &toolbar_wv,
                             &sidebar_wv,
                             &overlay_wv,
+                            platform.as_ref(),
+                        );
+                        extension_side_panel.sync_bounds(
+                            &window,
+                            ui_state.is_fullscreen,
+                            ui_state.horizontal_tabs,
                             platform.as_ref(),
                         );
                     }
@@ -1499,7 +1686,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 let seq = ui_state.download_toast_seq;
                                 let (media_kind, _, _) = media_kind_and_mime(&item.filename);
                                 ui_state.download_toast = Some(DownloadToastPayload {
-                                    id: item.id,
                                     seq,
                                     filename: item.filename,
                                     media_kind: media_kind.to_string(),
@@ -1630,25 +1816,25 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }
                 }
-                AppEvent::Extension(event) => match event {
-                    extensions::ExtensionEvent::MenuReady { profile_id, result } => {
-                        extension_popup.show_menu(
-                            &profile_id,
-                            result,
-                            &window,
-                            &mut web_context,
-                            &tabs,
-                            &env,
-                            current_theme,
-                            platform.as_ref(),
-                        );
-                    }
-                    extensions::ExtensionEvent::ArmPopup => {
-                        extension_popup.arm(&env, platform.as_ref())
-                    }
-                    extensions::ExtensionEvent::ClosePopup => extension_popup.close(),
-                    other => extensions::events::handle(other, &tabs, &env, platform.as_ref()),
-                },
+                AppEvent::Extension(event) => {
+                    handle_extension_app_event(
+                        event,
+                        &window,
+                        elwt,
+                        &mut web_context,
+                        &mut tabs,
+                        &mut ui_state,
+                        &mut env,
+                        &mut ext_bridge_runtime,
+                        &mut extension_popup,
+                        &mut extension_side_panel,
+                        current_theme,
+                        platform.as_ref(),
+                        &toolbar_wv,
+                        &sidebar_wv,
+                        &overlay_wv,
+                    );
+                }
                 AppEvent::PermissionRequest {
                     profile_id,
                     tab_id,
@@ -1683,6 +1869,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
                 AppEvent::SettingsUpdated(new_settings) => {
+                    ui_state.cached_os_acc = Some(platform.system_accessibility());
                     env.block_popups
                         .store(new_settings.block_popups, Ordering::Relaxed);
                     ui_state.horizontal_tabs = is_horizontal_tabs(&new_settings);
@@ -1697,7 +1884,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     env.settings = new_settings;
                     current_theme = resolve_effective_theme(os_theme, &env.settings.theme, env.is_effective_private());
-                    let acc = resolve_accessibility(platform.as_ref(), &env.settings);
+                    let acc = resolve_accessibility(platform.as_ref(), &ui_state, &env.settings);
                     platform.update_window_theme(&window, current_theme, acc.reduce_transparency);
                     #[cfg(target_os = "windows")]
                     for tab in tabs.tabs() {
@@ -1772,6 +1959,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 AppEvent::SwitchProfile { id } => {
+                    extension_popup.close();
+                    if extension_side_panel.close() {
+                        ui_state.side_panel_ext_id = None;
+                        ui_state.side_panel_title = None;
+                    }
+                    ui_state.extensions_hub_open = false;
                     switch_active_profile(
                         &id,
                         &window,
@@ -1786,6 +1979,28 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         &mut current_theme,
                         platform.as_ref(),
                     );
+                    if !env.is_effective_private() {
+                        if let Some(pdir) = extensions::profile_dir(&env.profiles, &env.active_profile_id) {
+                            extensions::registry::refresh_managed_sw_bridges(&pdir);
+                        }
+                        let _ = env.proxy.send_event(AppEvent::Extension(
+                            extensions::ExtensionEvent::Sync {
+                                profile_id: env.active_profile_id.clone(),
+                            },
+                        ));
+                    } else {
+                        ui_state.extension_items.clear();
+                        push_all_ui(
+                            &tabs,
+                            &ui_state,
+                            &env,
+                            &toolbar_wv,
+                            &sidebar_wv,
+                            &overlay_wv,
+                            current_theme,
+                            platform.as_ref(),
+                        );
+                    }
                 }
                 AppEvent::UpdateReady { version } => {
                     ui_state.update_banner = Some(UpdateBannerPayload { version });
@@ -1892,7 +2107,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         &toolbar_wv,
                         &sidebar_wv,
                         &overlay_wv,
-                        os_theme,
                         &mut current_theme,
                         platform.as_ref(),
                         control_flow,
@@ -1944,6 +2158,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     let probe = parse_sleep_probe(&raw_json);
                     if probe.dirty {
+                        if let Some(tab) = tabs.tab_mut(tab_id) {
+                            // Back off instead of re-probing dirty form tabs every 15 seconds.
+                            tab.last_active = Instant::now();
+                        }
                         return;
                     }
                     if let Some(tab) = tabs.tab_mut(tab_id)
@@ -2029,6 +2247,67 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                             current_theme,
                             platform.as_ref(),
                         );
+                    }
+                }
+                AppEvent::ScreenshotSaved {
+                    profile_id,
+                    filename,
+                    path,
+                    error,
+                } => {
+                    if let Some(err) = error {
+                        eprintln!("[Lumen] Screenshot failed: {err}");
+                        return;
+                    }
+                    let total_bytes = std::fs::metadata(&path).map(|m| m.len() as i64).unwrap_or(0);
+                    let dl_id = 900_000_u64.saturating_add(crate::downloads::now_epoch_i64() as u64);
+                    let item = crate::downloads::DownloadItem {
+                        id: dl_id,
+                        filename: filename.clone(),
+                        url: format!("file:///{}", path.to_string_lossy().replace('\\', "/")),
+                        path: path.to_string_lossy().into_owned(),
+                        received_bytes: total_bytes,
+                        total_bytes,
+                        status: DownloadStatus::Completed,
+                        created_at: crate::downloads::now_epoch_i64(),
+                    };
+                    let target_dl = if profile_id == env.active_profile_id {
+                        Some(&env.downloads)
+                    } else {
+                        env.inactive_profiles.get(&profile_id).map(|r| &r.downloads)
+                    };
+                    if let Some(dl) = target_dl
+                        && let Ok(mut mgr) = dl.lock()
+                    {
+                        mgr.add_or_update(item.clone());
+                    }
+                    let target_storage = if profile_id == env.active_profile_id {
+                        Some(&env.storage)
+                    } else {
+                        env.inactive_profiles.get(&profile_id).map(|r| &r.storage)
+                    };
+                    if let Some(st) = target_storage {
+                        st.upsert_download(&item);
+                    }
+                    if profile_id == env.active_profile_id {
+                        ui_state.download_toast_seq = ui_state.download_toast_seq.wrapping_add(1);
+                        let seq = ui_state.download_toast_seq;
+                        ui_state.download_toast = Some(DownloadToastPayload {
+                            seq,
+                            filename,
+                            media_kind: "image".to_string(),
+                            total_bytes,
+                        });
+                        ui_state.dirty_toolbar = true;
+                        ui_state.dirty_downloads_tabs = true;
+                        schedule_ui_flush(&mut ui_state, &env.proxy);
+                        sync_overlay_visibility(&window, &ui_state, &env.settings, &overlay_wv, platform.as_ref());
+                        push_overlay_state(&tabs, &ui_state, &env, &overlay_wv, current_theme, platform.as_ref());
+                        let p = env.proxy.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_secs(5));
+                            let _ = p.send_event(AppEvent::DismissDownloadToastIfSeq { seq });
+                        });
                     }
                 }
             },
@@ -2361,9 +2640,11 @@ fn handle_ui_command(
         UiCommand::CloseOtherTabs { id } => {
             let prev_active = tabs.active_id();
             let had_split = tabs.split_pair().is_some();
-            // Kept until the next page has drawn, as when closing one tab.
-            ui_state.closing_tabs.extend(tabs.close_other_tabs(id));
-            send_later(&env.proxy, AppEvent::DropClosedTabs);
+            // Keep only the single cover WebView until the active page settles.
+            if let Some(last) = tabs.close_other_tabs(id).pop() {
+                ui_state.closing_tabs.push(last);
+                send_later(&env.proxy, AppEvent::DropClosedTabs);
+            }
             if tabs.active_id() != prev_active {
                 switch_active_webview(
                     window,
@@ -2604,6 +2885,47 @@ fn handle_ui_command(
                 );
                 let _ = wv.focus();
             }
+        }
+        UiCommand::OpenCommandPalette => {
+            ui_state.context_menu = None;
+            ui_state.group_editor = None;
+            ui_state.snap_menu = None;
+            ui_state.bookmarks_overlay_open = false;
+            ui_state.shield_panel_open = false;
+            ui_state.suggestions = None;
+            if ui_state.profile_wheel_open {
+                ui_state.profile_wheel_open = false;
+                set_background_blur(tabs, sidebar_wv, false);
+            }
+            ui_state.command_palette_open = !ui_state.command_palette_open;
+            sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+            push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+            if ui_state.command_palette_open {
+                let _ = overlay_wv.focus();
+            } else if let Some(wv) = tabs.active_tab().webview.as_ref() {
+                let _ = wv.focus();
+            }
+        }
+        UiCommand::ToggleReaderMode => {
+            if let Some(wv) = tabs.active_tab().webview.as_ref() {
+                let _ = wv.evaluate_script(READER_MODE_JS);
+                let _ = wv.focus();
+            }
+        }
+        UiCommand::CaptureScreenshot => {
+            trigger_active_screenshot(tabs, env, platform);
+        }
+        UiCommand::ToggleForceDark => {
+            ui_state.force_dark = !ui_state.force_dark;
+            let script = if ui_state.force_dark {
+                FORCE_DARK_APPLY_JS
+            } else {
+                FORCE_DARK_REMOVE_JS
+            };
+            if let Some(wv) = tabs.active_tab().webview.as_ref() {
+                let _ = wv.evaluate_script(script);
+            }
+            push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
         }
         UiCommand::SearchImage {
             data_url,
@@ -2859,9 +3181,61 @@ fn handle_ui_command(
         UiCommand::OpenExtensionsMenu
             if cfg!(target_os = "windows") && !env.is_effective_private() =>
         {
+            if ui_state.extensions_hub_open {
+                ui_state.extensions_hub_open = false;
+                sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+                push_overlay_state(tabs, ui_state, env, overlay_wv, current_theme, platform);
+            } else {
+                let _ = env.proxy.send_event(AppEvent::Extension(
+                    extensions::ExtensionEvent::MenuRequested {
+                        profile_id: env.active_profile_id.clone(),
+                    },
+                ));
+            }
+        }
+        UiCommand::ActivateExtension { id } => {
             let _ = env.proxy.send_event(AppEvent::Extension(
-                extensions::ExtensionEvent::MenuRequested {
+                extensions::ExtensionEvent::ActivateExtension {
                     profile_id: env.active_profile_id.clone(),
+                    id,
+                },
+            ));
+        }
+        UiCommand::OpenExtensionSidePanel { id } => {
+            let _ = env.proxy.send_event(AppEvent::Extension(
+                extensions::ExtensionEvent::OpenSidePanel {
+                    profile_id: env.active_profile_id.clone(),
+                    id,
+                },
+            ));
+        }
+        UiCommand::CloseExtensionSidePanel => {
+            let _ = env
+                .proxy
+                .send_event(AppEvent::Extension(extensions::ExtensionEvent::CloseSidePanel));
+        }
+        UiCommand::OpenExtensionOptions { id } => {
+            let _ = env.proxy.send_event(AppEvent::Extension(
+                extensions::ExtensionEvent::OpenOptions {
+                    profile_id: env.active_profile_id.clone(),
+                    id,
+                },
+            ));
+        }
+        UiCommand::ToggleExtensionPin { id } => {
+            let _ = env.proxy.send_event(AppEvent::Extension(
+                extensions::ExtensionEvent::TogglePin {
+                    profile_id: env.active_profile_id.clone(),
+                    id,
+                },
+            ));
+        }
+        UiCommand::RunExtensionCommand { ext_id, command } => {
+            let _ = env.proxy.send_event(AppEvent::Extension(
+                extensions::ExtensionEvent::RunCommand {
+                    profile_id: env.active_profile_id.clone(),
+                    ext_id,
+                    command,
                 },
             ));
         }
@@ -3425,6 +3799,8 @@ fn handle_ui_command(
             ui_state.group_editor = None;
             ui_state.snap_menu = None;
             ui_state.bookmarks_overlay_open = false;
+            ui_state.command_palette_open = false;
+            ui_state.extensions_hub_open = false;
             ui_state.suggestions = None;
             ui_state.shield_panel_open = false;
             ui_state.profile_wheel_open = false;
@@ -3554,6 +3930,7 @@ fn handle_ui_command(
             }
             WindowAction::Close => {
                 persist_session(env, tabs);
+                env.storage.checkpoint_wal();
                 *control_flow = ControlFlow::Exit;
             }
         },
@@ -3716,7 +4093,6 @@ fn handle_shortcut(
     toolbar_wv: &WebView,
     sidebar_wv: &WebView,
     overlay_wv: &WebView,
-    os_theme: Theme,
     current_theme: &mut Theme,
     platform: &dyn PlatformBackend,
     control_flow: &mut ControlFlow,
@@ -4051,6 +4427,49 @@ fn handle_shortcut(
             ui_state.frame_hud_visible = !ui_state.frame_hud_visible;
             sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
             push_overlay_state(tabs, ui_state, env, overlay_wv, *current_theme, platform);
+            push_toolbar_state(tabs, ui_state, env, toolbar_wv, *current_theme, platform);
+            push_sidebar_state(tabs, ui_state, env, sidebar_wv, *current_theme, platform);
+        }
+        BrowserShortcut::OpenCommandPalette => {
+            ui_state.context_menu = None;
+            ui_state.group_editor = None;
+            ui_state.snap_menu = None;
+            ui_state.bookmarks_overlay_open = false;
+            ui_state.shield_panel_open = false;
+            ui_state.suggestions = None;
+            if ui_state.profile_wheel_open {
+                ui_state.profile_wheel_open = false;
+                set_background_blur(tabs, sidebar_wv, false);
+            }
+            ui_state.command_palette_open = !ui_state.command_palette_open;
+            sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+            push_overlay_state(tabs, ui_state, env, overlay_wv, *current_theme, platform);
+            if ui_state.command_palette_open {
+                let _ = overlay_wv.focus();
+            } else if let Some(wv) = tabs.active_tab().webview.as_ref() {
+                let _ = wv.focus();
+            }
+        }
+        BrowserShortcut::ToggleReaderMode => {
+            if let Some(wv) = tabs.active_tab().webview.as_ref() {
+                let _ = wv.evaluate_script(READER_MODE_JS);
+                let _ = wv.focus();
+            }
+        }
+        BrowserShortcut::CaptureScreenshot => {
+            trigger_active_screenshot(tabs, env, platform);
+        }
+        BrowserShortcut::ToggleForceDark => {
+            ui_state.force_dark = !ui_state.force_dark;
+            let script = if ui_state.force_dark {
+                FORCE_DARK_APPLY_JS
+            } else {
+                FORCE_DARK_REMOVE_JS
+            };
+            if let Some(wv) = tabs.active_tab().webview.as_ref() {
+                let _ = wv.evaluate_script(script);
+            }
+            push_overlay_state(tabs, ui_state, env, overlay_wv, *current_theme, platform);
         }
         BrowserShortcut::ToggleProfileWheel => {
             ui_state.profile_wheel_open = !ui_state.profile_wheel_open;
@@ -4067,7 +4486,6 @@ fn handle_shortcut(
             }
         }
     }
-    let _ = os_theme;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4189,7 +4607,7 @@ fn switch_active_profile(
     env.active_profile_id = target_id.to_string();
 
     *current_theme = resolve_effective_theme(os_theme, &env.settings.theme, env.is_effective_private());
-    let acc = resolve_accessibility(platform, &env.settings);
+    let acc = resolve_accessibility(platform, ui_state, &env.settings);
     platform.update_window_theme(window, *current_theme, acc.reduce_transparency);
 
     let active_id = tabs.active_id();
@@ -4403,9 +4821,11 @@ fn switch_active_webview(
     platform: &dyn PlatformBackend,
 ) {
     let horizontal = ui_state.horizontal_tabs;
+    let side_w = ui_state.side_panel_width();
     let split_pair = tabs.visible_split_pair();
-    let (left_rect, right_rect) = split_pane_rects(window, ui_state.is_fullscreen, horizontal);
-    let full_rect = page_rect(window, ui_state.is_fullscreen, horizontal);
+    let (left_rect, right_rect) =
+        split_pane_rects(window, ui_state.is_fullscreen, horizontal, side_w);
+    let full_rect = page_rect(window, ui_state.is_fullscreen, horizontal, side_w);
 
     let rect_for = |id: TabId| -> Rect {
         if let Some((left_id, right_id)) = split_pair {
@@ -4607,9 +5027,7 @@ fn build_ui_webview(
 
     #[cfg(target_os = "windows")]
     {
-        builder = builder
-            .with_additional_browser_args(LOW_RESOURCE_BROWSER_ARGS)
-            .with_browser_extensions_enabled(true);
+        builder = apply_windows_env_options(builder).with_profile_name("lumen_ui_chrome");
     }
     #[cfg(target_os = "macos")]
     {
@@ -4683,11 +5101,14 @@ fn create_page_webview(
 
     #[cfg(target_os = "windows")]
     {
-        builder = builder
+        let page_init = format!(
+            "{}\n{}",
+            crate::platform::STORE_HELPER_JS,
+            extensions::bridge::document_init_script("tab")
+        );
+        builder = apply_windows_env_options(builder)
             .with_theme(to_wry_theme(theme))
-            .with_additional_browser_args(LOW_RESOURCE_BROWSER_ARGS)
-            .with_browser_extensions_enabled(true)
-            .with_initialization_script(crate::platform::STORE_HELPER_JS);
+            .with_initialization_script(page_init);
         if let Some(pname) = env.active_profile_webview_name() {
             builder = builder.with_profile_name(pname);
         }
@@ -5033,7 +5454,6 @@ fn create_page_webview(
         &webview,
         Arc::clone(&env.adblock),
         Arc::clone(&env.storage),
-        Arc::clone(&env.block_popups),
         Box::new(move || {
             let _ = blk_proxy.send_event(AppEvent::AdBlocked {
                 profile_id: pid_blk.clone(),
@@ -5044,8 +5464,619 @@ fn create_page_webview(
     ) {
         eprintln!("[Lumen] Page hook warning: {err}");
     }
+    platform.install_extension_doc_rpc(
+        &webview,
+        env.proxy.clone(),
+        extensions::bridge::DocReplyTarget::Tab(tab_id),
+    );
 
     Ok(webview)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_url_in_new_tab(
+    url: &str,
+    active: bool,
+    window: &Window,
+    web_context: &mut WebContext,
+    tabs: &mut TabManager,
+    ui_state: &mut AppUiState,
+    env: &mut BrowserEnv,
+    toolbar_wv: &WebView,
+    sidebar_wv: &WebView,
+    overlay_wv: &WebView,
+    current_theme: Theme,
+    platform: &dyn PlatformBackend,
+) -> TabId {
+    exit_fullscreen_and_reset_wheel(window, tabs, ui_state, toolbar_wv, sidebar_wv, platform);
+    let prev_id = tabs.active_id();
+    let new_id = tabs.new_tab(url.to_string(), active);
+    if active {
+        switch_active_webview(
+            window,
+            web_context,
+            tabs,
+            ui_state,
+            env,
+            Some(prev_id),
+            new_id,
+            sidebar_wv,
+            overlay_wv,
+            current_theme,
+            platform,
+        );
+    }
+    persist_session(env, tabs);
+    update_window_title(
+        window,
+        tabs.active_tab(),
+        env.active_profile_display_name().as_deref(),
+    );
+    push_all_ui(
+        tabs,
+        ui_state,
+        env,
+        toolbar_wv,
+        sidebar_wv,
+        overlay_wv,
+        current_theme,
+        platform,
+    );
+    new_id
+}
+
+fn refresh_extension_ui_cache(
+    ui_state: &mut AppUiState,
+    env: &BrowserEnv,
+    side_panel: &extensions::sidepanel::ExtensionSidePanel,
+    runtime: &extensions::bridge::ExtensionBridgeRuntime,
+) {
+    if !cfg!(target_os = "windows") || env.is_effective_private() {
+        ui_state.extension_items.clear();
+        return;
+    }
+    let dir = extensions::profile_dir(&env.profiles, &env.active_profile_id);
+    ui_state.extension_items = extensions::popup::build_toolbar_items(
+        dir.as_deref(),
+        &env.extensions_cache,
+        &env.active_profile_id,
+        runtime,
+        side_panel.open_ext_id(),
+    );
+}
+
+fn tab_json_for_event(tabs: &TabManager, env: &BrowserEnv) -> serde_json::Value {
+    let tab = tabs.active_tab();
+    serde_json::json!({
+        "id": tab.id as i64,
+        "index": tabs.tabs().iter().position(|t| t.id == tab.id).unwrap_or(0),
+        "windowId": 1,
+        "active": true,
+        "highlighted": true,
+        "pinned": tab.is_pinned,
+        "incognito": env.is_effective_private(),
+        "url": tab.url,
+        "title": tab.title,
+        "favIconUrl": tab.favicon,
+        "status": if tab.is_loading { "loading" } else { "complete" },
+    })
+}
+
+fn dispatch_ext_client_event(
+    ext_id: &str,
+    event_name: &str,
+    args: &serde_json::Value,
+    tabs: &TabManager,
+    extension_popup: &extensions::popup::ExtensionPopup,
+    side_panel: &extensions::sidepanel::ExtensionSidePanel,
+    runtime: &extensions::bridge::ExtensionBridgeRuntime,
+) {
+    extensions::bridge::push_sw_event(ext_id, event_name, args.clone());
+    let name_json = serde_json::to_string(event_name).unwrap_or_else(|_| "\"\"".to_string());
+    let args_json = serde_json::to_string(args).unwrap_or_else(|_| "[]".to_string());
+    let js = format!(
+        "window.__lumenExtEmitEvent && window.__lumenExtEmitEvent({name_json}, {args_json});"
+    );
+    let prefix = format!("chrome-extension://{ext_id}/");
+    if extension_popup.open_ext_id() == Some(ext_id)
+        && let Some(wv) = extension_popup.webview()
+    {
+        let _ = wv.evaluate_script(&js);
+    }
+    if side_panel.open_ext_id() == Some(ext_id)
+        && let Some(wv) = side_panel.webview()
+    {
+        let _ = wv.evaluate_script(&js);
+    }
+    for (_, wv, wid_ext) in runtime.popup_windows.values() {
+        if wid_ext == ext_id {
+            let _ = wv.evaluate_script(&js);
+        }
+    }
+    for t in tabs.tabs() {
+        if t.url.starts_with(&prefix)
+            && let Some(wv) = t.webview.as_ref()
+        {
+            let _ = wv.evaluate_script(&js);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_extension_app_event(
+    event: extensions::ExtensionEvent,
+    window: &Window,
+    elwt: &tao::event_loop::EventLoopWindowTarget<AppEvent>,
+    web_context: &mut WebContext,
+    tabs: &mut TabManager,
+    ui_state: &mut AppUiState,
+    env: &mut BrowserEnv,
+    runtime: &mut extensions::bridge::ExtensionBridgeRuntime,
+    extension_popup: &mut extensions::popup::ExtensionPopup,
+    side_panel: &mut extensions::sidepanel::ExtensionSidePanel,
+    theme: Theme,
+    platform: &dyn PlatformBackend,
+    toolbar_wv: &WebView,
+    sidebar_wv: &WebView,
+    overlay_wv: &WebView,
+) {
+    match event {
+        extensions::ExtensionEvent::MenuReady { profile_id, result } => {
+            if profile_id != env.active_profile_id {
+                return;
+            }
+            if let Ok(items) = result {
+                extensions::popup::remember(&env.extensions_cache, &profile_id, &items);
+            }
+            refresh_extension_ui_cache(ui_state, env, side_panel, runtime);
+            ui_state.context_menu = None;
+            ui_state.group_editor = None;
+            ui_state.snap_menu = None;
+            ui_state.bookmarks_overlay_open = false;
+            ui_state.command_palette_open = false;
+            ui_state.suggestions = None;
+            ui_state.shield_panel_open = false;
+            ui_state.profile_wheel_open = false;
+            ui_state.extensions_hub_open = true;
+            sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+            push_all_ui(
+                tabs,
+                ui_state,
+                env,
+                toolbar_wv,
+                sidebar_wv,
+                overlay_wv,
+                theme,
+                platform,
+            );
+        }
+        extensions::ExtensionEvent::StateDirty => {
+            refresh_extension_ui_cache(ui_state, env, side_panel, runtime);
+            push_toolbar_state(tabs, ui_state, env, toolbar_wv, theme, platform);
+            if ui_state.extensions_hub_open || ui_state.command_palette_open {
+                push_overlay_state(tabs, ui_state, env, overlay_wv, theme, platform);
+            }
+        }
+        extensions::ExtensionEvent::ActivateExtension { profile_id, id } => {
+            if profile_id != env.active_profile_id {
+                return;
+            }
+            ui_state.extensions_hub_open = false;
+            ui_state.command_palette_open = false;
+            sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+            push_overlay_state(tabs, ui_state, env, overlay_wv, theme, platform);
+
+            let ext_lower = id.to_ascii_lowercase();
+            let active_tab = tabs.active_tab();
+            runtime.grant_active_tab(&ext_lower, active_tab.id, &active_tab.url);
+
+            let dir = extensions::profile_dir(&env.profiles, &profile_id);
+            let reg = dir.as_deref().map(extensions::registry::Registry::load);
+            let meta = reg
+                .as_ref()
+                .and_then(|r| extensions::registry::resolve_extension_folder(r, &ext_lower))
+                .and_then(|f| extensions::manifest::inspect_extension_dir(&f));
+
+            let sp_cfg = runtime.side_panels.get(&ext_lower);
+            let open_panel_on_click = sp_cfg.is_some_and(|c| c.open_on_action_click);
+            let sp_path = sp_cfg
+                .and_then(|c| c.path.clone())
+                .or_else(|| meta.as_ref().and_then(|m| m.side_panel_page.clone()));
+
+            if open_panel_on_click && let Some(page_path) = sp_path {
+                if side_panel.open_ext_id() == Some(ext_lower.as_str()) {
+                    if side_panel.close() {
+                        ui_state.side_panel_ext_id = None;
+                        ui_state.side_panel_title = None;
+                        sync_all_bounds(
+                            window,
+                            tabs,
+                            ui_state,
+                            &env.settings,
+                            toolbar_wv,
+                            sidebar_wv,
+                            overlay_wv,
+                            platform,
+                        );
+                    }
+                } else {
+                    extension_popup.close();
+                    let title = meta
+                        .as_ref()
+                        .map(|m| m.name.clone())
+                        .unwrap_or_else(|| ext_lower.clone());
+                    #[cfg(target_os = "windows")]
+                    let wv_name = env.active_profile_webview_name();
+                    #[cfg(not(target_os = "windows"))]
+                    let wv_name: Option<String> = None;
+                    if side_panel
+                        .open(
+                            &ext_lower,
+                            &title,
+                            &page_path,
+                            window,
+                            web_context,
+                            ui_state.is_fullscreen,
+                            ui_state.horizontal_tabs,
+                            &env.active_profile_id,
+                            wv_name,
+                            &env.proxy,
+                            theme,
+                            platform,
+                        )
+                        .is_ok()
+                    {
+                        ui_state.side_panel_ext_id = side_panel.open_ext_id().map(str::to_string);
+                        ui_state.side_panel_title = side_panel.open_ext_name().map(str::to_string);
+                        sync_all_bounds(
+                            window,
+                            tabs,
+                            ui_state,
+                            &env.settings,
+                            toolbar_wv,
+                            sidebar_wv,
+                            overlay_wv,
+                            platform,
+                        );
+                    }
+                }
+                refresh_extension_ui_cache(ui_state, env, side_panel, runtime);
+                push_toolbar_state(tabs, ui_state, env, toolbar_wv, theme, platform);
+                return;
+            }
+
+            let live_popup = runtime
+                .actions
+                .get(&ext_lower)
+                .and_then(|a| a.popup_path.as_deref())
+                .and_then(extensions::manifest::is_safe_extension_page);
+            let popup_page = live_popup.or_else(|| meta.as_ref().and_then(|m| m.popup_page.clone()));
+
+            if let Some(page) = popup_page {
+                if extension_popup.open_ext_id() == Some(ext_lower.as_str()) {
+                    extension_popup.close();
+                } else if let Err(err) = extension_popup.open_popup(
+                    &ext_lower,
+                    &page,
+                    window,
+                    web_context,
+                    env,
+                    ui_state.horizontal_tabs,
+                    theme,
+                    platform,
+                ) {
+                    eprintln!("[Lumen Extensions] popup failed to open: {err}");
+                }
+                return;
+            }
+
+            // No popup: dispatch action.onClicked to background SW + open extension contexts.
+            let tjson = serde_json::json!([tab_json_for_event(tabs, env)]);
+            dispatch_ext_client_event(
+                &ext_lower,
+                "action.onClicked",
+                &tjson,
+                tabs,
+                extension_popup,
+                side_panel,
+                runtime,
+            );
+            let has_bg = meta.as_ref().is_some_and(|m| {
+                m.background_sw.is_some()
+                    || m.background_page.is_some()
+                    || !m.background_scripts.is_empty()
+            });
+            if !has_bg {
+                if let Some(sp) = sp_path {
+                    let _ = env.proxy.send_event(AppEvent::Extension(
+                        extensions::ExtensionEvent::OpenSidePanel {
+                            profile_id,
+                            id: ext_lower,
+                        },
+                    ));
+                    let _ = sp;
+                } else if meta.as_ref().and_then(|m| m.options_page.as_ref()).is_some() {
+                    let _ = env.proxy.send_event(AppEvent::Extension(
+                        extensions::ExtensionEvent::OpenOptions {
+                            profile_id,
+                            id: ext_lower,
+                        },
+                    ));
+                }
+            }
+        }
+        extensions::ExtensionEvent::OpenSidePanel { profile_id, id } => {
+            if profile_id != env.active_profile_id {
+                return;
+            }
+            ui_state.extensions_hub_open = false;
+            ui_state.command_palette_open = false;
+            extension_popup.close();
+            sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+            push_overlay_state(tabs, ui_state, env, overlay_wv, theme, platform);
+
+            let ext_lower = id.to_ascii_lowercase();
+            let dir = extensions::profile_dir(&env.profiles, &profile_id);
+            let meta = dir
+                .as_deref()
+                .and_then(|d| extensions::registry::inspect_installed(&extensions::registry::Registry::load(d), &ext_lower));
+            let sp_path = runtime
+                .side_panels
+                .get(&ext_lower)
+                .and_then(|c| c.path.clone())
+                .or_else(|| meta.as_ref().and_then(|m| m.side_panel_page.clone()));
+            if let Some(page) = sp_path {
+                if side_panel.open_ext_id() == Some(ext_lower.as_str()) {
+                    if side_panel.close() {
+                        ui_state.side_panel_ext_id = None;
+                        ui_state.side_panel_title = None;
+                    }
+                } else {
+                    let title = meta
+                        .as_ref()
+                        .map(|m| m.name.clone())
+                        .unwrap_or_else(|| ext_lower.clone());
+                    #[cfg(target_os = "windows")]
+                    let wv_name = env.active_profile_webview_name();
+                    #[cfg(not(target_os = "windows"))]
+                    let wv_name: Option<String> = None;
+                    if side_panel
+                        .open(
+                            &ext_lower,
+                            &title,
+                            &page,
+                            window,
+                            web_context,
+                            ui_state.is_fullscreen,
+                            ui_state.horizontal_tabs,
+                            &env.active_profile_id,
+                            wv_name,
+                            &env.proxy,
+                            theme,
+                            platform,
+                        )
+                        .is_ok()
+                    {
+                        ui_state.side_panel_ext_id = side_panel.open_ext_id().map(str::to_string);
+                        ui_state.side_panel_title = side_panel.open_ext_name().map(str::to_string);
+                    }
+                }
+                sync_all_bounds(
+                    window,
+                    tabs,
+                    ui_state,
+                    &env.settings,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
+                    platform,
+                );
+                refresh_extension_ui_cache(ui_state, env, side_panel, runtime);
+                push_toolbar_state(tabs, ui_state, env, toolbar_wv, theme, platform);
+            }
+        }
+        extensions::ExtensionEvent::CloseSidePanel => {
+            if side_panel.close() {
+                ui_state.side_panel_ext_id = None;
+                ui_state.side_panel_title = None;
+                sync_all_bounds(
+                    window,
+                    tabs,
+                    ui_state,
+                    &env.settings,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
+                    platform,
+                );
+                refresh_extension_ui_cache(ui_state, env, side_panel, runtime);
+                push_toolbar_state(tabs, ui_state, env, toolbar_wv, theme, platform);
+            }
+        }
+        extensions::ExtensionEvent::OpenOptions { profile_id, id } => {
+            if profile_id != env.active_profile_id {
+                return;
+            }
+            ui_state.extensions_hub_open = false;
+            sync_overlay_visibility(window, ui_state, &env.settings, overlay_wv, platform);
+            push_overlay_state(tabs, ui_state, env, overlay_wv, theme, platform);
+
+            let ext_lower = id.to_ascii_lowercase();
+            let dir = extensions::profile_dir(&env.profiles, &profile_id);
+            let meta = dir
+                .as_deref()
+                .and_then(|d| extensions::registry::inspect_installed(&extensions::registry::Registry::load(d), &ext_lower));
+            if let Some(page) = meta.and_then(|m| m.openable_page().map(str::to_string)) {
+                let url = format!("chrome-extension://{ext_lower}/{page}");
+                let _ = open_url_in_new_tab(
+                    &url,
+                    true,
+                    window,
+                    web_context,
+                    tabs,
+                    ui_state,
+                    env,
+                    toolbar_wv,
+                    sidebar_wv,
+                    overlay_wv,
+                    theme,
+                    platform,
+                );
+            }
+        }
+        extensions::ExtensionEvent::RunCommand {
+            profile_id,
+            ext_id,
+            command,
+        } => {
+            if profile_id != env.active_profile_id {
+                return;
+            }
+            let ext_lower = ext_id.to_ascii_lowercase();
+            let active_tab = tabs.active_tab();
+            runtime.grant_active_tab(&ext_lower, active_tab.id, &active_tab.url);
+            let args = serde_json::json!([command, tab_json_for_event(tabs, env)]);
+            dispatch_ext_client_event(
+                &ext_lower,
+                "commands.onCommand",
+                &args,
+                tabs,
+                extension_popup,
+                side_panel,
+                runtime,
+            );
+        }
+        extensions::ExtensionEvent::ArmPopup => {
+            extension_popup.arm(env, platform);
+        }
+        extensions::ExtensionEvent::ClosePopup => {
+            extension_popup.close();
+        }
+        extensions::ExtensionEvent::BrowseInstall { profile_id, kind } => {
+            let chosen = match kind {
+                extensions::BrowseKind::Folder => platform.pick_extension_folder(window),
+                extensions::BrowseKind::Package => platform.pick_extension_package(window),
+            };
+            if let Some(path) = chosen {
+                let _ = extensions::api::start_local_path_install(
+                    &env.extensions_cache,
+                    &env.profiles,
+                    &env.proxy,
+                    &profile_id,
+                    &path,
+                );
+            }
+        }
+        extensions::ExtensionEvent::DocRpc {
+            rpc_id,
+            ext_id,
+            method,
+            params,
+            target,
+        } => {
+            extensions::bridge::dispatch_rpc(
+                &ext_id,
+                &method,
+                &params,
+                window,
+                elwt,
+                web_context,
+                tabs,
+                ui_state,
+                env,
+                runtime,
+                extension_popup,
+                side_panel,
+                theme,
+                platform,
+                toolbar_wv,
+                sidebar_wv,
+                overlay_wv,
+                extensions::bridge::RpcResponder::UiProxy {
+                    rpc_id,
+                    target,
+                    proxy: env.proxy.clone(),
+                },
+            );
+        }
+        extensions::ExtensionEvent::DocRpcReply {
+            rpc_id,
+            target,
+            result,
+        } => {
+            let (ok, val_json) = match result {
+                Ok(val) => (true, serde_json::to_string(&val).unwrap_or_else(|_| "null".into())),
+                Err(err) => (
+                    false,
+                    serde_json::to_string(&err).unwrap_or_else(|_| "\"error\"".into()),
+                ),
+            };
+            let js = format!(
+                "window.__lumenExtRpcResolve && window.__lumenExtRpcResolve({rpc_id}, {ok}, {val_json});"
+            );
+            let target_wv = match target {
+                extensions::bridge::DocReplyTarget::Popup => extension_popup.webview(),
+                extensions::bridge::DocReplyTarget::SidePanel => side_panel.webview(),
+                extensions::bridge::DocReplyTarget::PopupWindow(wid) => {
+                    runtime.popup_windows.get(&wid).map(|(_, wv, _)| wv)
+                }
+                extensions::bridge::DocReplyTarget::Tab(tid) => {
+                    tabs.tab(tid).and_then(|t| t.webview.as_ref())
+                }
+            };
+            if let Some(wv) = target_wv {
+                let _ = wv.evaluate_script(&js);
+            }
+        }
+        extensions::ExtensionEvent::AuthRedirect { win_id, url } => {
+            extensions::bridge::complete_auth_redirect(runtime, win_id, url);
+        }
+        extensions::ExtensionEvent::AuthFailed { win_id, error } => {
+            extensions::bridge::fail_auth_flow(runtime, win_id, &error);
+        }
+        extensions::ExtensionEvent::BridgeRpc {
+            ext_id,
+            method,
+            params,
+            reply_tx,
+        } => {
+            extensions::bridge::dispatch_rpc(
+                &ext_id,
+                &method,
+                &params,
+                window,
+                elwt,
+                web_context,
+                tabs,
+                ui_state,
+                env,
+                runtime,
+                extension_popup,
+                side_panel,
+                theme,
+                platform,
+                toolbar_wv,
+                sidebar_wv,
+                overlay_wv,
+                extensions::bridge::RpcResponder::Channel(reply_tx),
+            );
+        }
+        other => {
+            let sync_done = matches!(
+                other,
+                extensions::ExtensionEvent::Updated { .. }
+                    | extensions::ExtensionEvent::TogglePin { .. }
+            );
+            extensions::events::handle(other, tabs, env, platform);
+            if sync_done {
+                refresh_extension_ui_cache(ui_state, env, side_panel, runtime);
+                push_toolbar_state(tabs, ui_state, env, toolbar_wv, theme, platform);
+                if ui_state.extensions_hub_open || ui_state.command_palette_open {
+                    push_overlay_state(tabs, ui_state, env, overlay_wv, theme, platform);
+                }
+            }
+        }
+    }
 }
 
 fn internal_session_token() -> &'static str {
@@ -5255,6 +6286,9 @@ fn serve_internal_page(
         let payload = serde_json::json!({
             "searchTemplate": search_template,
             "favorites": settings.favorites,
+            "themePalette": settings.theme_palette,
+            "newtabWallpaper": settings.newtab_wallpaper,
+            "customAccent": settings.custom_accent,
         });
         return json_response(200, payload.to_string().into_bytes());
     }
@@ -6118,7 +7152,12 @@ fn sidebar_rect(window: &Window, expanded: bool) -> Rect {
     }
 }
 
-fn page_rect(window: &Window, is_fullscreen: bool, is_horizontal: bool) -> Rect {
+fn page_rect(
+    window: &Window,
+    is_fullscreen: bool,
+    is_horizontal: bool,
+    side_panel_w_logical: f64,
+) -> Rect {
     let size = window.inner_size();
     if is_fullscreen {
         return Rect {
@@ -6130,17 +7169,27 @@ fn page_rect(window: &Window, is_fullscreen: bool, is_horizontal: bool) -> Rect 
     let toolbar_h =
         ((toolbar_height_logical(is_horizontal) * scale).round() as u32).min(size.height);
     let rail_w = ((rail_width_logical(is_horizontal) * scale).round() as u32).min(size.width);
+    let panel_w = if side_panel_w_logical > 0.0 {
+        ((side_panel_w_logical * scale).round() as u32).min(size.width.saturating_sub(rail_w + 240))
+    } else {
+        0
+    };
     Rect {
         position: PhysicalPosition::new(rail_w as i32, toolbar_h as i32).into(),
         size: PhysicalSize::new(
-            size.width.saturating_sub(rail_w),
+            size.width.saturating_sub(rail_w).saturating_sub(panel_w),
             size.height.saturating_sub(toolbar_h),
         )
         .into(),
     }
 }
 
-fn split_pane_rects(window: &Window, is_fullscreen: bool, is_horizontal: bool) -> (Rect, Rect) {
+fn split_pane_rects(
+    window: &Window,
+    is_fullscreen: bool,
+    is_horizontal: bool,
+    side_panel_w_logical: f64,
+) -> (Rect, Rect) {
     let size = window.inner_size();
     let scale = window.scale_factor();
     let (base_x, base_y, total_w, total_h) = if is_fullscreen {
@@ -6149,10 +7198,16 @@ fn split_pane_rects(window: &Window, is_fullscreen: bool, is_horizontal: bool) -
         let toolbar_h =
             ((toolbar_height_logical(is_horizontal) * scale).round() as u32).min(size.height);
         let rail_w = ((rail_width_logical(is_horizontal) * scale).round() as u32).min(size.width);
+        let panel_w = if side_panel_w_logical > 0.0 {
+            ((side_panel_w_logical * scale).round() as u32)
+                .min(size.width.saturating_sub(rail_w + 240))
+        } else {
+            0
+        };
         (
             rail_w,
             toolbar_h,
-            size.width.saturating_sub(rail_w),
+            size.width.saturating_sub(rail_w).saturating_sub(panel_w),
             size.height.saturating_sub(toolbar_h),
         )
     };
@@ -6248,8 +7303,10 @@ fn sync_overlay_visibility(
     if !ui_state.needs_overlay_visible() {
         let _ = overlay_wv.set_visible(false);
         platform.set_low_memory_mode(overlay_wv, true);
+        platform.set_suspended(overlay_wv, true);
         return;
     }
+    platform.set_suspended(overlay_wv, false);
     platform.set_low_memory_mode(overlay_wv, false);
     let horizontal = is_horizontal_tabs(settings);
     let has_bottom_toast = ui_state.update_banner.is_some() || ui_state.download_toast.is_some();
@@ -6294,7 +7351,9 @@ fn sync_all_bounds(
         let _ = toolbar_wv.set_bounds(toolbar_rect(window, horizontal));
         if horizontal {
             let _ = sidebar_wv.set_visible(false);
+            platform.set_suspended(sidebar_wv, true);
         } else {
+            platform.set_suspended(sidebar_wv, false);
             let _ = sidebar_wv.set_bounds(sidebar_rect(
                 window,
                 ui_state.is_sidebar_expanded(tabs),
@@ -6302,8 +7361,10 @@ fn sync_all_bounds(
             let _ = sidebar_wv.set_visible(true);
         }
     }
+    let side_w = ui_state.side_panel_width();
     if let Some((left_id, right_id)) = tabs.visible_split_pair() {
-        let (left_rect, right_rect) = split_pane_rects(window, ui_state.is_fullscreen, horizontal);
+        let (left_rect, right_rect) =
+            split_pane_rects(window, ui_state.is_fullscreen, horizontal, side_w);
         if let Some(wv) = tabs.tab(left_id).and_then(|t| t.webview.as_ref()) {
             let _ = wv.set_bounds(left_rect);
             let _ = wv.set_visible(true);
@@ -6313,7 +7374,7 @@ fn sync_all_bounds(
             let _ = wv.set_visible(true);
         }
     } else {
-        let pg = page_rect(window, ui_state.is_fullscreen, horizontal);
+        let pg = page_rect(window, ui_state.is_fullscreen, horizontal, side_w);
         if let Some(wv) = tabs.active_tab().webview.as_ref() {
             let _ = wv.set_bounds(pg);
         }
@@ -6350,7 +7411,7 @@ fn push_toolbar_state(
 ) {
     let tab = tabs.active_tab();
     let (display_url, is_new_tab) = tab.display_url();
-    let acc = resolve_accessibility(platform, &env.settings);
+    let acc = resolve_accessibility(platform, ui_state, &env.settings);
     let profile_name = env
         .profiles
         .lock()
@@ -6405,6 +7466,16 @@ fn push_toolbar_state(
             WindowControlsPosition::Left => "left",
             WindowControlsPosition::Right => "right",
         },
+        frame_hud_visible: ui_state.frame_hud_visible,
+        pinned_extensions: ui_state
+            .extension_items
+            .iter()
+            .filter(|e| e.pinned && e.enabled)
+            .cloned()
+            .collect(),
+        extension_count: ui_state.extension_items.len(),
+        side_panel_title: ui_state.side_panel_title.clone(),
+        side_panel_ext_id: ui_state.side_panel_ext_id.clone(),
         tabs: tab_snapshots,
         groups: group_snapshots,
     };
@@ -6467,7 +7538,7 @@ fn push_sidebar_state(
     theme: Theme,
     platform: &dyn PlatformBackend,
 ) {
-    let acc = resolve_accessibility(platform, &env.settings);
+    let acc = resolve_accessibility(platform, ui_state, &env.settings);
     let snapshots = build_tab_snapshots(tabs, &env.adblock);
 
     let state = SidebarState {
@@ -6479,11 +7550,11 @@ fn push_sidebar_state(
         theme_palette: env.settings.theme_palette.clone(),
         custom_accent: env.settings.custom_accent.clone(),
         ui_density: env.settings.ui_density.as_str(),
-        corner_radius: env.settings.corner_radius,
         glass_blur_px: env.settings.glass_blur_px,
         hyper_glass: env.settings.hyper_glass,
         reduce_motion: acc.reduce_motion,
         reduce_transparency: acc.reduce_transparency,
+        frame_hud_visible: ui_state.frame_hud_visible,
     };
 
     if let Ok(json) = serde_json::to_string(&state) {
@@ -6508,7 +7579,8 @@ fn push_overlay_state(
     if !ui_state.needs_overlay_visible() && ui_state.last_overlay_json.borrow().is_empty() {
         return;
     }
-    let acc = resolve_accessibility(platform, &env.settings);
+    let acc = resolve_accessibility(platform, ui_state, &env.settings);
+    let (total_blocked, est_saved_kb) = env.adblock.stats();
     let shield_panel = if ui_state.shield_panel_open {
         let tab = tabs.active_tab();
         let site_host = host_from_url(&tab.url);
@@ -6529,9 +7601,9 @@ fn push_overlay_state(
             last_error: status.last_error,
             loaded_lists: status.loaded_lists,
             custom_rules: status.custom_rules,
-            total_blocked: env.adblock.stats().0,
-            est_saved_kb: env.adblock.stats().1,
-            est_saved_ms: env.adblock.stats().2,
+            total_blocked,
+            est_saved_kb,
+            force_dark: ui_state.force_dark,
             lists: FILTER_LISTS
                 .iter()
                 .map(|m| ShieldListInfo {
@@ -6608,6 +7680,65 @@ fn push_overlay_state(
         None
     };
 
+    let command_palette = if ui_state.command_palette_open {
+        let cp_tabs = build_tab_snapshots(tabs, &env.adblock);
+        let cp_profiles = env
+            .profiles
+            .lock()
+            .ok()
+            .map(|mgr| {
+                mgr.profiles()
+                    .iter()
+                    .map(|p| ProfileCardPayload {
+                        id: p.id.clone(),
+                        name: p.name.clone(),
+                        subtitle: p.subtitle.clone(),
+                        color_a: p.color_a.clone(),
+                        color_b: p.color_b.clone(),
+                        is_incognito: p.is_incognito,
+                        is_default: p.is_default,
+                        is_active: p.id == env.active_profile_id,
+                        open_tabs: 0,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let cp_bookmarks = env
+            .storage
+            .list_bookmarks()
+            .into_iter()
+            .take(50)
+            .map(|b| {
+                let host = host_from_url(&b.url);
+                BookmarkOverlayItem {
+                    id: b.id,
+                    url: b.url,
+                    title: b.title,
+                    host,
+                    favicon: None,
+                    created_at: b.created_at,
+                    last_visited: b.last_visited,
+                }
+            })
+            .collect();
+        Some(CommandPalettePayload {
+            tabs: cp_tabs,
+            profiles: cp_profiles,
+            bookmarks: cp_bookmarks,
+            extensions: ui_state.extension_items.clone(),
+            force_dark: ui_state.force_dark,
+            hyper_glass: env.settings.hyper_glass,
+        })
+    } else {
+        None
+    };
+
+    let extensions_hub = if ui_state.extensions_hub_open {
+        Some(ui_state.extension_items.clone())
+    } else {
+        None
+    };
+
     let state = OverlayState {
         is_private: env.is_effective_private(),
         theme: theme_str(theme),
@@ -6617,6 +7748,8 @@ fn push_overlay_state(
         group_editor: ui_state.group_editor.clone(),
         snap_menu: ui_state.snap_menu.clone(),
         bookmarks_overlay,
+        command_palette,
+        extensions_hub,
         suggestions: ui_state.suggestions.clone(),
         shield_panel,
         find_bar,
@@ -6724,11 +7857,39 @@ fn apply_committed_tab_url(tab: &mut Tab, norm_url: &str, allow_clear_draft: boo
     let changed = tab.url != norm_url;
     if changed {
         tab.url = norm_url.to_string();
+        tab.update_cached_labels();
         if allow_clear_draft {
             tab.omnibox_draft = None;
         }
     }
     changed
+}
+
+fn trigger_active_screenshot(tabs: &TabManager, env: &BrowserEnv, platform: &dyn PlatformBackend) {
+    let Some(wv) = tabs.active_tab().webview.as_ref() else {
+        return;
+    };
+    let dir = crate::downloads::default_download_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let ts = crate::downloads::now_epoch_i64();
+    let filename = format!("Lumen-Screenshot-{ts}.png");
+    let path = dir.join(&filename);
+    let p = env.proxy.clone();
+    let pid = env.active_profile_id.clone();
+    let fname = filename.clone();
+    let dest = path.clone();
+    platform.capture_screenshot(
+        wv,
+        &path,
+        Box::new(move |res| {
+            let _ = p.send_event(AppEvent::ScreenshotSaved {
+                profile_id: pid,
+                filename: fname,
+                path: dest,
+                error: res.err(),
+            });
+        }),
+    );
 }
 
 fn shared_latest_sug_seq() -> &'static AtomicU64 {
@@ -7001,23 +8162,14 @@ fn tab_snapshot(
     group: Option<(TabGroupId, &str, bool)>,
     adblock: &AdblockService,
 ) -> TabSnapshot {
-    let (clean_url, is_new_tab) = tab.display_url();
-    let host = Url::parse(&clean_url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_string))
-        .unwrap_or_else(|| "New Tab".to_string());
-    let stripped = host.strip_prefix("www.").unwrap_or(&host);
-    let monogram = stripped
-        .chars()
-        .next()
-        .map(|c| c.to_ascii_uppercase().to_string())
-        .unwrap_or_else(|| "L".to_string());
+    let is_new_tab = tab.is_new_tab();
+    let host_label = &tab.host_label;
 
     TabSnapshot {
         id: tab.id,
         title: tab.title.clone(),
-        host_label: stripped.to_string(),
-        monogram,
+        host_label: host_label.clone(),
+        monogram: tab.monogram.clone(),
         favicon: tab.favicon.clone(),
         is_active,
         is_loading: tab.is_loading,
@@ -7026,7 +8178,7 @@ fn tab_snapshot(
         is_sleeping: tab.is_sleeping,
         is_new_tab,
         blocked_count: tab.blocked_count,
-        shield_active: is_new_tab || adblock.is_enabled_for_host(&host),
+        shield_active: is_new_tab || adblock.is_enabled_for_host(host_label),
         split_side,
         split_visible,
         group_id: group.map(|(id, _, _)| id),
@@ -7125,9 +8277,19 @@ fn manual_update_status_snapshot() -> serde_json::Value {
 
 fn resolve_accessibility(
     platform: &dyn PlatformBackend,
+    ui_state: &AppUiState,
     settings: &BrowserSettings,
 ) -> SystemAccessibility {
-    let mut acc = platform.system_accessibility();
+    let mut acc = if settings.reduce_motion.is_some() && settings.reduce_transparency.is_some() {
+        SystemAccessibility {
+            reduce_motion: false,
+            reduce_transparency: false,
+        }
+    } else {
+        ui_state
+            .cached_os_acc
+            .unwrap_or_else(|| platform.system_accessibility())
+    };
     if let Some(m) = settings.reduce_motion {
         acc.reduce_motion = m;
     }
@@ -7160,8 +8322,7 @@ body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:
 @media(prefers-color-scheme:dark){{body{{background:#1E1E1E;color:#F5F5F7}}.card{{background:#2C2C2E}}}}
 .card{{max-width:460px;width:100%;background:#FFF;border-radius:14px;padding:24px;box-shadow:0 4px 20px rgba(0,0,0,.1)}}
 h1{{margin:0 0 8px;font-size:18px}}p{{margin:0 0 10px;color:#8E8E93;font-size:13px;word-break:break-word}}.actions{{display:flex;gap:8px;margin-top:16px}}
-.btn{{display:inline-block;padding:8px 14px;border-radius:8px;background:#007AFF;color:#FFF;text-decoration:none;font-size:13px;font-weight:500}}
-.btn.alt{{background:rgba(128,128,128,.2);color:inherit}}</style></head>
+.btn{{display:inline-block;padding:8px 14px;border-radius:8px;background:#007AFF;color:#FFF;text-decoration:none;font-size:13px;font-weight:500}}</style></head>
 <body><div class="card"><h1>This page can't be reached</h1><p>{esc_url}</p><p>{esc_err}</p><div class="actions">{retry_btn}{http_fallback}</div></div></body></html>"#
     )
 }

@@ -13,7 +13,6 @@ use serde::Deserialize;
 use std::collections::HashSet;
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, Once, OnceLock};
 use tao::window::{Theme, Window};
 use wry::{WebView, WebViewExtMacOS};
@@ -200,6 +199,7 @@ const SHORTCUT_KEY_HANDLER_JS: &str = r#"(function(){
       var key = (e.key || '').toLowerCase();
       if (!e.shiftKey) {
         if (code === 'KeyL' || key === 'l') name = 'FocusAddressBar';
+        else if (code === 'KeyK' || key === 'k') name = 'OpenCommandPalette';
         else if (code === 'KeyR' || key === 'r') name = 'Reload';
         else if (code === 'KeyT' || key === 't') name = 'NewTab';
         else if (code === 'KeyW' || key === 'w') name = 'CloseTab';
@@ -220,6 +220,7 @@ const SHORTCUT_KEY_HANDLER_JS: &str = r#"(function(){
         }
       } else {
         if (code === 'KeyT' || key === 't') name = 'ReopenClosedTab';
+        else if (code === 'KeyS' || key === 's') name = 'CaptureScreenshot';
         else if (code === 'KeyN' || key === 'n') name = 'PrivateWindow';
         else if (code === 'KeyG' || key === 'g') name = 'ToggleProfileWheel';
         else if (code === 'KeyF' || key === 'f') name = 'ToggleFrameOverlay';
@@ -227,6 +228,11 @@ const SHORTCUT_KEY_HANDLER_JS: &str = r#"(function(){
         else if (code === 'BracketRight') name = 'NextTab';
         else if (code === 'BracketLeft') name = 'PrevTab';
       }
+    } else if (e.metaKey && e.altKey && !e.ctrlKey && !e.shiftKey) {
+      var acode = e.code || '';
+      var akey = (e.key || '').toLowerCase();
+      if (acode === 'KeyR' || akey === 'r') name = 'ToggleReaderMode';
+      else if (acode === 'KeyD' || akey === 'd') name = 'ToggleForceDark';
     }
     if (name) {
       e.preventDefault();
@@ -418,6 +424,10 @@ fn shortcut_from_name(name: &str) -> Option<BrowserShortcut> {
         "OpenHistory" => Some(BrowserShortcut::OpenHistory),
         "OpenDownloads" => Some(BrowserShortcut::OpenDownloads),
         "ToggleProfileWheel" => Some(BrowserShortcut::ToggleProfileWheel),
+        "OpenCommandPalette" => Some(BrowserShortcut::OpenCommandPalette),
+        "ToggleReaderMode" => Some(BrowserShortcut::ToggleReaderMode),
+        "CaptureScreenshot" => Some(BrowserShortcut::CaptureScreenshot),
+        "ToggleForceDark" => Some(BrowserShortcut::ToggleForceDark),
         "NextTab" => Some(BrowserShortcut::NextTab),
         "PrevTab" => Some(BrowserShortcut::PrevTab),
         "ToggleFrameOverlay" => Some(BrowserShortcut::ToggleFrameOverlay),
@@ -555,10 +565,6 @@ impl PlatformBackend for MacosBackend {
         on_done(Ok(Vec::new()));
     }
 
-    fn choose_from_menu(&self, _window: &Window, _items: &[String]) -> Option<usize> {
-        None
-    }
-
     fn watch_popup(&self, _webview: &WebView, _on_dismiss: Box<dyn Fn() + Send + Sync>) {}
 
     fn install_extension(
@@ -606,11 +612,10 @@ impl PlatformBackend for MacosBackend {
         webview: &WebView,
         adblock: Arc<AdblockService>,
         storage: Arc<StorageService>,
-        block_popups: Arc<AtomicBool>,
         on_blocked: Box<dyn Fn() + Send + Sync>,
         callbacks: PageLifecycleCallbacks,
     ) -> Result<(), String> {
-        let _ = (webview, adblock, storage, block_popups, on_blocked, callbacks);
+        let _ = (webview, adblock, storage, on_blocked, callbacks);
         Ok(())
     }
 }

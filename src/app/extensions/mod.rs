@@ -1,20 +1,24 @@
-//! Browser extension support for page WebViews.
+//! Browser extension engine for Chromium (MV2 / MV3) extensions.
 //!
-//! - [`events`]: app-loop handling of extension operations (list, install, toggle, remove).
-//! - [`api`]: the `lumen://localhost/api/extensions*` endpoints used by `extensions.html`.
-//! - `popup`: the toolbar extensions menu and popup window.
-//! - `registry`: per-profile record of installed extensions and their folders.
-//! - `store`: Edge Add-ons / Chrome Web Store ID parsing, CRX download and launch pages.
-//! - `crx`: unpacking CRX / ZIP archives into an unpacked extension folder.
-//!
-//! WebView2 extensions belong to a browser profile, so all state and every event
-//! carry the ID of the Lumen profile that asked.
+//! - [`manifest`]: Tolerant JSONC + UTF-8 BOM + `_locales` + icon + capability parser.
+//! - [`crx`]: Strict CRX2 / CRX3 / ZIP unpacking with wrapper folder unwrapping.
+//! - [`store`]: Edge Add-ons / Chrome Web Store downloader and local `.crx`/`.zip` importer.
+//! - [`registry`]: Per-profile extension records, pinned toolbar items, and versioned storage.
+//! - [`bridge`]: Bidirectional Chromium API bridge (`chrome.tabs`, `chrome.windows`, `chrome.action`,
+//!   `chrome.sidePanel`, `chrome.scripting`, `chrome.commands`, `browser.*`).
+//! - [`popup`]: Dynamic anchored extension popup & toolbar item builder.
+//! - [`sidepanel`]: Dockable right-hand Extension Side Panel host.
+//! - [`events`]: App-loop coordinator for install, toggle, reload, remove, pin, updates, and RPC.
+//! - [`api`]: `lumen://localhost/api/extensions*` backend endpoints.
 
 pub(super) mod api;
+pub(crate) mod bridge;
 mod crx;
 pub(super) mod events;
+pub(super) mod manifest;
 pub(super) mod popup;
 pub(super) mod registry;
+pub(super) mod sidepanel;
 mod store;
 
 use crate::platform::ExtensionInfo;
@@ -26,7 +30,6 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// How many finished operations the page can still ask about.
 const MAX_REMEMBERED_OPS: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -37,7 +40,6 @@ enum OpState {
     Error,
 }
 
-/// Progress of one install / toggle / remove request.
 #[derive(Debug, Clone, Serialize)]
 struct OpStatus {
     id: u64,
@@ -45,20 +47,15 @@ struct OpStatus {
     error: Option<String>,
 }
 
-/// Last known extension list and recent operations of one profile.
 #[derive(Default)]
-struct ProfileExtensions {
-    items: Vec<ExtensionInfo>,
-    /// Why the last list refresh failed. Operation failures are kept in `ops`.
-    list_error: Option<String>,
+pub(in crate::app) struct ProfileExtensions {
+    pub(in crate::app) items: Vec<ExtensionInfo>,
+    pub(in crate::app) list_error: Option<String>,
     ops: VecDeque<OpStatus>,
-    /// Target of each running operation, so that it is not started twice.
     in_flight: HashMap<String, u64>,
 }
 
 impl ProfileExtensions {
-    /// Records a new pending operation on `target` and returns its ID.
-    /// If one is already running for that target, returns its ID as the error.
     fn begin_op(&mut self, target: &str) -> Result<u64, u64> {
         static NEXT_OP_ID: AtomicU64 = AtomicU64::new(1);
         if let Some(&running) = self.in_flight.get(target) {
@@ -90,20 +87,18 @@ impl ProfileExtensions {
     }
 }
 
-/// Extension state of every profile, shown by `lumen://extensions`.
 #[derive(Default)]
 pub(super) struct ExtensionCacheState {
     profiles: HashMap<String, ProfileExtensions>,
 }
 
 impl ExtensionCacheState {
-    fn profile(&mut self, profile_id: &str) -> &mut ProfileExtensions {
+    pub(in crate::app) fn profile(&mut self, profile_id: &str) -> &mut ProfileExtensions {
         self.profiles.entry(profile_id.to_string()).or_default()
     }
 }
 
-/// The folder holding a profile's data.
-fn profile_dir(profiles: &Mutex<ProfileManager>, profile_id: &str) -> Option<PathBuf> {
+pub(super) fn profile_dir(profiles: &Mutex<ProfileManager>, profile_id: &str) -> Option<PathBuf> {
     let root = crate::app::app_data_root();
     profiles
         .lock()
@@ -112,65 +107,104 @@ fn profile_dir(profiles: &Mutex<ProfileManager>, profile_id: &str) -> Option<Pat
         .map(|profile| profile.storage_dir(&root))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BrowseKind {
+    Folder,
+    Package,
+}
+
 /// Extension operations routed through the app event loop.
 #[derive(Debug)]
-pub(super) enum ExtensionEvent {
-    /// Re-read a profile's extension list.
+pub(crate) enum ExtensionEvent {
     Sync { profile_id: String },
-    /// The toolbar Extensions button was pressed.
     MenuRequested { profile_id: String },
-    /// The extension list for the toolbar menu has been read.
     MenuReady {
         profile_id: String,
         result: Result<Vec<ExtensionInfo>, String>,
     },
-    /// The menu has closed, so the popup can take focus.
+    ActivateExtension { profile_id: String, id: String },
+    OpenSidePanel { profile_id: String, id: String },
+    CloseSidePanel,
+    OpenOptions { profile_id: String, id: String },
+    TogglePin { profile_id: String, id: String },
+    RunCommand {
+        profile_id: String,
+        ext_id: String,
+        command: String,
+    },
     ArmPopup,
-    /// The toolbar popup lost focus or asked to close.
     ClosePopup,
-    /// The "Install in Lumen" button was used on a store page.
+    StateDirty,
+    BrowseInstall {
+        profile_id: String,
+        kind: BrowseKind,
+    },
     StorePageInstall { profile_id: String, url: String },
-    /// Load a prepared extension folder.
     Install {
         op_id: u64,
         profile_id: String,
         prepared: Prepared,
     },
-    /// WebView2 loaded an extension; record it and drop what it replaces.
     Installed {
         op_id: u64,
         profile_id: String,
         record: Record,
     },
-    /// Enable or disable an installed extension.
     Toggle {
         op_id: u64,
         profile_id: String,
         id: String,
         enabled: bool,
     },
-    /// Remove an installed extension.
+    Reload {
+        op_id: u64,
+        profile_id: String,
+        id: String,
+    },
     Remove {
         op_id: u64,
         profile_id: String,
         id: String,
     },
-    /// WebView2 removed an extension; forget it and delete its files.
     Removed {
         op_id: u64,
         profile_id: String,
         id: String,
     },
-    /// Result of a [`ExtensionEvent::Sync`].
     Updated {
         profile_id: String,
         result: Result<Vec<ExtensionInfo>, String>,
     },
-    /// Final result of an install, toggle or remove.
     OpDone {
         op_id: u64,
         profile_id: String,
         result: Result<(), String>,
+    },
+    DocRpc {
+        rpc_id: u64,
+        ext_id: String,
+        method: String,
+        params: serde_json::Value,
+        target: bridge::DocReplyTarget,
+    },
+    DocRpcReply {
+        rpc_id: u64,
+        target: bridge::DocReplyTarget,
+        result: Result<serde_json::Value, String>,
+    },
+    BridgeRpc {
+        ext_id: String,
+        method: String,
+        params: serde_json::Value,
+        reply_tx: std::sync::mpsc::SyncSender<Result<serde_json::Value, String>>,
+    },
+    AuthRedirect {
+        win_id: i64,
+        url: String,
+    },
+    AuthFailed {
+        win_id: i64,
+        error: String,
     },
 }
 

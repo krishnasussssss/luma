@@ -1,12 +1,14 @@
-//! WebView2 browser-extension backend: list, install, enable/disable and remove
-//! extensions on a WebView2 profile, and receive install requests from store pages.
-//!
-//! Every entry point calls its `on_done` callback exactly once, including when the
-//! WebView2 call itself fails and its completion handler will never run.
+//! WebView2 browser-extension backend: list, install, enable/disable, remove,
+//! listen for Store & Document RPC messages, and show native folder/package pickers.
 
 use super::super::ExtensionInfo;
+use crate::app::AppEvent;
+use crate::app::extensions::ExtensionEvent;
+use crate::app::extensions::bridge::DocReplyTarget;
+use serde::Deserialize;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use tao::event_loop::EventLoopProxy;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2_13, ICoreWebView2BrowserExtension,
     ICoreWebView2BrowserExtensionList, ICoreWebView2Profile7,
@@ -17,20 +19,41 @@ use webview2_com::{
     ProfileGetBrowserExtensionsCompletedHandler, WebMessageReceivedEventHandler,
     WindowCloseRequestedEventHandler, take_pwstr,
 };
-use windows::Win32::Foundation::{HWND, POINT};
-use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MF_STRING, SetForegroundWindow,
-    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TrackPopupMenu,
+use windows::Win32::Foundation::{HWND, RPC_E_CHANGED_MODE};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoTaskMemFree, CoUninitialize,
 };
-use windows_core::{BOOL, HSTRING, Interface, PWSTR};
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::{
+    FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog,
+    IShellItem, SIGDN_FILESYSPATH,
+};
+use windows_core::{BOOL, HSTRING, Interface, PWSTR, w};
 use wry::{WebView, WebViewExtWindows};
 
 const API_UNAVAILABLE: &str = "WebView2 profile extensions API unavailable";
-
 const STORE_MESSAGE_PREFIX: &str = "lumen-install:";
+const DOC_RPC_PREFIX: &str = "lumen-ext-rpc:";
 
-/// Forwards install requests that the store helper script posts from a store page.
-/// Messages from any other origin are ignored.
+struct ComGuard(bool);
+
+impl ComGuard {
+    fn new() -> Self {
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        Self(hr.is_ok() && hr != RPC_E_CHANGED_MODE)
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// Forwards install requests posted by the store helper script from verified store pages.
 pub(super) fn listen_for_store_installs(
     core: &ICoreWebView2,
     on_install: Box<dyn Fn(String) + Send + Sync>,
@@ -46,7 +69,6 @@ pub(super) fn listen_for_store_installs(
             return Ok(());
         }
         let mut message = PWSTR::null();
-        // Fails for non-string messages, which are not ours.
         if unsafe { args.TryGetWebMessageAsString(&mut message) }.is_ok()
             && let Some(url) = take_pwstr(message).strip_prefix(STORE_MESSAGE_PREFIX)
             && is_matching_store_install_url(&source_url, url)
@@ -60,6 +82,63 @@ pub(super) fn listen_for_store_installs(
         .map_err(|e| format!("add_WebMessageReceived: {e}"))
 }
 
+/// Receives `lumen-ext-rpc:` messages strictly from `chrome-extension://` / `extension://` pages.
+pub(super) fn listen_for_doc_rpc(
+    core: &ICoreWebView2,
+    proxy: EventLoopProxy<AppEvent>,
+    target: DocReplyTarget,
+) {
+    let handler = WebMessageReceivedEventHandler::create(Box::new(move |_sender, args| {
+        let Some(args) = args else {
+            return Ok(());
+        };
+        let mut source = PWSTR::null();
+        if unsafe { args.Source(&mut source) }.is_err() {
+            return Ok(());
+        }
+        let source_url = take_pwstr(source);
+        let Ok(parsed_src) = url::Url::parse(&source_url) else {
+            return Ok(());
+        };
+        if !matches!(parsed_src.scheme(), "chrome-extension" | "extension") {
+            return Ok(());
+        }
+        let Some(ext_id) = parsed_src.host_str().map(str::to_ascii_lowercase) else {
+            return Ok(());
+        };
+
+        let mut message = PWSTR::null();
+        if unsafe { args.TryGetWebMessageAsString(&mut message) }.is_err() {
+            return Ok(());
+        }
+        let raw = take_pwstr(message);
+        let Some(json_str) = raw.strip_prefix(DOC_RPC_PREFIX) else {
+            return Ok(());
+        };
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct DocRpcMsg {
+            rpc_id: u64,
+            method: String,
+            #[serde(default)]
+            params: serde_json::Value,
+        }
+        if let Ok(msg) = serde_json::from_str::<DocRpcMsg>(json_str) {
+            let _ = proxy.send_event(AppEvent::Extension(ExtensionEvent::DocRpc {
+                rpc_id: msg.rpc_id,
+                ext_id,
+                method: msg.method,
+                params: msg.params,
+                target,
+            }));
+        }
+        Ok(())
+    }));
+    let mut token = 0i64;
+    let _ = unsafe { core.add_WebMessageReceived(&handler, &mut token) };
+}
+
 fn is_store_page(source: &str) -> bool {
     url::Url::parse(source).is_ok_and(|url| {
         url.scheme() == "https"
@@ -68,7 +147,11 @@ fn is_store_page(source: &str) -> bool {
             && url.password().is_none()
             && matches!(
                 url.host_str().map(str::to_ascii_lowercase).as_deref(),
-                Some("microsoftedge.microsoft.com" | "chromewebstore.google.com")
+                Some(
+                    "microsoftedge.microsoft.com"
+                        | "chromewebstore.google.com"
+                        | "chrome.google.com"
+                )
             )
     })
 }
@@ -85,7 +168,7 @@ fn store_detail_id(raw: &str) -> Option<(String, String)> {
     let host = parsed.host_str()?.to_ascii_lowercase();
     if !matches!(
         host.as_str(),
-        "microsoftedge.microsoft.com" | "chromewebstore.google.com"
+        "microsoftedge.microsoft.com" | "chromewebstore.google.com" | "chrome.google.com"
     ) {
         return None;
     }
@@ -106,30 +189,50 @@ fn is_matching_store_install_url(source: &str, target: &str) -> bool {
     }
 }
 
-/// Shows a popup menu at the mouse pointer. Returns `None` if it is dismissed.
-pub(super) fn choose_from_menu(hwnd: HWND, items: &[String]) -> Option<usize> {
+pub(super) fn pick_folder_dialog(hwnd: HWND) -> Option<String> {
+    let _com = ComGuard::new();
     unsafe {
-        let menu = CreatePopupMenu().ok()?;
-        for (index, item) in items.iter().enumerate() {
-            // A single `&` would mark a keyboard shortcut instead of being shown.
-            let text = HSTRING::from(item.replace('&', "&&"));
-            // IDs start at 1 because 0 means nothing was chosen.
-            let _ = AppendMenuW(menu, MF_STRING, index + 1, &text);
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let _ = dialog.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+        let _ = dialog.SetTitle(&HSTRING::from("Select Unpacked Extension Folder"));
+        if dialog.Show(Some(hwnd)).is_err() {
+            return None;
         }
-        let mut pointer = POINT::default();
-        let _ = GetCursorPos(&mut pointer);
-        let _ = SetForegroundWindow(hwnd);
-        let chosen = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTALIGN,
-            pointer.x,
-            pointer.y,
-            None,
-            hwnd,
-            None,
-        );
-        let _ = DestroyMenu(menu);
-        usize::try_from(chosen.0).ok()?.checked_sub(1)
+        let item: IShellItem = dialog.GetResult().ok()?;
+        let pwstr: PWSTR = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let out = pwstr.to_string().ok();
+        CoTaskMemFree(Some(pwstr.0.cast()));
+        out
+    }
+}
+
+pub(super) fn pick_package_dialog(hwnd: HWND) -> Option<String> {
+    let _com = ComGuard::new();
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let _ = dialog.SetOptions(FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM);
+        let _ = dialog.SetTitle(&HSTRING::from("Install Extension Package (.crx / .zip)"));
+        let filters = [
+            COMDLG_FILTERSPEC {
+                pszName: w!("Extension Packages (*.crx;*.zip)"),
+                pszSpec: w!("*.crx;*.zip"),
+            },
+            COMDLG_FILTERSPEC {
+                pszName: w!("All Files (*.*)"),
+                pszSpec: w!("*.*"),
+            },
+        ];
+        let _ = dialog.SetFileTypes(&filters);
+        if dialog.Show(Some(hwnd)).is_err() {
+            return None;
+        }
+        let item: IShellItem = dialog.GetResult().ok()?;
+        let pwstr: PWSTR = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let out = pwstr.to_string().ok();
+        CoTaskMemFree(Some(pwstr.0.cast()));
+        out
     }
 }
 
@@ -155,14 +258,12 @@ pub(super) fn watch_popup(webview: &WebView, on_dismiss: Box<dyn Fn() + Send + S
 }
 
 type Callback<T> = Box<dyn FnOnce(Result<T, String>) + Send>;
-/// A callback shared between a completion handler and its caller's error path.
 type Pending<T> = Arc<Mutex<Option<Callback<T>>>>;
 
 fn pending<T>(on_done: Callback<T>) -> Pending<T> {
     Arc::new(Mutex::new(Some(on_done)))
 }
 
-/// Runs the callback if it has not run yet.
 fn finish<T>(cb: &Pending<T>, res: Result<T, String>) {
     let taken = cb.lock().ok().and_then(|mut g| g.take());
     if let Some(f) = taken {
@@ -266,7 +367,6 @@ fn read_extension_info(ext: &ICoreWebView2BrowserExtension) -> Result<ExtensionI
     })
 }
 
-/// Reads every entry of a WebView2 extension list, skipping entries without an ID.
 fn read_extension_list(
     list: &ICoreWebView2BrowserExtensionList,
 ) -> Result<Vec<(ExtensionInfo, ICoreWebView2BrowserExtension)>, String> {
@@ -309,7 +409,7 @@ fn mutate_extension_by_id(
                 (Ok(()), Some(list)) => read_extension_list(&list).and_then(|entries| {
                     entries
                         .into_iter()
-                        .find(|(info, _)| info.id == target)
+                        .find(|(info, _)| info.id.eq_ignore_ascii_case(&target))
                         .map(|(_, ext)| ext)
                         .ok_or_else(|| "Extension not found".to_string())
                 }),
@@ -359,6 +459,7 @@ mod tests {
         assert!(is_store_page(
             "https://chromewebstore.google.com/detail/x/y"
         ));
+        assert!(is_store_page("https://chrome.google.com/webstore/detail/x/y"));
         assert!(is_store_page("https://microsoftedge.microsoft.com/addons"));
         assert!(!is_store_page("http://chromewebstore.google.com/"));
         assert!(!is_store_page(

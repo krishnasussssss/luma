@@ -47,7 +47,7 @@
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
       padding: 36px 24px 64px;
     }
-    .page { max-width: 720px; margin: 0 auto; }
+    .page { max-width: 820px; margin: 0 auto; }
     .head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 24px; flex-wrap: wrap; }
     h1 { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; margin: 0 0 6px; }
     .subtitle { font-size: 13px; color: var(--muted); }
@@ -60,14 +60,18 @@
       backdrop-filter: blur(20px);
     }
     .card-title {
-      font-size: 12px;
-      font-weight: 600;
+      font-size: 11.5px;
+      font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.06em;
       color: var(--muted);
-      margin-bottom: 12px;
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
     }
-    .install-row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .install-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
     input[type="text"] {
       flex: 1;
       min-width: 240px;
@@ -83,13 +87,13 @@
     }
     input[type="text"]:focus { border-color: var(--accent); }
     .btn {
-      height: 36px;
-      padding: 0 14px;
+      height: 34px;
+      padding: 0 13px;
       border-radius: 9px;
       border: 1px solid var(--border);
       background: rgba(128, 128, 128, 0.14);
       color: var(--text);
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 600;
       font-family: inherit;
       cursor: pointer;
@@ -98,24 +102,74 @@
       text-decoration: none;
       gap: 6px;
     }
-    .btn:hover { background: rgba(128, 128, 128, 0.24); }
+    .btn:hover:not(:disabled) { background: rgba(128, 128, 128, 0.24); }
     .btn:disabled { opacity: 0.5; cursor: default; }
     .btn.primary { background: var(--accent); border-color: transparent; color: #FFFFFF; }
+    .btn.pinned { border-color: var(--accent); color: var(--accent); background: rgba(10, 132, 255, 0.12); }
     .btn.danger { color: var(--danger); border-color: rgba(220, 38, 38, 0.35); background: rgba(220, 38, 38, 0.10); }
+    .dropzone {
+      margin-top: 14px;
+      padding: 14px;
+      border: 1.5px dashed var(--border);
+      border-radius: 11px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 12.5px;
+      transition: border-color 140ms ease, background-color 140ms ease;
+    }
+    .dropzone.drag {
+      border-color: var(--accent);
+      background: rgba(10, 132, 255, 0.08);
+      color: var(--text);
+    }
     .ext-row {
       display: flex;
-      align-items: center;
+      align-items: flex-start;
       justify-content: space-between;
-      gap: 12px;
-      padding: 12px 0;
+      gap: 14px;
+      padding: 14px 0;
       border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
     }
     .ext-row:last-child { border-bottom: none; padding-bottom: 0; }
     .ext-row:first-child { padding-top: 0; }
-    .ext-name { font-size: 14px; font-weight: 600; }
-    .ext-id { font-size: 11.5px; color: var(--muted); font-family: ui-monospace, Consolas, monospace; margin-top: 2px; }
-    .ext-actions { display: flex; align-items: center; gap: 10px; }
-    .empty { font-size: 13px; color: var(--muted); padding: 12px 0; text-align: center; }
+    .ext-left { display: flex; gap: 12px; align-items: flex-start; flex: 1 1 320px; min-width: 0; }
+    .ext-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      object-fit: contain;
+      background: rgba(128, 128, 128, 0.12);
+      flex-shrink: 0;
+    }
+    .ext-fallback {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 16px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .ext-info { min-width: 0; flex: 1 1 auto; }
+    .ext-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .ext-name { font-size: 14.5px; font-weight: 650; }
+    .chip {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(128, 128, 128, 0.15);
+      color: var(--muted);
+    }
+    .ext-desc { font-size: 12.5px; color: var(--muted); margin-top: 4px; line-height: 1.4; }
+    .ext-id { font-size: 11px; color: var(--muted); font-family: ui-monospace, Consolas, monospace; margin-top: 4px; opacity: 0.8; }
+    .ext-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .empty { font-size: 13px; color: var(--muted); padding: 14px 0; text-align: center; }
     .status { font-size: 12px; color: var(--muted); margin-top: 10px; min-height: 16px; }
     .status.err { color: var(--danger); }
   </style>
@@ -125,30 +179,39 @@
     <div class="head">
       <div>
         <h1>Extensions</h1>
-        <div class="subtitle">Compatible with Edge Add-ons, Chrome Web Store &amp; unpacked Chromium (MV2/MV3) extensions</div>
+        <div class="subtitle">Chromium MV2 &amp; MV3 extension engine · Chrome Web Store, Edge Add-ons, .crx/.zip &amp; unpacked</div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <a class="btn" href="https://microsoftedge.microsoft.com/addons" target="_blank" rel="noopener">Edge Add-ons</a>
         <a class="btn" href="https://chromewebstore.google.com" target="_blank" rel="noopener">Chrome Web Store</a>
+        <a class="btn" href="https://microsoftedge.microsoft.com/addons" target="_blank" rel="noopener">Edge Add-ons</a>
+        <button type="button" class="btn" id="btn-update-all">Update All</button>
       </div>
     </div>
 
     <div class="card">
       <div class="card-title">Install from Store URL or Extension ID</div>
       <form class="install-row" id="edge-form">
-        <input type="text" id="edge-input" placeholder="Edge Add-ons / Chrome Web Store URL or 32-char Extension ID" required spellcheck="false" />
+        <input type="text" id="edge-input" placeholder="Chrome Web Store / Edge Add-ons URL or 32-char Extension ID" required spellcheck="false" />
         <button type="submit" class="btn primary">Install from Store</button>
       </form>
-      <div class="card-title" style="margin-top:16px">Load Unpacked Extension</div>
+
+      <div class="card-title" style="margin-top:16px">Load Local Extension (Unpacked Folder or .crx / .zip)</div>
       <form class="install-row" id="ext-form">
-        <input type="text" id="ext-path" placeholder="Extension folder path (containing manifest.json), e.g. C:\Extensions\uBlock" required spellcheck="false" />
-        <button type="submit" class="btn">Load Folder</button>
+        <input type="text" id="ext-path" placeholder="Path to extension folder or .crx / .zip package…" required spellcheck="false" />
+        <button type="submit" class="btn">Load Path</button>
+        <button type="button" class="btn" id="btn-browse-folder">Browse Folder…</button>
+        <button type="button" class="btn" id="btn-browse-pkg">Select .crx / .zip…</button>
       </form>
+
+      <div class="dropzone" id="dropzone">Drag and drop a <strong>.crx</strong> or <strong>.zip</strong> extension package anywhere here to install</div>
       <div class="status" id="ext-status" aria-live="polite"></div>
     </div>
 
     <div class="card">
-      <div class="card-title">Installed Extensions</div>
+      <div class="card-title">
+        <span>Installed Extensions</span>
+        <span id="ext-count" style="font-weight:500"></span>
+      </div>
       <div id="ext-list"><div class="empty">Loading extensions…</div></div>
     </div>
   </div>
@@ -159,8 +222,10 @@
       const pathInput = document.getElementById("ext-path");
       const statusEl = document.getElementById("ext-status");
       const listEl = document.getElementById("ext-list");
+      const countEl = document.getElementById("ext-count");
+      const dropzone = document.getElementById("dropzone");
 
-      const pending = new Map(); // opId -> { label, key, onSuccess }
+      const pending = new Map();
       let showingListError = false;
       let pollTimer = 0;
 
@@ -189,8 +254,28 @@
         return button;
       }
 
+      async function postAction(url, body, okMsg) {
+        try {
+          const res = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body)
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            showStatus(err.error || "Action failed", true);
+            return;
+          }
+          if (okMsg) showStatus(okMsg, false);
+          loadExtensions(false);
+        } catch (_) {
+          showStatus("Request failed", true);
+        }
+      }
+
       function renderList(items) {
         listEl.replaceChildren();
+        countEl.textContent = Array.isArray(items) && items.length ? `${items.length} installed` : "";
         if (!Array.isArray(items) || items.length === 0) {
           const empty = document.createElement("div");
           empty.className = "empty";
@@ -203,24 +288,80 @@
           row.className = "ext-row";
 
           const left = document.createElement("div");
-          const name = document.createElement("div");
+          left.className = "ext-left";
+
+          if (ext.icon) {
+            const img = document.createElement("img");
+            img.className = "ext-icon";
+            img.src = ext.icon;
+            img.alt = "";
+            left.appendChild(img);
+          } else {
+            const fb = document.createElement("span");
+            fb.className = "ext-fallback";
+            fb.textContent = (ext.name || "E").trim().charAt(0).toUpperCase();
+            left.appendChild(fb);
+          }
+
+          const info = document.createElement("div");
+          info.className = "ext-info";
+
+          const head = document.createElement("div");
+          head.className = "ext-head";
+          const name = document.createElement("span");
           name.className = "ext-name";
           name.textContent = (ext.name || ext.id) + (ext.enabled ? "" : " (disabled)");
+          head.appendChild(name);
+          if (ext.version) {
+            const ver = document.createElement("span");
+            ver.className = "chip";
+            ver.textContent = "v" + ext.version;
+            head.appendChild(ver);
+          }
+          const mv = document.createElement("span");
+          mv.className = "chip";
+          mv.textContent = "MV" + (ext.manifestVersion || 3);
+          head.appendChild(mv);
+          if (ext.source) {
+            const src = document.createElement("span");
+            src.className = "chip";
+            src.textContent = ext.source;
+            head.appendChild(src);
+          }
+          info.appendChild(head);
+
+          if (ext.description) {
+            const desc = document.createElement("div");
+            desc.className = "ext-desc";
+            desc.textContent = ext.description;
+            info.appendChild(desc);
+          }
           const id = document.createElement("div");
           id.className = "ext-id";
           id.textContent = ext.id;
-          left.appendChild(name);
-          left.appendChild(id);
+          info.appendChild(id);
+          left.appendChild(info);
 
           const actions = document.createElement("div");
           actions.className = "ext-actions";
           const busy = isBusy(ext.id);
 
-          if (ext.launchUrl && ext.enabled && /^chrome-extension:\/\/[a-p]{32}\//i.test(ext.launchUrl)) {
-            actions.appendChild(actionButton("Open", "btn", busy, () => {
-              window.open(ext.launchUrl, "_blank", "noopener");
+          if (ext.enabled && (ext.hasPopup || ext.launchUrl)) {
+            actions.appendChild(actionButton(ext.hasPopup ? "Popup" : "Open", "btn", busy, () => {
+              postAction("/api/extensions/open", { id: ext.id });
             }));
           }
+          if (ext.enabled && ext.hasSidePanel) {
+            actions.appendChild(actionButton("Side Panel", "btn", busy, () => {
+              postAction("/api/extensions/open-side-panel", { id: ext.id });
+            }));
+          }
+          actions.appendChild(actionButton(ext.pinned ? "Pinned" : "Pin", ext.pinned ? "btn pinned" : "btn", busy, () => {
+            postAction("/api/extensions/pin", { id: ext.id });
+          }));
+          actions.appendChild(actionButton("Reload", "btn", busy, () => {
+            startOp("/api/extensions/reload", { id: ext.id }, "Reloading extension", ext.id);
+          }));
           actions.appendChild(actionButton(ext.enabled ? "Disable" : "Enable", "btn", busy, () => {
             startOp("/api/extensions/toggle", { id: ext.id, enabled: !ext.enabled },
               ext.enabled ? "Disabling extension" : "Enabling extension", ext.id);
@@ -236,7 +377,6 @@
         });
       }
 
-      // Installs started from a store page are followed here too.
       function adoptRunningOps(ops) {
         ops.filter((op) => op.state === "pending" && !pending.has(op.id)).forEach((op) => {
           pending.set(op.id, { label: "Installing extension", key: "op:" + op.id });
@@ -258,13 +398,12 @@
         }
       }
 
-      // Refreshes are normally pushed by the app; polling covers a missed one.
       function schedulePoll() {
         if (pollTimer || pending.size === 0) return;
         pollTimer = setTimeout(() => {
           pollTimer = 0;
           loadExtensions(false);
-        }, 1000);
+        }, 900);
       }
 
       async function loadExtensions(sync) {
@@ -296,7 +435,6 @@
         }
       }
 
-      // Sends a change request and remembers its ID until the app reports the result.
       async function startOp(url, body, label, key, onSuccess) {
         if (isBusy(key)) return;
         showStatus(label + "…", false);
@@ -329,22 +467,63 @@
         const folderPath = pathInput.value.trim();
         if (!folderPath) return;
         startOp("/api/extensions/install", { path: folderPath }, "Loading extension",
-          "folder:" + folderPath, clearIfUnchanged(pathInput, folderPath));
+          "local:" + folderPath, clearIfUnchanged(pathInput, folderPath));
       });
-
-      function installFromEdge(idOrUrl, onSuccess) {
-        startOp("/api/extensions/install-edge", { target: idOrUrl }, "Installing extension",
-          "store:" + idOrUrl, onSuccess);
-      }
 
       document.getElementById("edge-form").addEventListener("submit", (e) => {
         e.preventDefault();
         const input = document.getElementById("edge-input");
         const val = input.value.trim();
-        if (val) installFromEdge(val, clearIfUnchanged(input, val));
+        if (val) startOp("/api/extensions/install-edge", { target: val }, "Installing extension", "store:" + val, clearIfUnchanged(input, val));
       });
 
-      window.__lumenRefreshExtensions = () => loadExtensions(false);
+      document.getElementById("btn-browse-folder").addEventListener("click", () => {
+        showStatus("Waiting for folder selection…", false);
+        postAction("/api/extensions/browse-folder", {});
+        setTimeout(() => loadExtensions(false), 1200);
+      });
+
+      document.getElementById("btn-browse-pkg").addEventListener("click", () => {
+        showStatus("Waiting for package (.crx / .zip) selection…", false);
+        postAction("/api/extensions/browse-package", {});
+        setTimeout(() => loadExtensions(false), 1200);
+      });
+
+      document.getElementById("btn-update-all").addEventListener("click", () => {
+        startOp("/api/extensions/update-all", {}, "Checking Store extension updates", "update-all");
+      });
+
+      async function handleDroppedFile(file) {
+        if (!file || !/\.(crx|zip)$/i.test(file.name || "")) {
+          showStatus("Drop a .crx or .zip extension package", true);
+          return;
+        }
+        showStatus("Reading " + file.name + "…", false);
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        }
+        const b64 = btoa(bin);
+        startOp("/api/extensions/install-package", { filename: file.name, data: b64 }, "Installing " + file.name, "upload:" + file.name);
+      }
+
+      dropzone.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        dropzone.classList.add("drag");
+      });
+      dropzone.addEventListener("dragleave", () => dropzone.classList.remove("drag"));
+      dropzone.addEventListener("drop", (e) => {
+        e.preventDefault();
+        dropzone.classList.remove("drag");
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+          handleDroppedFile(e.dataTransfer.files[0]);
+        }
+      });
+
+      window.__refreshExtensions = () => loadExtensions(false);
+      window.__lumenRefreshExtensions = window.__refreshExtensions;
       loadExtensions(true);
     })();
   </script>

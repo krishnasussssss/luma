@@ -587,7 +587,7 @@
         </div>
         <div class="brand-mark" data-drag="true">
           <img src="/icon.png" alt="" />
-          <span>Lumen Setup · v0.3.2</span>
+          <span>Lumen Setup</span>
         </div>
       </div>
       <div class="status-pill" id="installed-pill">
@@ -745,7 +745,6 @@
 
       let selectedEngine = "duck_duck_go";
       let setDefaultBrowser = true;
-      let installedExe = "";
       let isBusy = false;
       const btnClose = document.getElementById("btn-close");
 
@@ -847,7 +846,7 @@
 
       document.getElementById("btn-finish-close").addEventListener("click", () => send({ type: "close" }));
       document.getElementById("btn-launch").addEventListener("click", () => {
-        send({ type: "launch", exe_path: installedExe });
+        send({ type: "launch" });
       });
 
       window.__setupApplyState = function (st) {
@@ -887,7 +886,6 @@
           progSub.textContent = "Application files and shortcuts were cleanly removed.";
           document.getElementById("btn-launch").style.display = "none";
         } else {
-          installedExe = res.exePath || "";
           progTitle.textContent = "Lumen is Ready";
           progSub.textContent = res.openedDefaultApps
             ? `Installed to ${res.exePath}. Confirm Lumen in Windows Default Apps to finish.`

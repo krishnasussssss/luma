@@ -1,76 +1,16 @@
+use crate::crypto::base64_decode;
+pub use crate::crypto::base64_encode as encode_base64;
 use adblock::resources::{MimeType, PermissionMask, Resource, ResourceType};
-
-/// Encodes arbitrary bytes into standard base64 without adding external crate dependencies.
-pub fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-
-        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(triple & 0x3F) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
-}
+use std::sync::OnceLock;
 
 /// Parses a `data:<mime>;base64,<payload>` URL produced by adblock-rust redirect rules.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn parse_base64_data_url(data_url: &str) -> Option<(&str, Vec<u8>)> {
     let rest = data_url.strip_prefix("data:")?;
     let (meta, b64) = rest.split_once(";base64,")?;
-    let bytes = decode_base64(b64)?;
+    let bytes = base64_decode(b64).ok()?;
     let mime = if meta.is_empty() { "text/plain" } else { meta };
     Some((mime, bytes))
-}
-
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn decode_base64(input: &str) -> Option<Vec<u8>> {
-    fn val(b: u8) -> Option<u32> {
-        match b {
-            b'A'..=b'Z' => Some((b - b'A') as u32),
-            b'a'..=b'z' => Some((b - b'a' + 26) as u32),
-            b'0'..=b'9' => Some((b - b'0' + 52) as u32),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
-    let bytes: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
-    if !bytes.len().is_multiple_of(4) {
-        return None;
-    }
-    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for chunk in bytes.as_chunks::<4>().0 {
-        let a = val(chunk[0])?;
-        let b = val(chunk[1])?;
-        let c = if chunk[2] == b'=' { 0 } else { val(chunk[2])? };
-        let d = if chunk[3] == b'=' { 0 } else { val(chunk[3])? };
-        let triple = (a << 18) | (b << 12) | (c << 6) | d;
-        out.push(((triple >> 16) & 0xFF) as u8);
-        if chunk[2] != b'=' {
-            out.push(((triple >> 8) & 0xFF) as u8);
-        }
-        if chunk[3] != b'=' {
-            out.push((triple & 0xFF) as u8);
-        }
-    }
-    Some(out)
 }
 
 fn fn_scriptlet(name: &str, aliases: &[&str], js: &str) -> Resource {
@@ -98,21 +38,26 @@ fn redirect_bytes(name: &str, aliases: &[&str], mime: MimeType, bytes: &[u8]) ->
 /// Clean-room, permissive set of known uBlock-compatible scriptlets and redirect resources.
 /// No privileged `trusted-*` scriptlets are exposed.
 pub fn known_resources() -> Vec<Resource> {
-    // 1x1 transparent GIF (35 bytes) and 2x2 transparent PNG (68 bytes).
-    const TRANSPARENT_GIF_1X1: &[u8] = &[
-        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0xFF, 0xFF,
-        0xFF, 0x00, 0x00, 0x00, 0x21, 0xF9, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00,
-        0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3B,
-    ];
-    const TRANSPARENT_PNG_2X2: &[u8] = &[
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
-        0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x06, 0x00, 0x00, 0x00, 0x72,
-        0xB6, 0x0D, 0x24, 0x00, 0x00, 0x00, 0x0E, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x62, 0x60,
-        0x18, 0x05, 0xA3, 0x60, 0x14, 0x00, 0x00, 0x24, 0x00, 0x01, 0x1D, 0xB8, 0xD2, 0x8C, 0x00,
-        0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
-    ];
+    static RESOURCES: OnceLock<Vec<Resource>> = OnceLock::new();
+    RESOURCES
+        .get_or_init(|| {
+            // 1x1 transparent GIF (35 bytes) and 2x2 transparent PNG (68 bytes).
+            const TRANSPARENT_GIF_1X1: &[u8] = &[
+                0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0xFF,
+                0xFF, 0xFF, 0x00, 0x00, 0x00, 0x21, 0xF9, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x2C,
+                0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00,
+                0x3B,
+            ];
+            const TRANSPARENT_PNG_2X2: &[u8] = &[
+                0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+                0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x06, 0x00, 0x00,
+                0x00, 0x72, 0xB6, 0x0D, 0x24, 0x00, 0x00, 0x00, 0x0E, 0x49, 0x44, 0x41, 0x54, 0x78,
+                0x9C, 0x62, 0x60, 0x18, 0x05, 0xA3, 0x60, 0x14, 0x00, 0x00, 0x24, 0x00, 0x01, 0x1D,
+                0xB8, 0xD2, 0x8C, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60,
+                0x82,
+            ];
 
-    vec![
+            vec![
         // Redirect stubs
         redirect_bytes("noop.js", &["noopjs"], MimeType::ApplicationJavascript, b"(function(){})();"),
         redirect_bytes("noop.txt", &["nooptext"], MimeType::TextPlain, b""),
@@ -494,5 +439,7 @@ pub fn known_resources() -> Vec<Resource> {
   };
 }"#,
         ),
-    ]
+            ]
+        })
+        .clone()
 }

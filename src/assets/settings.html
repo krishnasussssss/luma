@@ -96,20 +96,29 @@
       html:not([data-private="true"]):not([data-theme="light"])[data-palette="sakura"] { --accent: #F472B6; --bg: linear-gradient(135deg, #2B1219 0%, #221330 100%); }
       html:not([data-private="true"]):not([data-theme="light"])[data-palette="cyber"] { --accent: #22D3EE; --bg: linear-gradient(135deg, #08242C 0%, #171A38 100%); }
     }
+    html[data-hyper-glass="true"]:not(.reduce-transparency) body {
+      background: radial-gradient(circle at 15% 12%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 46%),
+                  radial-gradient(circle at 86% 24%, rgba(168, 85, 247, 0.14), transparent 44%),
+                  var(--bg);
+      background-attachment: fixed;
+    }
     html[data-hyper-glass="true"]:not(.reduce-transparency) .card {
-      background: rgba(255, 255, 255, 0.56);
-      backdrop-filter: blur(var(--glass-blur, 12px)) saturate(185%);
-      -webkit-backdrop-filter: blur(var(--glass-blur, 12px)) saturate(185%);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 10px 30px rgba(0, 0, 0, 0.12);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.68) 0%, rgba(255, 255, 255, 0.46) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.58);
+      backdrop-filter: blur(var(--glass-blur, 12px)) saturate(185%) contrast(1.02);
+      -webkit-backdrop-filter: blur(var(--glass-blur, 12px)) saturate(185%) contrast(1.02);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.80), 0 12px 32px rgba(0, 0, 0, 0.10);
     }
     html[data-hyper-glass="true"][data-theme="dark"]:not(.reduce-transparency) .card {
-      background: rgba(38, 38, 46, 0.52);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 12px 34px rgba(0, 0, 0, 0.42);
+      background: linear-gradient(180deg, rgba(46, 48, 58, 0.64) 0%, rgba(30, 32, 40, 0.50) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.13);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 14px 36px rgba(0, 0, 0, 0.42);
     }
     @media (prefers-color-scheme: dark) {
       html[data-hyper-glass="true"]:not([data-theme="light"]):not(.reduce-transparency) .card {
-        background: rgba(38, 38, 46, 0.52);
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 12px 34px rgba(0, 0, 0, 0.42);
+        background: linear-gradient(180deg, rgba(46, 48, 58, 0.64) 0%, rgba(30, 32, 40, 0.50) 100%);
+        border: 1px solid rgba(255, 255, 255, 0.13);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 14px 36px rgba(0, 0, 0, 0.42);
       }
     }
     .card { border-radius: var(--radius, 12px); }
@@ -530,16 +539,41 @@
       color: var(--muted);
       margin-bottom: 4px;
     }
-    .import-select {
-      width: 100%;
-      height: 34px;
-      padding: 0 10px;
-      border-radius: 8px;
-      border: 1px solid var(--sep);
+    .shortcuts-row { align-items: stretch; }
+    .shortcuts-block { width: 100%; display: flex; flex-direction: column; gap: 8px; }
+    .shortcuts-head { font-size: 13.5px; font-weight: 500; }
+    .shortcuts-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 2px;
+    }
+    @media (max-width: 520px) {
+      .shortcuts-grid { grid-template-columns: 1fr; }
+    }
+    .shortcut-chip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 10px;
+      border-radius: 9px;
       background: var(--subtle);
+      border: 1px solid var(--sep);
+      font-size: 12px;
       color: var(--text);
-      font-family: inherit;
-      font-size: 13px;
+    }
+    .shortcut-chip kbd {
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--surface);
+      border: 1px solid var(--sep);
+      box-shadow: 0 1px 0 var(--sep);
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--accent);
+      white-space: nowrap;
     }
     .import-opt {
       display: flex;
@@ -924,6 +958,18 @@
           <option value="false">Off</option>
         </select>
       </div>
+      <div class="row shortcuts-row">
+        <div class="shortcuts-block">
+          <div class="shortcuts-head">Shortcuts</div>
+          <div class="row-desc">Power shortcuts available across tabs and pages</div>
+          <div class="shortcuts-grid">
+            <div class="shortcut-chip"><span>Command Palette</span><kbd data-mac="⌘K">Ctrl+K</kbd></div>
+            <div class="shortcut-chip"><span>Reader Mode</span><kbd data-mac="⌘⌥R">Ctrl+Alt+R</kbd></div>
+            <div class="shortcut-chip"><span>Page Screenshot</span><kbd data-mac="⌘⇧S">Ctrl+Shift+S</kbd></div>
+            <div class="shortcut-chip"><span>Force Dark Page</span><kbd data-mac="⌘⌥D">Ctrl+Alt+D</kbd></div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <div class="card">
@@ -1042,7 +1088,7 @@
       <div class="import-body">
         <div>
           <div class="import-label">Source Browser Profile</div>
-          <select class="import-select" id="import-source"></select>
+          <select id="import-source"></select>
         </div>
         <label class="import-opt">
           <span>Browsing History</span>
@@ -1094,6 +1140,11 @@
 
   <script>
     (function () {
+      if (/Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent)) {
+        document.querySelectorAll(".shortcut-chip kbd[data-mac]").forEach((el) => {
+          el.textContent = el.dataset.mac;
+        });
+      }
       let settings = null;
       let toastTimer = null;
       let saveInFlight = false;
@@ -1495,7 +1546,7 @@
         const seq = ++hLoadSeq;
         const q = encodeURIComponent(hQuery.value.trim());
         try {
-          const res = await fetch("/api/history?q=" + q);
+          const res = await fetch("/api/history?limit=50&q=" + q);
           if (!res.ok) throw new Error();
           const rows = await res.json();
           if (seq !== hLoadSeq) return;

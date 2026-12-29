@@ -78,6 +78,7 @@
       width: 100%;
       max-width: 580px;
       padding: 24px;
+      text-align: center;
     }
 
     .mark {
@@ -231,9 +232,6 @@
       color: var(--muted);
     }
 
-    .container {
-      text-align: center;
-    }
     .hint {
       margin-top: 18px;
       font-size: 12px;
@@ -413,27 +411,39 @@
         return searchTemplate + encodeURIComponent(trimmed);
       }
 
+      function applyNewtabAppearance(cfg) {
+        if (!cfg || document.documentElement.getAttribute("data-private") === "true") return;
+        const wp = cfg.newtabWallpaper === "palette" ? (cfg.themePalette || "default") : (cfg.newtabWallpaper || "default");
+        if (wp && wp !== "default") {
+          document.documentElement.setAttribute("data-wallpaper", wp);
+        }
+        if (typeof cfg.customAccent === "string" && /^#[0-9a-f]{6}$/i.test(cfg.customAccent)) {
+          document.documentElement.style.setProperty("--accent", cfg.customAccent);
+        }
+      }
+
+      function loadSettingsFallback() {
+        fetch("/api/settings")
+          .then((r) => (r.ok ? r.json() : null))
+          .then(applyNewtabAppearance)
+          .catch(() => {});
+      }
+
       const dataPromise = fetch("/api/newtab-data")
-        .then((r) => r.json())
+        .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
           if (data && data.searchTemplate) searchTemplate = data.searchTemplate;
           dataLoaded = true;
-        })
-        .catch(() => { dataLoaded = true; });
-
-      fetch("/api/settings")
-        .then((r) => (r.ok ? r.json() : null))
-        .then((s) => {
-          if (!s || document.documentElement.getAttribute("data-private") === "true") return;
-          const wp = s.newtabWallpaper === "palette" ? (s.themePalette || "default") : (s.newtabWallpaper || "default");
-          if (wp && wp !== "default") {
-            document.documentElement.setAttribute("data-wallpaper", wp);
-          }
-          if (typeof s.customAccent === "string" && /^#[0-9a-f]{6}$/i.test(s.customAccent)) {
-            document.documentElement.style.setProperty("--accent", s.customAccent);
+          if (data && ("newtabWallpaper" in data || "themePalette" in data || "customAccent" in data)) {
+            applyNewtabAppearance(data);
+          } else {
+            loadSettingsFallback();
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          dataLoaded = true;
+          loadSettingsFallback();
+        });
 
       form.addEventListener("submit", async (e) => {
         e.preventDefault();

@@ -36,6 +36,10 @@ pub enum UiCommand {
     OpenBookmarkUrl { url: String },
     DeleteBookmark { id: i64 },
     TogglePictureInPicture,
+    OpenCommandPalette,
+    ToggleReaderMode,
+    CaptureScreenshot,
+    ToggleForceDark,
     SearchImage {
         data_url: String,
         #[serde(default)]
@@ -59,6 +63,12 @@ pub enum UiCommand {
     OpenHistory,
     OpenExtensions,
     OpenExtensionsMenu,
+    ActivateExtension { id: String },
+    OpenExtensionSidePanel { id: String },
+    CloseExtensionSidePanel,
+    OpenExtensionOptions { id: String },
+    ToggleExtensionPin { id: String },
+    RunExtensionCommand { ext_id: String, command: String },
     OpenTabShield { id: TabId },
     OpenProfileWheel,
     SwitchProfile { id: String },
@@ -204,6 +214,26 @@ pub struct GroupEditorPayload {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ExtensionToolbarItem {
+    pub id: String,
+    pub name: String,
+    pub title: String,
+    pub icon: Option<String>,
+    pub badge_text: String,
+    pub badge_bg_color: Option<String>,
+    pub badge_text_color: Option<String>,
+    pub enabled: bool,
+    pub pinned: bool,
+    pub has_popup: bool,
+    pub has_side_panel: bool,
+    pub has_options: bool,
+    pub has_action: bool,
+    pub open_side_panel_on_click: bool,
+    pub side_panel_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WindowSnapMenuPayload {
     pub x: f64,
     pub y: f64,
@@ -244,6 +274,11 @@ pub struct ToolbarState {
     pub split_side: Option<&'static str>,
     pub tab_layout: &'static str,
     pub window_controls_position: &'static str,
+    pub frame_hud_visible: bool,
+    pub pinned_extensions: Vec<ExtensionToolbarItem>,
+    pub extension_count: usize,
+    pub side_panel_title: Option<String>,
+    pub side_panel_ext_id: Option<String>,
     pub tabs: Vec<TabSnapshot>,
     pub groups: Vec<TabGroupSnapshot>,
 }
@@ -260,11 +295,11 @@ pub struct SidebarState {
     pub theme_palette: String,
     pub custom_accent: Option<String>,
     pub ui_density: &'static str,
-    pub corner_radius: u8,
     pub glass_blur_px: u8,
     pub hyper_glass: bool,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
+    pub frame_hud_visible: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -315,7 +350,7 @@ pub struct ShieldPanelPayload {
     pub custom_rules: String,
     pub total_blocked: u64,
     pub est_saved_kb: u64,
-    pub est_saved_ms: u64,
+    pub force_dark: bool,
     pub lists: Vec<ShieldListInfo>,
     pub youtube_logs: Vec<String>,
 }
@@ -367,6 +402,17 @@ pub struct BookmarksOverlayPayload {
     pub items: Vec<BookmarkOverlayItem>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandPalettePayload {
+    pub tabs: Vec<TabSnapshot>,
+    pub profiles: Vec<ProfileCardPayload>,
+    pub bookmarks: Vec<BookmarkOverlayItem>,
+    pub extensions: Vec<ExtensionToolbarItem>,
+    pub force_dark: bool,
+    pub hyper_glass: bool,
+}
+
 /// Overlay state pushed to the transparent overlay WebView.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -379,6 +425,8 @@ pub struct OverlayState {
     pub group_editor: Option<GroupEditorPayload>,
     pub snap_menu: Option<WindowSnapMenuPayload>,
     pub bookmarks_overlay: Option<BookmarksOverlayPayload>,
+    pub command_palette: Option<CommandPalettePayload>,
+    pub extensions_hub: Option<Vec<ExtensionToolbarItem>>,
     pub suggestions: Option<Vec<SuggestionItem>>,
     pub shield_panel: Option<ShieldPanelPayload>,
     pub find_bar: Option<FindBarPayload>,
@@ -393,7 +441,6 @@ pub struct OverlayState {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadToastPayload {
-    pub id: DownloadId,
     pub seq: u64,
     pub filename: String,
     pub media_kind: String,

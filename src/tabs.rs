@@ -1,5 +1,6 @@
 use crate::url_util::{INTERNAL_NEWTAB_URL, display_url, is_secure_url};
 use std::time::{Duration, Instant};
+use url::Url;
 use wry::WebView;
 
 pub type TabId = u64;
@@ -63,6 +64,8 @@ pub struct Tab {
     pub id: TabId,
     pub title: String,
     pub url: String,
+    pub host_label: String,
+    pub monogram: String,
     pub favicon: Option<String>,
     pub is_loading: bool,
     pub can_go_back: bool,
@@ -83,9 +86,26 @@ pub struct Tab {
     pub webview: Option<WebView>,
 }
 
+fn compute_cached_labels(raw_url: &str) -> (String, String) {
+    let (clean_url, _) = display_url(raw_url);
+    let parsed = Url::parse(&clean_url).ok();
+    let host = parsed
+        .as_ref()
+        .and_then(|u| u.host_str())
+        .unwrap_or("New Tab");
+    let stripped = host.strip_prefix("www.").unwrap_or(host);
+    let monogram = stripped
+        .chars()
+        .next()
+        .map(|c| c.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| "L".to_string());
+    (stripped.to_string(), monogram)
+}
+
 impl Tab {
     pub fn new(id: TabId, initial_url: String) -> Self {
         let is_new_tab = initial_url == INTERNAL_NEWTAB_URL;
+        let (host_label, monogram) = compute_cached_labels(&initial_url);
         Self {
             id,
             title: if is_new_tab {
@@ -94,6 +114,8 @@ impl Tab {
                 initial_url.clone()
             },
             url: initial_url,
+            host_label,
+            monogram,
             favicon: None,
             is_loading: false,
             can_go_back: false,
@@ -113,6 +135,12 @@ impl Tab {
             last_active: Instant::now(),
             webview: None,
         }
+    }
+
+    pub fn update_cached_labels(&mut self) {
+        let (host_label, monogram) = compute_cached_labels(&self.url);
+        self.host_label = host_label;
+        self.monogram = monogram;
     }
 
     pub fn display_url(&self) -> (String, bool) {
@@ -837,5 +865,22 @@ mod tests {
         assert!(mgr.group(gid).is_some());
         let _ = mgr.close_tab(c);
         assert!(mgr.group(gid).is_none());
+    }
+
+    #[test]
+    fn caches_host_label_and_monogram_on_url_changes() {
+        let mut tab = Tab::new(1, "https://www.rust-lang.org/learn".to_string());
+        assert_eq!(tab.host_label, "rust-lang.org");
+        assert_eq!(tab.monogram, "R");
+
+        tab.url = INTERNAL_NEWTAB_URL.to_string();
+        tab.update_cached_labels();
+        assert_eq!(tab.host_label, "New Tab");
+        assert_eq!(tab.monogram, "N");
+
+        tab.url = "http://lumen.localhost/settings".to_string();
+        tab.update_cached_labels();
+        assert_eq!(tab.host_label, "settings");
+        assert_eq!(tab.monogram, "S");
     }
 }

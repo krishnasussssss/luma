@@ -34,7 +34,6 @@ pub struct ExtensionInfo {
 }
 
 /// Global keyboard shortcuts intercepted from WebViews and dispatched to the app loop.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrowserShortcut {
     FocusAddressBar,
@@ -58,9 +57,12 @@ pub enum BrowserShortcut {
     PrevTab,
     SelectTab(usize),
     ToggleFrameOverlay,
+    OpenCommandPalette,
+    ToggleReaderMode,
+    CaptureScreenshot,
+    ToggleForceDark,
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub enum PlatformDownloadEvent {
     Started(DownloadItem),
@@ -94,10 +96,8 @@ pub struct PageLifecycleCallbacks {
     pub on_download_event: Box<dyn Fn(PlatformDownloadEvent) + Send + Sync>,
     pub on_permission_request: Box<dyn Fn(PermissionPromptRequest) + Send + Sync>,
     /// A store page asked to install the extension at the given URL.
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub on_store_install: Box<dyn Fn(String) + Send + Sync>,
     /// The native WebView pane received input focus (used to sync split view UI).
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub on_pane_focused: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -145,10 +145,32 @@ pub trait PlatformBackend {
         on_done: Box<dyn FnOnce(Result<(), String>) + Send>,
     );
 
-    /// Shows a native menu at the mouse pointer and returns the chosen item's index.
-    fn choose_from_menu(&self, window: &Window, items: &[String]) -> Option<usize>;
     /// Calls `on_dismiss` when an extension popup loses focus or closes itself.
     fn watch_popup(&self, webview: &WebView, on_dismiss: Box<dyn Fn() + Send + Sync>);
+
+    fn install_extension_doc_rpc(
+        &self,
+        _webview: &WebView,
+        _proxy: tao::event_loop::EventLoopProxy<crate::app::AppEvent>,
+        _target: crate::app::extensions::bridge::DocReplyTarget,
+    ) {
+    }
+
+    fn capture_preview_data_url(
+        &self,
+        _webview: &WebView,
+        on_done: Box<dyn FnOnce(Result<String, String>) + Send>,
+    ) {
+        on_done(Err("Preview capture is only implemented on Windows".to_string()));
+    }
+
+    fn pick_extension_folder(&self, _window: &Window) -> Option<String> {
+        None
+    }
+
+    fn pick_extension_package(&self, _window: &Window) -> Option<String> {
+        None
+    }
 
     fn install_shortcuts(
         &self,
@@ -156,12 +178,22 @@ pub trait PlatformBackend {
         on_shortcut: Box<dyn Fn(BrowserShortcut) + Send + Sync>,
     ) -> Result<(), String>;
 
+    fn capture_screenshot(
+        &self,
+        _webview: &WebView,
+        _dest_path: &Path,
+        on_done: Box<dyn FnOnce(Result<(), String>) + Send>,
+    ) {
+        on_done(Err(
+            "Native screenshot capture is only implemented on Windows".to_string(),
+        ));
+    }
+
     fn install_page_hooks(
         &self,
         webview: &WebView,
         adblock: Arc<AdblockService>,
         storage: Arc<StorageService>,
-        block_popups: Arc<std::sync::atomic::AtomicBool>,
         on_blocked: Box<dyn Fn() + Send + Sync>,
         callbacks: PageLifecycleCallbacks,
     ) -> Result<(), String>;

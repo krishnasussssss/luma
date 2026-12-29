@@ -1,17 +1,17 @@
-//! Edge Add-ons / Chrome Web Store integration: extension ID parsing, CRX download,
-//! and resolving an extension's options / popup page for the "Open" button.
+//! Edge Add-ons / Chrome Web Store integration, local `.crx` / `.zip` unpacking,
+//! and resolving launch pages for installed extensions.
 
-use super::crx::{crx3_public_key, unpack_crx_zip_to_dir};
+use super::crx::{crx3_first_key, crx3_public_key, unpack_crx_zip_to_dir};
+use super::manifest::{is_crx_id_segment, parse_manifest};
 use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 use url::Url;
 
-const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
 /// Used when the installed WebView2 version cannot be read.
 const FALLBACK_VERSION: &str = "131.0.0.0";
 
-/// The version the stores should pick a package for.
 fn browser_version(runtime: Option<String>) -> String {
     runtime
         .and_then(|v| v.split_whitespace().next().map(str::to_string))
@@ -25,48 +25,13 @@ fn user_agent(version: &str) -> String {
     )
 }
 
-pub(super) fn is_crx_id_segment(s: &str) -> bool {
-    s.len() == 32 && s.bytes().all(|b| matches!(b, b'a'..=b'p' | b'A'..=b'P'))
-}
-
-pub(super) fn is_safe_extension_page(raw: &str) -> Option<String> {
-    let page = raw.trim().trim_start_matches('/');
-    if page.is_empty()
-        || page.len() > 512
-        || page.contains('\\')
-        || page.contains(':')
-        || page.chars().any(char::is_control)
-    {
-        return None;
-    }
-    let path_only = page.split(['?', '#']).next().unwrap_or(page);
-    if path_only.is_empty()
-        || path_only
-            .split('/')
-            .any(|part| part.is_empty() || part == "." || part == "..")
-    {
-        return None;
-    }
-    let parsed = Url::parse(&format!(
-        "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/{page}"
-    ))
-    .ok()?;
-    if parsed.scheme() != "chrome-extension"
-        || parsed.host_str() != Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-    {
-        return None;
-    }
-    Some(page.to_string())
-}
-
-/// Which store a package should be requested from first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Store {
     Edge,
     Chrome,
 }
 
-/// Reads an extension ID from a bare ID or a store detail page URL.
+/// Reads an extension ID from a bare 32-char ID or a store detail page URL.
 pub(super) fn extract_edge_extension_id(raw: &str) -> Option<(String, Store)> {
     let trimmed = raw.trim();
     if is_crx_id_segment(trimmed) {
@@ -84,11 +49,9 @@ pub(super) fn extract_edge_extension_id(raw: &str) -> Option<(String, Store)> {
     let store = match parsed.host_str()?.to_ascii_lowercase().as_str() {
         "microsoftedge.microsoft.com" => Store::Edge,
         "chromewebstore.google.com" => Store::Chrome,
-        // Links to the previous Chrome Web Store address are still common.
         "chrome.google.com" if segments.first() == Some(&"webstore") => Store::Chrome,
         _ => return None,
     };
-    // Detail pages are `…/detail/<slug>/<id>` or `…/detail/<id>`.
     let after = &segments[segments.iter().position(|s| *s == "detail")? + 1..];
     [after.get(1), after.first()]
         .into_iter()
@@ -97,56 +60,11 @@ pub(super) fn extract_edge_extension_id(raw: &str) -> Option<(String, Store)> {
         .map(|id| (id.to_ascii_lowercase(), store))
 }
 
-/// Launch URL of an extension installed into the old shared `extensions/<id>` folder.
-pub(super) fn extension_launch_url(ext_id: &str) -> Option<String> {
-    if !is_crx_id_segment(ext_id) {
-        return None;
-    }
-    let manifest_path = crate::app::app_data_root()
-        .join("extensions")
-        .join(ext_id.to_ascii_lowercase())
-        .join("manifest.json");
-    let manifest = parse_manifest(&std::fs::read_to_string(manifest_path).ok()?)?;
-    let page = launch_page(&manifest)?;
-    Some(format!(
-        "chrome-extension://{}/{page}",
-        ext_id.to_ascii_lowercase()
-    ))
-}
-
-pub(super) fn parse_manifest(raw: &str) -> Option<serde_json::Value> {
-    // Chromium accepts a UTF-8 byte order mark; serde_json does not.
-    serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()
-}
-
-/// The options page named by a manifest, opened by the "Open" button.
-pub(super) fn launch_page(manifest: &serde_json::Value) -> Option<String> {
-    first_page(manifest, &["/options_ui/page", "/options_page"])
-}
-
-/// The toolbar popup named by a manifest.
-pub(super) fn popup_page(manifest: &serde_json::Value) -> Option<String> {
-    first_page(
-        manifest,
-        &["/action/default_popup", "/browser_action/default_popup"],
-    )
-}
-
-fn first_page(manifest: &serde_json::Value, pointers: &[&str]) -> Option<String> {
-    pointers
-        .iter()
-        .filter_map(|pointer| manifest.pointer(pointer)?.as_str())
-        .find_map(is_safe_extension_page)
-}
-
-/// Writes the store's public key into the manifest so that the unpacked
-/// extension keeps its store ID instead of getting one based on its folder.
 fn add_manifest_key(dir: &Path, public_key: &[u8]) -> Result<(), String> {
     let path = dir.join("manifest.json");
     let raw =
         std::fs::read_to_string(&path).map_err(|e| format!("Reading manifest failed: {e}"))?;
     let Some(mut manifest) = parse_manifest(&raw) else {
-        // Chromium also allows comments in manifests; leave such a file as it is.
         return Ok(());
     };
     let Some(fields) = manifest.as_object_mut() else {
@@ -160,8 +78,6 @@ fn add_manifest_key(dir: &Path, public_key: &[u8]) -> Result<(), String> {
     std::fs::write(&path, bytes).map_err(|e| format!("Writing manifest failed: {e}"))
 }
 
-/// HTTP client for package downloads. Extension packages can be tens of megabytes,
-/// so each stage has its own generous limit instead of one short overall timeout.
 fn build_store_agent() -> ureq::Agent {
     let tls_config = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::NativeTls)
@@ -186,7 +102,6 @@ fn fetch_crx_bytes(agent: &ureq::Agent, url: &str, version: &str) -> Result<Vec<
     read_package(resp.body_mut().as_reader(), MAX_PACKAGE_BYTES)
 }
 
-/// Reads a downloaded package, rejecting one that is too large or is not a CRX / ZIP.
 fn read_package(reader: impl Read, limit: u64) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     reader
@@ -205,6 +120,31 @@ fn read_package(reader: impl Read, limit: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// Unpacks local `.crx` or `.zip` bytes into `dest`, validates `manifest.json`, and preserves CRX3 key.
+pub(super) fn unpack_package_bytes(bytes: &[u8], dest: &Path) -> Result<Option<String>, String> {
+    unpack_crx_zip_to_dir(bytes, dest)?;
+    if !dest.join("manifest.json").is_file() {
+        return Err("Package does not contain manifest.json".to_string());
+    }
+    if bytes.starts_with(b"Cr24")
+        && bytes.get(4..8) == Some(&3u32.to_le_bytes())
+        && let Some((ext_id, key)) = crx3_first_key(bytes)
+    {
+        add_manifest_key(dest, key)?;
+        return Ok(Some(ext_id));
+    }
+    Ok(None)
+}
+
+/// Reads and unpacks a local `.crx` / `.zip` file into `dest`.
+pub(super) fn unpack_package_file(src: &Path, dest: &Path) -> Result<(), String> {
+    let file =
+        std::fs::File::open(src).map_err(|e| format!("Cannot open package file: {e}"))?;
+    let bytes = read_package(file, MAX_PACKAGE_BYTES)?;
+    unpack_package_bytes(&bytes, dest)?;
+    Ok(())
+}
+
 pub(super) fn download_and_unpack_edge_crx(
     ext_id: &str,
     store: Store,
@@ -215,7 +155,7 @@ pub(super) fn download_and_unpack_edge_crx(
         "https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=redirect&prod=edgecrx&prodchannel=&x=id%3D{ext_id}%26installsource%3Dondemand%26uc"
     );
     let cws_url = format!(
-        "https://clients2.google.com/service/update2/crx?response=redirect&prodversion={version}&acceptformat=crx2,crx3&x=id%3D{ext_id}%26uc"
+        "https://clients2.google.com/service/update2/crx?response=redirect&prodversion={version}&os=win&arch=x64&os_arch=x86_64&nacl_arch=x86-64&acceptformat=crx2,crx3&x=id%3D{ext_id}%26uc"
     );
     let agent = build_store_agent();
     let edge = ("Edge Add-ons", edge_url);
@@ -295,36 +235,6 @@ mod tests {
             "https://chromewebstore.google.com/detail/abcdefghijklmnopabcdefghijklmnop/{ID}"
         );
         assert_eq!(parsed(&url), Some((ID.to_string(), Store::Chrome)));
-    }
-
-    #[test]
-    fn options_and_popup_pages_skip_empty_and_unsafe_entries() {
-        let manifest = |json: &str| parse_manifest(json).unwrap();
-        let both = manifest(
-            r#"{"options_ui":{"page":""},"options_page":"o.html","action":{"default_popup":"/popup.html"}}"#,
-        );
-        assert_eq!(launch_page(&both), Some("o.html".to_string()));
-        assert_eq!(popup_page(&both), Some("popup.html".to_string()));
-        assert_eq!(
-            launch_page(&manifest("\u{feff}{\"options_page\":\"options..html\"}")),
-            Some("options..html".to_string())
-        );
-        assert_eq!(
-            launch_page(&manifest(r#"{"options_page":"a/../../b.html"}"#)),
-            None
-        );
-        assert_eq!(
-            launch_page(&manifest(r#"{"options_page":"https://evil.example/phish.html"}"#)),
-            None
-        );
-        assert_eq!(
-            popup_page(&manifest(r#"{"action":{"default_popup":"javascript:alert(1)"}}"#)),
-            None
-        );
-        assert_eq!(
-            popup_page(&manifest(r#"{"action":{"default_popup":"popup.html?tab=1"}}"#)),
-            Some("popup.html?tab=1".to_string())
-        );
     }
 
     #[test]

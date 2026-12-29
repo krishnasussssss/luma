@@ -1,6 +1,6 @@
 [package]
 name = "lumen"
-version = "0.3.14"
+version = "1.0.0-beta"
 edition = "2024"
 rust-version = "1.92"
 description = "Lumen — A minimal, fast, macOS-style desktop browser built in Rust with tao and wry."
@@ -44,6 +44,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_Controls",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

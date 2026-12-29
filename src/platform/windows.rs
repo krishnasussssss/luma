@@ -2,8 +2,9 @@ use super::{
     BrowserShortcut, ExtensionInfo, PageLifecycleCallbacks, PermissionPromptRequest, PlatformBackend,
     PlatformDownloadEvent, SystemAccessibility,
 };
-use crate::adblock::{AdblockService, NetworkDecision, host_from_url, normalize_host};
-use crate::adblock_resources::{encode_base64, parse_base64_data_url};
+use crate::adblock::{AdblockService, NetworkDecision, host_from_url};
+use crate::adblock_resources::parse_base64_data_url;
+use crate::crypto::base64_encode;
 use crate::downloads::{
     DownloadId, DownloadItem, DownloadStatus, default_download_dir, now_epoch_i64,
 };
@@ -11,20 +12,20 @@ use crate::storage::StorageService;
 use crate::youtube;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tao::platform::windows::WindowExtWindows;
 use tao::window::{Theme, Window};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON,
-    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
-    COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
-    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
-    COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
-    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
-    COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON, COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED,
+    COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
+    COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_PERMISSION_KIND,
+    COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
+    COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
     COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED, COREWEBVIEW2_WEB_ERROR_STATUS,
     COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
@@ -35,24 +36,23 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
-    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL, ICoreWebView2, ICoreWebView2_4,
-    ICoreWebView2_8, ICoreWebView2_11, ICoreWebView2_15, ICoreWebView2_22,
-    ICoreWebView2_3, ICoreWebView2_19, ICoreWebView2Deferral,
-    ICoreWebView2DownloadOperation, ICoreWebView2Environment9,
-    ICoreWebView2PermissionRequestedEventArgs,
-    ICoreWebView2Settings4, ICoreWebView2Settings6,
+    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL, ICoreWebView2, ICoreWebView2_3,
+    ICoreWebView2_4, ICoreWebView2_8, ICoreWebView2_11, ICoreWebView2_15, ICoreWebView2_19,
+    ICoreWebView2_22, ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
+    ICoreWebView2Environment9, ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2Settings4,
+    ICoreWebView2Settings6,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    BytesReceivedChangedEventHandler, ContainsFullScreenElementChangedEventHandler,
-    ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler,
-    DownloadStartingEventHandler, FaviconChangedEventHandler, FocusChangedEventHandler,
-    GetFaviconCompletedHandler,
-    HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
-    SourceChangedEventHandler, StateChangedEventHandler, TrySuspendCompletedHandler,
-    WebResourceRequestedEventHandler, take_pwstr,
+    BytesReceivedChangedEventHandler, CapturePreviewCompletedHandler,
+    ContainsFullScreenElementChangedEventHandler, ContextMenuRequestedEventHandler,
+    CustomItemSelectedEventHandler, DownloadStartingEventHandler, FaviconChangedEventHandler,
+    FocusChangedEventHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    PermissionRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
+    StateChangedEventHandler, TrySuspendCompletedHandler, WebResourceRequestedEventHandler,
+    take_pwstr,
 };
 use windows::Win32::Foundation::{ERROR_SUCCESS, HWND};
 use windows::Win32::Graphics::Dwm::{
@@ -66,15 +66,15 @@ use windows::Win32::Graphics::Gdi::{
     HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow, ReleaseDC,
 };
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
-use windows::Win32::System::Com::IStream;
+use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
 use windows::Win32::System::Memory::{SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_0, VK_1, VK_9, VK_ADD, VK_CONTROL, VK_F, VK_F5, VK_G, VK_H, VK_J, VK_L,
-    VK_LEFT, VK_MENU, VK_N, VK_NUMPAD0, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PLUS, VK_P, VK_R,
-    VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_T, VK_TAB, VK_W,
+    GetKeyState, VK_0, VK_1, VK_9, VK_ADD, VK_CONTROL, VK_D, VK_F, VK_F5, VK_G, VK_H, VK_J,
+    VK_K, VK_L, VK_LEFT, VK_MENU, VK_N, VK_NUMPAD0, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PLUS,
+    VK_P, VK_R, VK_RIGHT, VK_S, VK_SHIFT, VK_SUBTRACT, VK_T, VK_TAB, VK_W,
 };
 use windows::Win32::UI::Shell::{
     SHCreateMemStream, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES,
@@ -429,12 +429,40 @@ impl PlatformBackend for WindowsBackend {
         extensions::remove_extension(webview, id, on_done);
     }
 
-    fn choose_from_menu(&self, window: &Window, items: &[String]) -> Option<usize> {
-        extensions::choose_from_menu(HWND(window.hwnd() as _), items)
-    }
-
     fn watch_popup(&self, webview: &WebView, on_dismiss: Box<dyn Fn() + Send + Sync>) {
         extensions::watch_popup(webview, on_dismiss);
+    }
+
+    fn install_extension_doc_rpc(
+        &self,
+        webview: &WebView,
+        proxy: tao::event_loop::EventLoopProxy<crate::app::AppEvent>,
+        target: crate::app::extensions::bridge::DocReplyTarget,
+    ) {
+        extensions::listen_for_doc_rpc(&webview.webview(), proxy, target);
+    }
+
+    fn capture_preview_data_url(
+        &self,
+        webview: &WebView,
+        on_done: Box<dyn FnOnce(Result<String, String>) + Send>,
+    ) {
+        capture_preview_png_bytes(
+            webview,
+            Box::new(move |res| {
+                on_done(res.map(|bytes| {
+                    format!("data:image/png;base64,{}", base64_encode(&bytes))
+                }));
+            }),
+        );
+    }
+
+    fn pick_extension_folder(&self, window: &Window) -> Option<String> {
+        extensions::pick_folder_dialog(HWND(window.hwnd() as _))
+    }
+
+    fn pick_extension_package(&self, window: &Window) -> Option<String> {
+        extensions::pick_package_dialog(HWND(window.hwnd() as _))
     }
 
     fn install_shortcuts(
@@ -485,6 +513,14 @@ impl PlatformBackend for WindowsBackend {
                     Some(BrowserShortcut::PrivateWindow)
                 } else if ctrl && !alt && shift && vk == VK_G.0 as u32 {
                     Some(BrowserShortcut::ToggleProfileWheel)
+                } else if ctrl && !alt && !shift && vk == VK_K.0 as u32 {
+                    Some(BrowserShortcut::OpenCommandPalette)
+                } else if ctrl && alt && !shift && vk == VK_R.0 as u32 {
+                    Some(BrowserShortcut::ToggleReaderMode)
+                } else if ctrl && !alt && shift && vk == VK_S.0 as u32 {
+                    Some(BrowserShortcut::CaptureScreenshot)
+                } else if ctrl && alt && !shift && vk == VK_D.0 as u32 {
+                    Some(BrowserShortcut::ToggleForceDark)
                 } else if ctrl && !alt && !shift && vk == VK_F.0 as u32 {
                     Some(BrowserShortcut::FindInPage)
                 } else if ctrl && !alt && shift && vk == VK_F.0 as u32 {
@@ -531,12 +567,33 @@ impl PlatformBackend for WindowsBackend {
         Ok(())
     }
 
+    fn capture_screenshot(
+        &self,
+        webview: &WebView,
+        dest_path: &Path,
+        on_done: Box<dyn FnOnce(Result<(), String>) + Send>,
+    ) {
+        let dest = dest_path.to_path_buf();
+        capture_preview_png_bytes(
+            webview,
+            Box::new(move |res| {
+                let out = res.and_then(|bytes| {
+                    if let Some(parent) = dest.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    std::fs::write(&dest, &bytes)
+                        .map_err(|e| format!("Failed writing screenshot: {e}"))
+                });
+                on_done(out);
+            }),
+        );
+    }
+
     fn install_page_hooks(
         &self,
         webview: &WebView,
         adblock: Arc<AdblockService>,
         storage: Arc<StorageService>,
-        block_popups: Arc<AtomicBool>,
         on_blocked: Box<dyn Fn() + Send + Sync>,
         callbacks: PageLifecycleCallbacks,
     ) -> Result<(), String> {
@@ -590,7 +647,7 @@ impl PlatformBackend for WindowsBackend {
                             && let Some(bytes) = read_istream_bytes_exact(&stream, 256 * 1024)
                                 && !bytes.is_empty()
                             {
-                                let encoded = encode_base64(&bytes);
+                                let encoded = base64_encode(&bytes);
                                 fav_cb_inner(Some(format!("data:image/png;base64,{encoded}")));
                                 return Ok(());
                             }
@@ -681,7 +738,6 @@ impl PlatformBackend for WindowsBackend {
         //    `with_new_window_req_handler` (which owns `SetHandled` for tabs vs native popups).
         //    Never swallow legitimate user-initiated or auth popups here.
         {
-            let _ = (&new_tab_cb, &block_popups);
             let adblock_nw = Arc::clone(&adblock);
             let handler = NewWindowRequestedEventHandler::create(Box::new(move |_sender, args| {
                 let Some(args) = args else {
@@ -691,8 +747,7 @@ impl PlatformBackend for WindowsBackend {
                     let mut uri_pwstr = PWSTR::null();
                     args.Uri(&mut uri_pwstr)?;
                     let uri = take_pwstr(uri_pwstr);
-                    let lower_uri = uri.to_ascii_lowercase();
-                    let is_blank_popup = uri.is_empty() || lower_uri == "about:blank";
+                    let is_blank_popup = uri.is_empty() || uri.eq_ignore_ascii_case("about:blank");
                     if !is_blank_popup && !is_allowed_link_scheme(&uri) {
                         args.SetHandled(true)?;
                         return Ok(());
@@ -883,12 +938,12 @@ impl PlatformBackend for WindowsBackend {
         }
 
         // 8. Navigation tracking, SPA URL/history tracking, Error pages, Process crash recovery, and Adblock/YouTube hooks
-        let current_doc_url = Arc::new(RwLock::new(String::new()));
+        let doc_state = Arc::new(RwLock::new(DocState::default()));
         let frame_scripts = Arc::new(Mutex::new(FrameScriptCache::default()));
         let url_cb = Arc::new(callbacks.on_url_changed);
 
         {
-            let doc_url_src = Arc::clone(&current_doc_url);
+            let doc_state_src = Arc::clone(&doc_state);
             let url_cb_src = Arc::clone(&url_cb);
             let source_handler = SourceChangedEventHandler::create(Box::new(move |sender, args| {
                 let Some(wv) = sender else {
@@ -902,8 +957,8 @@ impl PlatformBackend for WindowsBackend {
                     let mut uri_pwstr = PWSTR::null();
                     if wv.Source(&mut uri_pwstr).is_ok() {
                         let uri = take_pwstr(uri_pwstr);
-                        if let Ok(mut w) = doc_url_src.write() {
-                            *w = uri.clone();
+                        if let Ok(mut w) = doc_state_src.write() {
+                            w.set_url(uri.clone());
                         }
                         let mut can_back = BOOL::from(false);
                         let mut can_fwd = BOOL::from(false);
@@ -924,7 +979,7 @@ impl PlatformBackend for WindowsBackend {
         }
 
         {
-            let doc_url_hist = Arc::clone(&current_doc_url);
+            let doc_state_hist = Arc::clone(&doc_state);
             let url_cb_hist = Arc::clone(&url_cb);
             let history_handler = HistoryChangedEventHandler::create(Box::new(move |sender, _args| {
                 let Some(wv) = sender else {
@@ -934,8 +989,8 @@ impl PlatformBackend for WindowsBackend {
                     let mut uri_pwstr = PWSTR::null();
                     if wv.Source(&mut uri_pwstr).is_ok() {
                         let uri = take_pwstr(uri_pwstr);
-                        if let Ok(mut w) = doc_url_hist.write() {
-                            *w = uri.clone();
+                        if let Ok(mut w) = doc_state_hist.write() {
+                            w.set_url(uri.clone());
                         }
                         let mut can_back = BOOL::from(false);
                         let mut can_fwd = BOOL::from(false);
@@ -951,7 +1006,7 @@ impl PlatformBackend for WindowsBackend {
         }
 
         {
-            let doc_url_lock = Arc::clone(&current_doc_url);
+            let doc_state_nav = Arc::clone(&doc_state);
             let adblock_nav = Arc::clone(&adblock);
             let frame_scripts_nav = Arc::clone(&frame_scripts);
             let core_nav = core.clone();
@@ -966,10 +1021,11 @@ impl PlatformBackend for WindowsBackend {
                 let mut uri_pwstr = PWSTR::null();
                 if unsafe { args.Uri(&mut uri_pwstr) }.is_ok() {
                     let uri = take_pwstr(uri_pwstr);
-                    if let Ok(mut w) = doc_url_lock.write() {
-                        *w = uri.clone();
-                    }
-                    let host = host_from_url(&uri);
+                    let host = if let Ok(mut w) = doc_state_nav.write() {
+                        w.set_url(uri.clone())
+                    } else {
+                        host_from_url(&uri)
+                    };
                     refresh_document_start_script(
                         &core_nav,
                         &adblock_nav,
@@ -987,7 +1043,7 @@ impl PlatformBackend for WindowsBackend {
         }
 
         {
-            let doc_url_lock = Arc::clone(&current_doc_url);
+            let doc_state_comp = Arc::clone(&doc_state);
             let err_cb = Arc::new(callbacks.on_navigation_error);
             let adblock_comp = Arc::clone(&adblock);
             let core_comp = core.clone();
@@ -1001,23 +1057,22 @@ impl PlatformBackend for WindowsBackend {
                         let mut status = COREWEBVIEW2_WEB_ERROR_STATUS(0);
                         let _ = unsafe { args.WebErrorStatus(&mut status) };
                         if status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
-                            let failed_url = doc_url_lock
+                            let failed_url = doc_state_comp
                                 .read()
-                                .map(|s| s.clone())
+                                .map(|s| s.doc_url.clone())
                                 .unwrap_or_default();
-                            if !failed_url.starts_with("http://lumen.localhost/")
-                                && !failed_url.starts_with("lumen://")
+                            if !starts_with_ignore_ascii_case(&failed_url, "http://lumen.localhost/")
+                                && !starts_with_ignore_ascii_case(&failed_url, "lumen://")
                                 && !failed_url.is_empty()
                             {
                                 err_cb(failed_url, format!("Network error (code {})", status.0));
                             }
                         }
                     } else if ok.as_bool() {
-                        let committed_url = doc_url_lock
+                        let host = doc_state_comp
                             .read()
-                            .map(|s| s.clone())
+                            .map(|s| s.last_doc_host.clone())
                             .unwrap_or_default();
-                        let host = normalize_host(&host_from_url(&committed_url));
                         if youtube::is_youtube_host(&host) && adblock_comp.is_enabled_for_host(&host) {
                             let yt_js = HSTRING::from(youtube::build_youtube_document_start_script());
                             unsafe {
@@ -1074,7 +1129,7 @@ impl PlatformBackend for WindowsBackend {
 
         let blocked_cb = Arc::new(on_blocked);
         {
-            let doc_url_lock = Arc::clone(&current_doc_url);
+            let doc_state_req = Arc::clone(&doc_state);
             let adblock_req = Arc::clone(&adblock);
             let frame_scripts_req = Arc::clone(&frame_scripts);
             let core_req = core.clone();
@@ -1084,17 +1139,16 @@ impl PlatformBackend for WindowsBackend {
                         return Ok(());
                     };
                     let request = unsafe { args.Request() }?;
-                let mut uri_pwstr = PWSTR::null();
+                    let mut uri_pwstr = PWSTR::null();
                     unsafe { request.Uri(&mut uri_pwstr) }?;
                     let url = take_pwstr(uri_pwstr);
 
-                    let lower = url.to_ascii_lowercase();
-                    if lower.starts_with("http://lumen.localhost/")
-                        || lower.starts_with("https://lumen.localhost/")
-                        || lower.starts_with("lumen://")
-                        || lower.starts_with("about:")
-                        || lower.starts_with("data:")
-                        || lower.starts_with("blob:")
+                    if starts_with_ignore_ascii_case(&url, "http://lumen.localhost/")
+                        || starts_with_ignore_ascii_case(&url, "https://lumen.localhost/")
+                        || starts_with_ignore_ascii_case(&url, "lumen://")
+                        || starts_with_ignore_ascii_case(&url, "about:")
+                        || starts_with_ignore_ascii_case(&url, "data:")
+                        || starts_with_ignore_ascii_case(&url, "blob:")
                     {
                         return Ok(());
                     }
@@ -1110,22 +1164,22 @@ impl PlatformBackend for WindowsBackend {
                         "GET".to_string()
                     };
 
+                    let is_store_https = starts_with_ignore_ascii_case(&url, "https://") && {
+                        let authority = url[8..].split(['/', '?', '#']).next().unwrap_or("");
+                        authority.eq_ignore_ascii_case("microsoftedge.microsoft.com")
+                            || authority.eq_ignore_ascii_case("edge.microsoft.com")
+                            || authority.eq_ignore_ascii_case("chromewebstore.google.com")
+                    };
+
                     let referer = unsafe { request.Headers() }.ok().and_then(|headers| {
-                        let req_host = normalize_host(&host_from_url(&url));
-                        if lower.starts_with("https://")
-                            && matches!(
-                                req_host.as_str(),
-                                "microsoftedge.microsoft.com"
-                                    | "edge.microsoft.com"
-                                    | "chromewebstore.google.com"
-                            )
-                        {
+                        if is_store_https {
                             for hdr_name in [w!("Sec-CH-UA"), w!("Sec-CH-UA-Full-Version-List")] {
                                 let mut ch = PWSTR::null();
                                 if unsafe { headers.GetHeader(hdr_name, &mut ch) }.is_ok() {
                                     let val = take_pwstr(ch);
                                     if val.contains("Microsoft Edge WebView2") {
-                                        let fixed = val.replace("Microsoft Edge WebView2", "Microsoft Edge");
+                                        let fixed =
+                                            val.replace("Microsoft Edge WebView2", "Microsoft Edge");
                                         let fh = HSTRING::from(fixed);
                                         unsafe {
                                             let _ = headers.SetHeader(hdr_name, &fh);
@@ -1137,7 +1191,8 @@ impl PlatformBackend for WindowsBackend {
                             if unsafe { headers.GetHeader(w!("User-Agent"), &mut ua_h) }.is_ok() {
                                 let ua_val = take_pwstr(ua_h);
                                 if ua_val.contains("WebView2") {
-                                    let cleaned = ua_val.replace(" WebView2", "").replace("WebView2", "");
+                                    let cleaned =
+                                        ua_val.replace(" WebView2", "").replace("WebView2", "");
                                     let uh = HSTRING::from(cleaned);
                                     unsafe {
                                         let _ = headers.SetHeader(w!("User-Agent"), &uh);
@@ -1150,12 +1205,14 @@ impl PlatformBackend for WindowsBackend {
                             .ok()
                             .map(|()| take_pwstr(val))
                     });
-                    let main_url = doc_url_lock
+                    let (main_url, cached_host) = doc_state_req
                         .read()
-                        .map(|s| s.clone())
+                        .map(|s| (s.doc_url.clone(), s.last_doc_host.clone()))
                         .unwrap_or_default();
                     let is_top_level_doc = ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
-                        && (main_url.is_empty() || main_url == url || referer.as_deref().is_none_or(str::is_empty));
+                        && (main_url.is_empty()
+                            || main_url == url
+                            || referer.as_deref().is_none_or(str::is_empty));
                     if is_top_level_doc {
                         req_type = "main_frame";
                     }
@@ -1165,13 +1222,13 @@ impl PlatformBackend for WindowsBackend {
                             if main_url.is_empty() {
                                 url.clone()
                             } else {
-                                main_url.clone()
+                                main_url
                             }
                         });
-                    let page_host = if main_url.is_empty() {
+                    let page_host = if cached_host.is_empty() {
                         host_from_url(&source_url)
                     } else {
-                        host_from_url(&main_url)
+                        cached_host
                     };
 
                     if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
@@ -1353,7 +1410,7 @@ pub(super) fn extract_shell_icon_bmp_data_url(path: &Path) -> Option<String> {
                     let start = row * row_stride;
                     bmp.extend_from_slice(&pixels[start..start + row_stride]);
                 }
-                let b64 = encode_base64(&bmp);
+                let b64 = base64_encode(&bmp);
                 Some(format!("data:image/bmp;base64,{b64}"))
             } else {
                 None
@@ -1428,13 +1485,36 @@ fn web_origin_from_url(raw: &str) -> Option<String> {
     })
 }
 
+fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
+    haystack.len() >= prefix.len()
+        && haystack.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
 fn is_allowed_link_scheme(raw: &str) -> bool {
-    let lower = raw.trim().to_ascii_lowercase();
-    lower.starts_with("https://")
-        || lower.starts_with("http://")
-        || lower.starts_with("chrome-extension://")
-        || lower.starts_with("extension://")
-        || lower == "about:blank"
+    let trimmed = raw.trim();
+    starts_with_ignore_ascii_case(trimmed, "https://")
+        || starts_with_ignore_ascii_case(trimmed, "http://")
+        || starts_with_ignore_ascii_case(trimmed, "chrome-extension://")
+        || starts_with_ignore_ascii_case(trimmed, "extension://")
+        || trimmed.eq_ignore_ascii_case("about:blank")
+}
+
+#[derive(Default)]
+struct DocState {
+    doc_url: String,
+    last_doc_url: String,
+    last_doc_host: String,
+}
+
+impl DocState {
+    fn set_url(&mut self, uri: String) -> String {
+        if self.last_doc_url != uri {
+            self.last_doc_host = host_from_url(&uri);
+            self.last_doc_url = uri.clone();
+        }
+        self.doc_url = uri;
+        self.last_doc_host.clone()
+    }
 }
 
 #[derive(Default)]
@@ -1443,6 +1523,8 @@ struct FrameScriptCache {
     latest_seq: u64,
     host_scripts: HashMap<String, String>,
     order: Vec<String>,
+    last_combined: String,
+    in_flight: bool,
 }
 
 fn refresh_document_start_script(
@@ -1453,7 +1535,7 @@ fn refresh_document_start_script(
     page_host: &str,
     reset_frames: bool,
 ) {
-    let frame_host = normalize_host(&host_from_url(frame_url));
+    let frame_host = host_from_url(frame_url);
     if frame_host.is_empty() {
         return;
     }
@@ -1466,46 +1548,55 @@ fn refresh_document_start_script(
         if !script_for_frame.is_empty() {
             script_for_frame.push('\n');
         }
-        script_for_frame.push_str(&youtube::build_youtube_document_start_script());
+        script_for_frame.push_str(youtube::build_youtube_document_start_script());
     }
 
     let (combined, seq) = {
         let Ok(mut guard) = cache.lock() else {
             return;
         };
-        if !reset_frames && guard.host_scripts.contains_key(&frame_host) {
+        if !reset_frames {
+            if script_for_frame.is_empty()
+                || guard
+                    .host_scripts
+                    .get(&frame_host)
+                    .is_some_and(|existing| existing == &script_for_frame)
+            {
+                return;
+            }
+        } else if script_for_frame.is_empty() {
+            guard.host_scripts.clear();
+            guard.order.clear();
+            guard.last_combined.clear();
+            guard.latest_seq = guard.latest_seq.wrapping_add(1);
+            if let Some(old_id) = guard.registered_id.take() {
+                let old_h = HSTRING::from(old_id);
+                unsafe {
+                    let _ = core.RemoveScriptToExecuteOnDocumentCreated(&old_h);
+                }
+            }
             return;
-        }
-        if !reset_frames && script_for_frame.is_empty() && guard.registered_id.is_none() {
+        } else if guard.host_scripts.len() == 1
+            && guard
+                .host_scripts
+                .get(&frame_host)
+                .is_some_and(|existing| existing == &script_for_frame)
+            && (guard.registered_id.is_some() || guard.in_flight)
+        {
             return;
-        }
-        if reset_frames {
+        } else {
             guard.host_scripts.clear();
             guard.order.clear();
         }
-        if !script_for_frame.is_empty() {
-            if !guard.host_scripts.contains_key(&frame_host) {
-                if guard.order.len() >= 8 {
-                    let oldest = guard.order.remove(0);
-                    guard.host_scripts.remove(&oldest);
-                }
-                guard.order.push(frame_host.clone());
-            }
-            guard.host_scripts.insert(frame_host, script_for_frame);
-        }
 
-        guard.latest_seq = guard.latest_seq.wrapping_add(1);
-        let seq = guard.latest_seq;
-        if let Some(old_id) = guard.registered_id.take() {
-            let old_h = HSTRING::from(old_id);
-            unsafe {
-                let _ = core.RemoveScriptToExecuteOnDocumentCreated(&old_h);
+        if !guard.host_scripts.contains_key(&frame_host) {
+            if guard.order.len() >= 8 {
+                let oldest = guard.order.remove(0);
+                guard.host_scripts.remove(&oldest);
             }
+            guard.order.push(frame_host.clone());
         }
-
-        if guard.host_scripts.is_empty() {
-            return;
-        }
+        guard.host_scripts.insert(frame_host, script_for_frame);
 
         let mut js = String::from("(function(){\nvar h=(location.hostname||'').toLowerCase().replace(/^www\\./,'');\nvar m={\n");
         for (host, body) in &guard.host_scripts {
@@ -1514,6 +1605,22 @@ fn refresh_document_start_script(
             }
         }
         js.push_str("};\nvar fn=m[h];\nif(fn){try{fn();}catch(_){}}\n})();");
+
+        if js == guard.last_combined && (guard.registered_id.is_some() || guard.in_flight) {
+            return;
+        }
+
+        guard.last_combined = js.clone();
+        guard.latest_seq = guard.latest_seq.wrapping_add(1);
+        guard.in_flight = true;
+        let seq = guard.latest_seq;
+        if let Some(old_id) = guard.registered_id.take() {
+            let old_h = HSTRING::from(old_id);
+            unsafe {
+                let _ = core.RemoveScriptToExecuteOnDocumentCreated(&old_h);
+            }
+        }
+
         (js, seq)
     };
 
@@ -1521,38 +1628,46 @@ fn refresh_document_start_script(
     let core_cb = core.clone();
     let completed = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
         move |hr, id| {
-            if hr.is_ok() {
-                let id_str = id.to_string();
-                if !id_str.is_empty() {
-                    let stale = if let Ok(mut guard) = cache_for_cb.lock() {
-                        if seq < guard.latest_seq {
-                            true
-                        } else {
-                            if let Some(prev) = guard.registered_id.replace(id_str.clone()) {
-                                let prev_h = HSTRING::from(prev);
-                                unsafe {
-                                    let _ = core_cb.RemoveScriptToExecuteOnDocumentCreated(&prev_h);
-                                }
-                            }
-                            false
-                        }
-                    } else {
-                        true
-                    };
-                    if stale {
-                        let stale_h = HSTRING::from(id_str);
+            let id_str = if hr.is_ok() { id.to_string() } else { String::new() };
+            let stale = if let Ok(mut guard) = cache_for_cb.lock() {
+                if seq == guard.latest_seq {
+                    guard.in_flight = false;
+                }
+                if hr.is_err() || id_str.is_empty() {
+                    if seq == guard.latest_seq {
+                        guard.last_combined.clear();
+                    }
+                    false
+                } else if seq < guard.latest_seq {
+                    true
+                } else {
+                    if let Some(prev) = guard.registered_id.replace(id_str.clone()) {
+                        let prev_h = HSTRING::from(prev);
                         unsafe {
-                            let _ = core_cb.RemoveScriptToExecuteOnDocumentCreated(&stale_h);
+                            let _ = core_cb.RemoveScriptToExecuteOnDocumentCreated(&prev_h);
                         }
                     }
+                    false
+                }
+            } else {
+                !id_str.is_empty()
+            };
+            if stale {
+                let stale_h = HSTRING::from(id_str);
+                unsafe {
+                    let _ = core_cb.RemoveScriptToExecuteOnDocumentCreated(&stale_h);
                 }
             }
             Ok(())
         },
     ));
     let js_h = HSTRING::from(combined);
-    unsafe {
-        let _ = core.AddScriptToExecuteOnDocumentCreated(&js_h, &completed);
+    if unsafe { core.AddScriptToExecuteOnDocumentCreated(&js_h, &completed) }.is_err()
+        && let Ok(mut guard) = cache.lock()
+        && seq == guard.latest_seq
+    {
+        guard.in_flight = false;
+        guard.last_combined.clear();
     }
 }
 
@@ -1599,6 +1714,49 @@ fn read_istream_bytes_exact(stream: &IStream, max_bytes: usize) -> Option<Vec<u8
         out.extend_from_slice(&buf[..read as usize]);
     }
     Some(out)
+}
+
+fn capture_preview_png_bytes(
+    webview: &WebView,
+    on_done: Box<dyn FnOnce(Result<Vec<u8>, String>) + Send>,
+) {
+    let Some(stream) = (unsafe { SHCreateMemStream(None) }) else {
+        on_done(Err("Failed to allocate preview stream".to_string()));
+        return;
+    };
+    let cb = Arc::new(Mutex::new(Some(on_done)));
+    let cb_handler = Arc::clone(&cb);
+    let stream_handler = stream.clone();
+    let handler = CapturePreviewCompletedHandler::create(Box::new(move |hr| {
+        let res = match hr {
+            Err(e) => Err(format!("CapturePreview failed: {e}")),
+            Ok(()) => (|| {
+                unsafe { stream_handler.Seek(0, STREAM_SEEK_SET, None) }
+                    .map_err(|e| format!("Stream seek failed: {e}"))?;
+                let bytes = read_istream_bytes_exact(&stream_handler, 64 * 1024 * 1024)
+                    .ok_or_else(|| "Screenshot exceeded size limit".to_string())?;
+                if bytes.is_empty() {
+                    return Err("Capture produced empty image".to_string());
+                }
+                Ok(bytes)
+            })(),
+        };
+        if let Some(f) = cb_handler.lock().ok().and_then(|mut g| g.take()) {
+            f(res);
+        }
+        Ok(())
+    }));
+    let core = webview.webview();
+    if let Err(e) = unsafe {
+        core.CapturePreview(
+            COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+            &stream,
+            &handler,
+        )
+    } && let Some(f) = cb.lock().ok().and_then(|mut g| g.take())
+    {
+        f(Err(format!("CapturePreview failed: {e}")));
+    }
 }
 
 #[cfg(test)]

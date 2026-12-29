@@ -1,4 +1,4 @@
-use crate::adblock_resources::encode_base64;
+use crate::crypto::base64_encode;
 use serde::Serialize;
 use std::fs::File;
 use std::io::Read;
@@ -107,7 +107,6 @@ impl DownloadManager {
     }
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn now_epoch_i64() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -213,7 +212,6 @@ pub fn is_executable_or_script(filename: &str) -> bool {
     )
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn sanitize_download_filename(raw: &str) -> String {
     let leaf = raw
         .rsplit(['/', '\\'])
@@ -398,7 +396,7 @@ pub fn extract_mp3_cover_data_url(path: &Path) -> Option<String> {
                 return None;
             }
             let safe_mime = detect_raster_image_mime(img_bytes)?;
-            let b64 = encode_base64(img_bytes);
+            let b64 = base64_encode(img_bytes);
             return Some(format!("data:{safe_mime};base64,{b64}"));
         }
         pos = end_pos;

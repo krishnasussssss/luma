@@ -125,6 +125,21 @@ pub(super) fn crx3_public_key<'a>(data: &'a [u8], extension_id: &str) -> Option<
         .find(|key| id_from_key(key) == extension_id)
 }
 
+/// Returns `(extension_id, public_key)` for the first key proof in a CRX3 header.
+pub(super) fn crx3_first_key(data: &[u8]) -> Option<(String, &[u8])> {
+    if !data.starts_with(b"Cr24") || u32_at(data, 4) != Ok(3) {
+        return None;
+    }
+    let header_len = u32_at(data, 8).ok()? as usize;
+    let header = data.get(12..12usize.checked_add(header_len)?)?;
+    let key = proto_fields(header)
+        .filter(|(field, _)| matches!(field, 2 | 3))
+        .filter_map(|(_, proof)| proto_fields(proof).find(|(field, _)| *field == 1))
+        .map(|(_, key)| key)
+        .next()?;
+    Some((id_from_key(key), key))
+}
+
 fn decode_name(raw: &[u8], flags: u16) -> Result<String, String> {
     if flags & FLAG_UTF8 != 0 {
         return String::from_utf8(raw.to_vec())
@@ -316,17 +331,51 @@ pub(super) fn unpack_crx_zip_to_dir(crx: &[u8], dest_dir: &Path) -> Result<(), S
         return Err("Extension is too large when unpacked".to_string());
     }
 
+    let mut parsed_entries = Vec::with_capacity(entries.len());
+    for entry in &entries {
+        if let Some(rel) = relative_path(&entry.name)? {
+            parsed_entries.push((rel, entry));
+        }
+    }
+
+    // If a ZIP has a single root folder wrapping `manifest.json` (e.g. GitHub zip export), unwrap it.
+    let has_root_manifest = parsed_entries
+        .iter()
+        .any(|(rel, _)| rel.eq_ignore_ascii_case("manifest.json"));
+    let common_prefix = if !has_root_manifest {
+        let mut first_dirs = parsed_entries
+            .iter()
+            .filter_map(|(rel, _)| rel.split_once('/').map(|(d, _)| d))
+            .collect::<HashSet<_>>();
+        if first_dirs.len() == 1
+            && let Some(prefix) = first_dirs.drain().next()
+            && parsed_entries.iter().all(|(rel, _)| rel.contains('/'))
+            && parsed_entries.iter().any(|(rel, _)| {
+                rel.strip_prefix(prefix)
+                    .and_then(|s| s.strip_prefix('/'))
+                    .is_some_and(|rest| rest.eq_ignore_ascii_case("manifest.json"))
+            })
+        {
+            Some(format!("{prefix}/"))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     // Windows file names are case-insensitive, so compare them that way.
     let mut written = HashSet::new();
-    for entry in &entries {
-        let Some(rel) = relative_path(&entry.name)? else {
-            continue;
+    for (rel, entry) in parsed_entries {
+        let final_rel = match common_prefix.as_deref() {
+            Some(pfx) => rel.strip_prefix(pfx).unwrap_or(&rel).to_string(),
+            None => rel,
         };
-        if !written.insert(rel.to_lowercase()) {
-            return Err(format!("Duplicate file name in archive: {rel}"));
+        if !written.insert(final_rel.to_lowercase()) {
+            return Err(format!("Duplicate file name in archive: {final_rel}"));
         }
         let bytes = extract(entry)?;
-        let out_path = dest_dir.join(&rel);
+        let out_path = dest_dir.join(&final_rel);
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("Unpack mkdir error: {e}"))?;
         }
@@ -557,5 +606,17 @@ mod tests {
         let (res, dir) = unpack("symlink", &zip);
         assert!(res.is_err());
         assert!(!dir.join("link.js").exists());
+    }
+
+    #[test]
+    fn unwraps_single_top_level_directory_containing_manifest() {
+        let zip = build_zip(&[
+            stored(b"my-ext-main/manifest.json", b"{\"version\":\"1.0\"}"),
+            stored(b"my-ext-main/bg.js", b"console.log(2);"),
+        ]);
+        let (res, dir) = unpack("unwrap_root", &zip);
+        assert_eq!(res, Ok(()));
+        assert!(dir.join("manifest.json").is_file());
+        assert!(dir.join("bg.js").is_file());
     }
 }

@@ -2,6 +2,7 @@ use crate::downloads::{DownloadItem, DownloadStatus};
 use crate::url_util::SearchEngine;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -187,6 +188,8 @@ pub struct SavedSessionTab {
 
 pub struct StorageService {
     conn: Mutex<Connection>,
+    bookmarks_cache: Mutex<HashSet<String>>,
+    site_zoom_cache: Mutex<HashMap<String, f64>>,
     settings_path: PathBuf,
     chrome_layout_path: PathBuf,
     vault_key: Option<[u8; 32]>,
@@ -200,12 +203,14 @@ impl StorageService {
         let settings_path = base_dir.join("settings.json");
 
         let conn = if is_private {
-            Connection::open_in_memory().map_err(|e| format!("SQLite memory init: {e}"))?
+            let c = Connection::open_in_memory().map_err(|e| format!("SQLite memory init: {e}"))?;
+            let _ = c.execute_batch("PRAGMA temp_store = MEMORY; PRAGMA cache_size = -4000;");
+            c
         } else {
             let db_path = base_dir.join("lumen.db");
             let c = Connection::open(&db_path).map_err(|e| format!("SQLite open: {e}"))?;
             let _ = c.execute_batch(
-                "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA secure_delete = ON;",
+                "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -4000; PRAGMA secure_delete = OFF;",
             );
             c
         };
@@ -292,9 +297,30 @@ impl StorageService {
             }
         };
 
+        let mut bookmarks_set = HashSet::new();
+        if let Ok(mut stmt) = conn.prepare("SELECT url FROM bookmarks")
+            && let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0))
+        {
+            for url in rows.flatten() {
+                bookmarks_set.insert(url);
+            }
+        }
+
+        let mut zoom_map = HashMap::new();
+        if let Ok(mut stmt) = conn.prepare("SELECT host, zoom_factor FROM site_zoom")
+            && let Ok(rows) =
+                stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?)))
+        {
+            for (host, factor) in rows.flatten() {
+                zoom_map.insert(host, factor);
+            }
+        }
+
         let chrome_layout_path = global_chrome_layout_path(&base_dir);
         Ok(Self {
             conn: Mutex::new(conn),
+            bookmarks_cache: Mutex::new(bookmarks_set),
+            site_zoom_cache: Mutex::new(zoom_map),
             settings_path,
             chrome_layout_path,
             vault_key,
@@ -490,7 +516,7 @@ impl StorageService {
     pub fn clear_history(&self) {
         if let Ok(conn) = self.conn.lock() {
             let _ = conn.execute_batch(
-                "PRAGMA secure_delete = ON; DELETE FROM history; PRAGMA wal_checkpoint(TRUNCATE);",
+                "PRAGMA secure_delete = ON; DELETE FROM history; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA secure_delete = OFF;",
             );
         }
     }
@@ -583,17 +609,10 @@ impl StorageService {
         if host.is_empty() {
             return None;
         }
-        let Ok(conn) = self.conn.lock() else {
-            return None;
-        };
-        conn.query_row(
-            "SELECT zoom_factor FROM site_zoom WHERE host = ?1",
-            params![host],
-            |row| row.get(0),
-        )
-        .optional()
-        .ok()
-        .flatten()
+        self.site_zoom_cache
+            .lock()
+            .ok()
+            .and_then(|c| c.get(host).copied())
     }
 
     pub fn set_site_zoom(&self, host: &str, factor: f64) {
@@ -601,17 +620,27 @@ impl StorageService {
             return;
         }
         let clamped = factor.clamp(0.25, 5.0);
-        let Ok(conn) = self.conn.lock() else {
-            return;
-        };
-        if (clamped - 1.0).abs() < 0.01 {
-            let _ = conn.execute("DELETE FROM site_zoom WHERE host = ?1", params![host]);
-        } else {
-            let _ = conn.execute(
-                "INSERT INTO site_zoom (host, zoom_factor) VALUES (?1, ?2)
-                 ON CONFLICT(host) DO UPDATE SET zoom_factor = ?2",
-                params![host, clamped],
-            );
+        let reset = (clamped - 1.0).abs() < 0.01;
+        {
+            let Ok(conn) = self.conn.lock() else {
+                return;
+            };
+            if reset {
+                let _ = conn.execute("DELETE FROM site_zoom WHERE host = ?1", params![host]);
+            } else {
+                let _ = conn.execute(
+                    "INSERT INTO site_zoom (host, zoom_factor) VALUES (?1, ?2)
+                     ON CONFLICT(host) DO UPDATE SET zoom_factor = ?2",
+                    params![host, clamped],
+                );
+            }
+        }
+        if let Ok(mut cache) = self.site_zoom_cache.lock() {
+            if reset {
+                cache.remove(host);
+            } else {
+                cache.insert(host.to_string(), clamped);
+            }
         }
     }
 
@@ -658,20 +687,30 @@ impl StorageService {
             return;
         };
         let _ = tx.execute("DELETE FROM session_tabs", []);
-        for (idx, t) in tabs.iter().enumerate() {
-            let _ = tx.execute(
-                "INSERT INTO session_tabs (position, url, title, is_pinned, is_active)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
+        if let Ok(mut stmt) = tx.prepare_cached(
+            "INSERT INTO session_tabs (position, url, title, is_pinned, is_active)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        ) {
+            for (idx, t) in tabs.iter().enumerate() {
+                let _ = stmt.execute(params![
                     idx as i64,
                     t.url,
                     t.title,
                     if t.is_pinned { 1 } else { 0 },
                     if t.is_active { 1 } else { 0 },
-                ],
-            );
+                ]);
+            }
         }
         let _ = tx.commit();
+    }
+
+    pub fn checkpoint_wal(&self) {
+        if self.is_private {
+            return;
+        }
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
     }
 
     pub fn load_session(&self) -> Vec<SavedSessionTab> {
@@ -702,27 +741,17 @@ impl StorageService {
         if !is_recordable_url(url) {
             return false;
         }
-        let Ok(conn) = self.conn.lock() else {
-            return false;
-        };
-        conn.query_row(
-            "SELECT 1 FROM bookmarks WHERE url = ?1 LIMIT 1",
-            params![url],
-            |_| Ok(()),
-        )
-        .optional()
-        .ok()
-        .flatten()
-        .is_some()
+        self.bookmarks_cache
+            .lock()
+            .map(|c| c.contains(url))
+            .unwrap_or(false)
     }
 
     pub fn bookmark_count(&self) -> usize {
-        let Ok(conn) = self.conn.lock() else {
-            return 0;
-        };
-        conn.query_row("SELECT COUNT(*) FROM bookmarks", [], |row| row.get::<_, i64>(0))
+        self.bookmarks_cache
+            .lock()
+            .map(|c| c.len())
             .unwrap_or(0)
-            .max(0) as usize
     }
 
     pub fn list_bookmarks(&self) -> Vec<BookmarkEntry> {
@@ -759,16 +788,21 @@ impl StorageService {
         let now = now_epoch_i64();
         let trimmed = title.trim();
         let effective_title = if trimmed.is_empty() { url } else { trimmed };
-        let conn = self.conn.lock().map_err(|_| "DB lock error".to_string())?;
-        conn.execute(
-            "INSERT INTO bookmarks (url, title, favicon, created_at)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(url) DO UPDATE SET
-               title = excluded.title,
-               favicon = COALESCE(excluded.favicon, bookmarks.favicon)",
-            params![url, effective_title, favicon, now],
-        )
-        .map_err(|e| format!("Bookmark save error: {e}"))?;
+        {
+            let conn = self.conn.lock().map_err(|_| "DB lock error".to_string())?;
+            conn.execute(
+                "INSERT INTO bookmarks (url, title, favicon, created_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(url) DO UPDATE SET
+                   title = excluded.title,
+                   favicon = COALESCE(excluded.favicon, bookmarks.favicon)",
+                params![url, effective_title, favicon, now],
+            )
+            .map_err(|e| format!("Bookmark save error: {e}"))?;
+        }
+        if let Ok(mut cache) = self.bookmarks_cache.lock() {
+            cache.insert(url.to_string());
+        }
         Ok(())
     }
 
@@ -780,6 +814,9 @@ impl StorageService {
             if let Ok(conn) = self.conn.lock() {
                 let _ = conn.execute("DELETE FROM bookmarks WHERE url = ?1", params![url]);
             }
+            if let Ok(mut cache) = self.bookmarks_cache.lock() {
+                cache.remove(url);
+            }
             false
         } else {
             self.upsert_bookmark(url, title, favicon).is_ok()
@@ -787,12 +824,36 @@ impl StorageService {
     }
 
     pub fn delete_bookmark(&self, id: i64) -> bool {
-        let Ok(conn) = self.conn.lock() else {
-            return false;
+        let deleted_url = {
+            let Ok(conn) = self.conn.lock() else {
+                return false;
+            };
+            let url: Option<String> = conn
+                .query_row("SELECT url FROM bookmarks WHERE id = ?1", params![id], |row| {
+                    row.get(0)
+                })
+                .optional()
+                .ok()
+                .flatten();
+            if url.is_some()
+                && conn
+                    .execute("DELETE FROM bookmarks WHERE id = ?1", params![id])
+                    .map(|n| n > 0)
+                    .unwrap_or(false)
+            {
+                url
+            } else {
+                None
+            }
         };
-        conn.execute("DELETE FROM bookmarks WHERE id = ?1", params![id])
-            .map(|n| n > 0)
-            .unwrap_or(false)
+        if let Some(url) = deleted_url {
+            if let Ok(mut cache) = self.bookmarks_cache.lock() {
+                cache.remove(&url);
+            }
+            true
+        } else {
+            false
+        }
     }
 
     pub fn import_bookmarks_entries(&self, entries: &[FavoriteEntry]) -> usize {
@@ -800,30 +861,42 @@ impl StorageService {
             return 0;
         }
         let mut imported = 0usize;
+        let mut added_urls = Vec::new();
         let now = now_epoch_i64();
-        let Ok(conn) = self.conn.lock() else {
-            return 0;
-        };
-        for entry in entries.iter().take(500) {
-            if !is_recordable_url(&entry.url) {
-                continue;
-            }
-            let title = if entry.title.trim().is_empty() {
-                entry.url.trim()
-            } else {
-                entry.title.trim()
+        {
+            let Ok(conn) = self.conn.lock() else {
+                return 0;
             };
-            if conn
-                .execute(
-                    "INSERT OR IGNORE INTO bookmarks (url, title, favicon, created_at)
-                     VALUES (?1, ?2, NULL, ?3)",
-                    params![entry.url.trim(), title, now],
-                )
-                .map(|n| n > 0)
-                .unwrap_or(false)
-            {
-                imported += 1;
+            let Ok(mut stmt) = conn.prepare_cached(
+                "INSERT OR IGNORE INTO bookmarks (url, title, favicon, created_at)
+                 VALUES (?1, ?2, NULL, ?3)",
+            ) else {
+                return 0;
+            };
+            for entry in entries.iter().take(500) {
+                if !is_recordable_url(&entry.url) {
+                    continue;
+                }
+                let clean_url = entry.url.trim();
+                let title = if entry.title.trim().is_empty() {
+                    clean_url
+                } else {
+                    entry.title.trim()
+                };
+                if stmt
+                    .execute(params![clean_url, title, now])
+                    .map(|n| n > 0)
+                    .unwrap_or(false)
+                {
+                    imported += 1;
+                    added_urls.push(clean_url.to_string());
+                }
             }
+        }
+        if !added_urls.is_empty()
+            && let Ok(mut cache) = self.bookmarks_cache.lock()
+        {
+            cache.extend(added_urls);
         }
         imported
     }
@@ -948,7 +1021,7 @@ impl StorageService {
     pub fn clear_passwords(&self) {
         if let Ok(conn) = self.conn.lock() {
             let _ = conn.execute_batch(
-                "PRAGMA secure_delete = ON; DELETE FROM passwords; PRAGMA wal_checkpoint(TRUNCATE);",
+                "PRAGMA secure_delete = ON; DELETE FROM passwords; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA secure_delete = OFF;",
             );
         }
     }

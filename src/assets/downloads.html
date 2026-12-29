@@ -255,7 +255,11 @@
       padding: 34px 44px 120px;
       transform-style: preserve-3d;
       transform-origin: 50% 25%;
-      will-change: transform, filter;
+    }
+
+    #grid-plane.is-animating,
+    #grid-bg.is-animating {
+      will-change: transform;
     }
 
     .dl-grid {
@@ -275,7 +279,6 @@
       cursor: pointer;
       display: flex;
       flex-direction: column;
-      will-change: transform;
       box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08);
       transition: transform 220ms var(--spring), border-color 160ms ease, box-shadow 220ms var(--spring);
     }
@@ -477,7 +480,6 @@
       transform: translate3d(0, 18px, 0) scale(0.92);
       filter: blur(4.5px);
       transition: transform 280ms var(--spring), filter 260ms var(--spring);
-      will-change: transform, filter;
     }
 
     #detail-overlay.visible .bento-shell {
@@ -702,13 +704,6 @@
   </style>
 </head>
 <body>
-  <svg width="0" height="0" aria-hidden="true" style="position:fixed;pointer-events:none;">
-    <defs>
-      <filter id="dl-motion-blur" x="-8%" y="-8%" width="116%" height="116%">
-        <feGaussianBlur id="dl-blur-node" in="SourceGraphic" stdDeviation="0 0" />
-      </filter>
-    </defs>
-  </svg>
   <div class="grid-bg" id="grid-bg" aria-hidden="true"></div>
 
   <header class="masthead">
@@ -740,7 +735,6 @@
       const viewport = document.getElementById("viewport");
       const gridBg = document.getElementById("grid-bg");
       const gridPlane = document.getElementById("grid-plane");
-      const dlBlurNode = document.getElementById("dl-blur-node");
       const gridContent = document.getElementById("grid-content");
       const countPill = document.getElementById("count-pill");
       const filterInput = document.getElementById("filter-input");
@@ -752,12 +746,13 @@
       let activeItemId = null;
       let pollTimer = null;
       let loadInFlight = false;
+      let pendingRefresh = false;
       let lastGridFingerprint = "";
       let lastDetailFingerprint = "";
       let lastFocusBeforeDetail = null;
       const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-      // 60fps smooth spring plane camera (scroll + 3D parallax pan/tilt + directional X/Y motion blur)
+      // 60fps smooth spring plane camera (scroll + 3D parallax pan/tilt)
       let camScroll = 0;
       let targetScroll = 0;
       let camPanX = 0;
@@ -769,6 +764,11 @@
       let targetTiltX = 0;
       let targetTiltY = 0;
       let animRaf = 0;
+
+      function setPlaneAnimating(active) {
+        gridPlane.classList.toggle("is-animating", active);
+        if (gridBg) gridBg.classList.toggle("is-animating", active);
+      }
 
       function clampScroll(val) {
         const maxScroll = Math.max(0, gridPlane.scrollHeight - viewport.clientHeight + 40);
@@ -786,7 +786,7 @@
       function tickCamera() {
         animRaf = 0;
         if (reducedMotion || activeItemId !== null) {
-          gridPlane.style.filter = "";
+          setPlaneAnimating(false);
           return;
         }
         const ds = targetScroll - camScroll;
@@ -801,16 +801,7 @@
         camTiltX += dtx * 0.14;
         camTiltY += dty * 0.14;
 
-        const blurX = Math.min(2.8, Math.abs(dpx) * 0.24);
-        const blurY = Math.min(3.8, (Math.abs(ds) + Math.abs(dpy) * 7) * 0.045);
-
         applyCameraTransform();
-        if (dlBlurNode && (blurX > 0.06 || blurY > 0.06)) {
-          dlBlurNode.setAttribute("stdDeviation", `${blurX.toFixed(2)} ${blurY.toFixed(2)}`);
-          gridPlane.style.filter = "url(#dl-motion-blur)";
-        } else {
-          gridPlane.style.filter = "";
-        }
 
         if (
           Math.abs(ds) > 0.25 ||
@@ -827,7 +818,7 @@
           camTiltX = targetTiltX;
           camTiltY = targetTiltY;
           applyCameraTransform();
-          gridPlane.style.filter = "";
+          setPlaneAnimating(false);
         }
       }
 
@@ -835,9 +826,11 @@
         if (reducedMotion) {
           camScroll = clampScroll(targetScroll);
           applyCameraTransform();
+          setPlaneAnimating(false);
           return;
         }
         if (!animRaf) {
+          setPlaneAnimating(true);
           animRaf = requestAnimationFrame(tickCamera);
         }
       }
@@ -936,8 +929,11 @@
             vid.muted = true;
             vid.loop = true;
             vid.playsInline = true;
-            vid.preload = "metadata";
-            cover.addEventListener("mouseenter", () => { vid.play().catch(() => {}); });
+            vid.preload = "none";
+            cover.addEventListener("mouseenter", () => {
+              if (vid.preload === "none") vid.preload = "metadata";
+              vid.play().catch(() => {});
+            });
             cover.addEventListener("mouseleave", () => { vid.pause(); });
           } else {
             vid.controls = true;
@@ -1319,18 +1315,26 @@
       }
 
       function syncPollTimer() {
+        if (pollTimer) {
+          clearTimeout(pollTimer);
+          pollTimer = null;
+        }
         const hasActive = allItems.some((it) => it.status === "in_progress");
         const visible = !document.hidden;
-        if (hasActive && visible && !pollTimer) {
-          pollTimer = setInterval(loadDownloads, 600);
-        } else if ((!hasActive || !visible) && pollTimer) {
-          clearInterval(pollTimer);
-          pollTimer = null;
+        if (hasActive && visible) {
+          // Safety-net fallback when push updates (__lumenRefreshDownloads) are idle.
+          pollTimer = setTimeout(() => {
+            pollTimer = null;
+            loadDownloads();
+          }, 2500);
         }
       }
 
       async function loadDownloads() {
-        if (loadInFlight) return;
+        if (loadInFlight) {
+          pendingRefresh = true;
+          return;
+        }
         loadInFlight = true;
         try {
           const res = await fetch("/api/downloads");
@@ -1338,13 +1342,23 @@
           allItems = await res.json();
           renderGrid(false);
           if (activeItemId !== null) renderDetail();
-          syncPollTimer();
         } catch (_) {
         } finally {
           loadInFlight = false;
+          syncPollTimer();
+          if (pendingRefresh) {
+            pendingRefresh = false;
+            loadDownloads();
+          }
         }
       }
-      window.__lumenRefreshDownloads = loadDownloads;
+      window.__lumenRefreshDownloads = function () {
+        if (pollTimer) {
+          clearTimeout(pollTimer);
+          pollTimer = null;
+        }
+        return loadDownloads();
+      };
 
       filterInput.addEventListener("input", () => renderGrid(true));
       btnOpenFolder.addEventListener("click", () => postAction("/api/downloads/open-dir", {}));

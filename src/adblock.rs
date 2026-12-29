@@ -71,49 +71,67 @@ const BUILTIN_YOUTUBE_AD_RULES: &str = "\
 ||youtube.com/get_midroll_*\n\
 ||youtube.com/youtubei/v1/player/ad_break*\n";
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
+    haystack.len() >= prefix.len()
+        && haystack.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
+fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    let nb = needle.as_bytes();
+    if nb.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(nb.len())
+        .any(|w| w.eq_ignore_ascii_case(nb))
+}
+
+fn domain_matches(host: &str, domain: &str) -> bool {
+    if host.is_empty() || domain.is_empty() {
+        return false;
+    }
+    host.eq_ignore_ascii_case(domain)
+        || (host.len() > domain.len()
+            && host.as_bytes()[host.len() - domain.len() - 1] == b'.'
+            && host.as_bytes()[host.len() - domain.len()..].eq_ignore_ascii_case(domain.as_bytes()))
+}
+
 fn is_google_mail_or_auth_context(page_host: &str, req_host: &str) -> bool {
-    let is_gmail_page = matches!(page_host, "mail.google.com" | "gmail.com" | "accounts.google.com")
-        || page_host.ends_with(".mail.google.com");
+    let is_gmail_page = domain_matches(page_host, "mail.google.com")
+        || page_host.eq_ignore_ascii_case("gmail.com")
+        || page_host.eq_ignore_ascii_case("accounts.google.com");
     if !is_gmail_page {
         return false;
     }
-    matches!(
-        req_host,
-        "mail.google.com"
-            | "gmail.com"
-            | "accounts.google.com"
-            | "accounts.youtube.com"
-            | "apis.google.com"
-            | "ogs.google.com"
-            | "contacts.google.com"
-            | "clients6.google.com"
-            | "ssl.gstatic.com"
-            | "fonts.gstatic.com"
-            | "www.gstatic.com"
-    ) || req_host.ends_with(".mail.google.com")
-        || req_host.ends_with(".googleusercontent.com")
+    domain_matches(req_host, "mail.google.com")
+        || req_host.eq_ignore_ascii_case("gmail.com")
+        || req_host.eq_ignore_ascii_case("accounts.google.com")
+        || req_host.eq_ignore_ascii_case("accounts.youtube.com")
+        || req_host.eq_ignore_ascii_case("apis.google.com")
+        || req_host.eq_ignore_ascii_case("ogs.google.com")
+        || req_host.eq_ignore_ascii_case("contacts.google.com")
+        || req_host.eq_ignore_ascii_case("clients6.google.com")
+        || req_host.eq_ignore_ascii_case("ssl.gstatic.com")
+        || req_host.eq_ignore_ascii_case("fonts.gstatic.com")
+        || req_host.eq_ignore_ascii_case("www.gstatic.com")
+        || domain_matches(req_host, "googleusercontent.com")
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn is_youtube_ad_request(req_host: &str, url: &str) -> bool {
-    if matches!(
-        req_host,
-        "doubleclick.net" | "googlesyndication.com" | "googleadservices.com"
-    ) || req_host.ends_with(".doubleclick.net")
-        || req_host.ends_with(".googlesyndication.com")
-        || req_host.ends_with(".googleadservices.com")
+    if domain_matches(req_host, "doubleclick.net")
+        || domain_matches(req_host, "googlesyndication.com")
+        || domain_matches(req_host, "googleadservices.com")
     {
         return true;
     }
     if crate::youtube::is_youtube_host(req_host) {
-        let lower = url.to_ascii_lowercase();
-        return lower.contains("/pagead/")
-            || lower.contains("/api/stats/ads")
-            || lower.contains("/ptracking")
-            || lower.contains("/get_midroll_")
-            || lower.contains("/youtubei/v1/player/ad_break")
-            || lower.contains("/youtubei/v1/ad_break");
+        return contains_ignore_ascii_case(url, "/pagead/")
+            || contains_ignore_ascii_case(url, "/api/stats/ads")
+            || contains_ignore_ascii_case(url, "/ptracking")
+            || contains_ignore_ascii_case(url, "/get_midroll_")
+            || contains_ignore_ascii_case(url, "/youtubei/v1/player/ad_break")
+            || contains_ignore_ascii_case(url, "/youtubei/v1/ad_break");
     }
     false
 }
@@ -150,7 +168,6 @@ pub struct AdblockStatus {
     pub custom_rules: String,
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NetworkDecision {
     Allow,
@@ -160,9 +177,32 @@ pub enum NetworkDecision {
 
 const MAX_DECISION_CACHE_ENTRIES: usize = 4_096;
 const EST_KB_PER_BLOCKED_REQ: u64 = 18;
-const EST_MS_PER_BLOCKED_REQ: u64 = 12;
 
-type DecisionCache = Arc<RwLock<HashMap<(String, String, String), NetworkDecision>>>;
+type DecisionCache = Arc<RwLock<HashMap<u128, NetworkDecision>>>;
+
+fn decision_cache_key(page_host: &str, req_host: &str, request_type: &str) -> u128 {
+    let mut h1: u64 = 0xcbf29ce484222325;
+    let mut h2: u64 = 0x9e3779b97f4a7c15;
+    let mut feed = |bytes: &[u8], lowercase: bool| {
+        for &raw in bytes {
+            let b = if lowercase {
+                raw.to_ascii_lowercase()
+            } else {
+                raw
+            };
+            h1 ^= b as u64;
+            h1 = h1.wrapping_mul(0x100000001b3);
+            h2 = h2.wrapping_mul(0x9e3779b185ebca87) ^ (b as u64);
+        }
+        h1 ^= 0xff;
+        h1 = h1.wrapping_mul(0x100000001b3);
+        h2 = h2.wrapping_mul(0x9e3779b185ebca87) ^ 0xff;
+    };
+    feed(page_host.as_bytes(), true);
+    feed(req_host.as_bytes(), false);
+    feed(request_type.as_bytes(), false);
+    ((h1 as u128) << 64) | (h2 as u128)
+}
 
 pub struct AdblockService {
     base_dir: PathBuf,
@@ -172,6 +212,7 @@ pub struct AdblockService {
     engine_ready: Arc<AtomicBool>,
     updating: Arc<AtomicBool>,
     loaded_lists: Arc<RwLock<usize>>,
+    custom_rules: Arc<RwLock<String>>,
     decision_cache: DecisionCache,
     blocked_total: Arc<AtomicU64>,
 }
@@ -179,7 +220,9 @@ pub struct AdblockService {
 impl AdblockService {
     pub fn new(base_dir: PathBuf) -> Self {
         let _ = fs::create_dir_all(base_dir.join("lists"));
-        ensure_custom_rules_file(&base_dir.join("custom_rules.txt"));
+        let custom_path = base_dir.join("custom_rules.txt");
+        ensure_custom_rules_file(&custom_path);
+        let custom_rules = fs::read_to_string(&custom_path).unwrap_or_default();
 
         let persisted = load_state(&base_dir.join("state.json")).unwrap_or_default();
 
@@ -194,18 +237,15 @@ impl AdblockService {
             engine_ready: Arc::new(AtomicBool::new(false)),
             updating: Arc::new(AtomicBool::new(false)),
             loaded_lists: Arc::new(RwLock::new(0)),
+            custom_rules: Arc::new(RwLock::new(custom_rules)),
             decision_cache: Arc::new(RwLock::new(HashMap::new())),
             blocked_total: Arc::new(AtomicU64::new(0)),
         }
     }
 
-    pub fn stats(&self) -> (u64, u64, u64) {
+    pub fn stats(&self) -> (u64, u64) {
         let blocked = self.blocked_total.load(Ordering::Relaxed);
-        (
-            blocked,
-            blocked.saturating_mul(EST_KB_PER_BLOCKED_REQ),
-            blocked.saturating_mul(EST_MS_PER_BLOCKED_REQ),
-        )
+        (blocked, blocked.saturating_mul(EST_KB_PER_BLOCKED_REQ))
     }
 
     fn clear_decision_cache(&self) {
@@ -315,6 +355,9 @@ impl AdblockService {
             eprintln!("[Lumen Adblock] Failed saving custom rules: {err}");
             return;
         }
+        if let Ok(mut cr) = self.custom_rules.write() {
+            *cr = rules_text;
+        }
         let base_dir = self.base_dir.clone();
         let engine_lock = Arc::clone(&self.engine);
         let rebuild_lock = Arc::clone(&self.rebuild_lock);
@@ -360,13 +403,16 @@ impl AdblockService {
     }
 
     pub fn is_enabled_for_host(&self, host: &str) -> bool {
-        let normalized = normalize_host(host);
         let Ok(st) = self.state.read() else {
             return true;
         };
         if !st.global_enabled {
             return false;
         }
+        if st.disabled_hosts.is_empty() || host.trim().is_empty() {
+            return true;
+        }
+        let normalized = normalize_host(host);
         if normalized.is_empty() {
             return true;
         }
@@ -387,7 +433,10 @@ impl AdblockService {
         let st = self.state.read().map(|s| s.clone()).unwrap_or_default();
         let last_updated_secs = st.list_updated_at.values().copied().max();
         let loaded_lists = self.loaded_lists.read().map(|n| *n).unwrap_or(0);
-        let custom_rules = fs::read_to_string(self.base_dir.join("custom_rules.txt"))
+        let custom_rules = self
+            .custom_rules
+            .read()
+            .map(|s| s.clone())
             .unwrap_or_default();
 
         AdblockStatus {
@@ -402,7 +451,6 @@ impl AdblockService {
         }
     }
 
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub fn check_network(
         &self,
         url: &str,
@@ -421,31 +469,29 @@ impl AdblockService {
         if is_google_mail_or_auth_context(page_host, &req_host) {
             return NetworkDecision::Allow;
         }
-        if (req_host == "googlevideo.com" || req_host.ends_with(".googlevideo.com"))
-            && crate::youtube::is_youtube_host(page_host)
-        {
+        let is_yt_page = crate::youtube::is_youtube_host(page_host);
+        if is_yt_page && domain_matches(&req_host, "googlevideo.com") {
             return NetworkDecision::Allow;
         }
-        if crate::youtube::is_youtube_host(page_host) && is_youtube_ad_request(&req_host, url) {
+        if is_yt_page && is_youtube_ad_request(&req_host, url) {
             self.blocked_total.fetch_add(1, Ordering::Relaxed);
             return NetworkDecision::Block;
         }
-        let page_norm = page_host.to_ascii_lowercase();
-        let is_first_party = req_host == page_norm
-            || req_host.ends_with(&format!(".{page_norm}"))
-            || page_norm.ends_with(&format!(".{req_host}"));
+        let page_trimmed = page_host.trim();
+        let is_first_party =
+            domain_matches(&req_host, page_trimmed) || domain_matches(page_trimmed, &req_host);
         let cache_key = if !req_host.is_empty()
             && !is_first_party
             && !crate::youtube::is_youtube_host(&req_host)
             && matches!(request_type, "script" | "image" | "stylesheet" | "font" | "sub_frame")
         {
-            Some((page_norm, req_host.clone(), request_type.to_string()))
+            Some(decision_cache_key(page_trimmed, &req_host, request_type))
         } else {
             None
         };
-        if let Some(ref key) = cache_key
+        if let Some(key) = cache_key
             && let Ok(dc) = self.decision_cache.read()
-            && let Some(cached) = dc.get(key)
+            && let Some(cached) = dc.get(&key)
         {
             if matches!(cached, NetworkDecision::Block | NetworkDecision::Redirect { .. }) {
                 self.blocked_total.fetch_add(1, Ordering::Relaxed);
@@ -476,7 +522,11 @@ impl AdblockService {
             && let Ok(mut dc) = self.decision_cache.write()
         {
             if dc.len() >= MAX_DECISION_CACHE_ENTRIES {
-                dc.clear();
+                let mut keep = false;
+                dc.retain(|_, _| {
+                    keep = !keep;
+                    keep
+                });
             }
             dc.insert(key, decision.clone());
         }
@@ -514,8 +564,9 @@ impl AdblockService {
 }
 
 pub fn host_from_url(raw_url: &str) -> String {
-    let lower = raw_url.to_ascii_lowercase();
-    if lower.starts_with("http://lumen.localhost/") || lower.starts_with("https://lumen.localhost/") {
+    if starts_with_ignore_ascii_case(raw_url, "http://lumen.localhost/")
+        || starts_with_ignore_ascii_case(raw_url, "https://lumen.localhost/")
+    {
         return "lumen.localhost".to_string();
     }
     Url::parse(raw_url)
@@ -580,7 +631,7 @@ pub fn build_document_start_script(res: &UrlSpecificResources) -> String {
     var mo = new MutationObserver(function() {{
       if (inject()) mo.disconnect();
     }});
-    mo.observe(document, {{ childList: true, subtree: true }});
+    mo.observe(document, {{ childList: true }});
   }}
 }})();
 "#

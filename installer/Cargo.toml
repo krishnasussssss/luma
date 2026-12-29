@@ -1,6 +1,6 @@
 [package]
 name = "lumen-setup"
-version = "0.3.14"
+version = "1.0.0-beta"
 edition = "2024"
 rust-version = "1.92"
 description = "Editorial Windows installer for Lumen Browser"
