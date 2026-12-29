@@ -219,7 +219,9 @@ const PROBE_DIRTY_AND_SCROLL_JS: &str = r#"(function(){
       if ((eds[j].innerText || '').trim().length > 0) { dirty = true; break; }
     }
   }
-  return JSON.stringify({ dirty: dirty, x: window.scrollX || 0, y: window.scrollY || 0 });
+  var pip = Boolean(document.pictureInPictureElement)
+    || Boolean(window.documentPictureInPicture && window.documentPictureInPicture.window);
+  return JSON.stringify({ dirty: dirty, pip: pip, x: window.scrollX || 0, y: window.scrollY || 0 });
 })()"#;
 
 const COLLECT_CLASSES_IDS_JS: &str = r#"(function(){
@@ -382,6 +384,8 @@ pub(crate) enum AppEvent {
 #[derive(Debug, Default, Deserialize, PartialEq)]
 struct SleepProbe {
     dirty: bool,
+    #[serde(default)]
+    pip: bool,
     x: f64,
     y: f64,
 }
@@ -2157,9 +2161,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         return;
                     }
                     let probe = parse_sleep_probe(&raw_json);
-                    if probe.dirty {
+                    if probe.dirty || probe.pip {
                         if let Some(tab) = tabs.tab_mut(tab_id) {
-                            // Back off instead of re-probing dirty form tabs every 15 seconds.
+                            // Back off instead of re-probing dirty form or active PiP tabs every 15 seconds.
                             tab.last_active = Instant::now();
                         }
                         return;
@@ -8536,14 +8540,16 @@ mod tests {
             parse_sleep_probe(r#"{"dirty":true,"x":12.5,"y":300.0}"#),
             SleepProbe {
                 dirty: true,
+                pip: false,
                 x: 12.5,
                 y: 300.0
             }
         );
         assert_eq!(
-            parse_sleep_probe(r#""{\"dirty\":false,\"x\":0,\"y\":42}""#),
+            parse_sleep_probe(r#""{\"dirty\":false,\"pip\":true,\"x\":0,\"y\":42}""#),
             SleepProbe {
                 dirty: false,
+                pip: true,
                 x: 0.0,
                 y: 42.0
             }
